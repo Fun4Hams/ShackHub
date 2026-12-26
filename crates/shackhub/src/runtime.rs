@@ -2,7 +2,7 @@
 //! The bridge service: wires MIDI surfaces and endpoints to the engine.
 
 use crate::hub::Hub;
-use crate::mic::{By, Mics, Route};
+use crate::mic::{By, Mics, Play, Players, Route};
 use anyhow::{Context, Result};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use shackhub_core::config::{Endpoint, Profile, Surface};
@@ -44,6 +44,10 @@ pub enum Event {
     /// Protocol traffic, shown with `--verbose`.
     Traffic(String),
     Api(crate::api::ApiRequest),
+    /// Transmit prepared sound.
+    Play(Play),
+    /// End it before its time.
+    StopPlay(String),
     /// From a page with web panels.
     Panel(PanelMessage),
     /// Set a key as if from outside (Wavelog QSY). Never transmit keys.
@@ -538,6 +542,7 @@ struct Ctx {
     engine: Engine,
     panels: PanelClients,
     mics: Mics,
+    players: Players,
     start: Instant,
     mtime: Option<std::time::SystemTime>,
 }
@@ -581,7 +586,9 @@ impl Ctx {
             .collect();
         let restart = self.gen.as_ref().map(|g| g.key.as_str()) != Some(&generation_key(&profile));
         if restart {
-            let keys = self.mics.all_off("ShackHub connects to the devices again");
+            const WHY: &str = "ShackHub connects to the devices again";
+            let mut keys = self.mics.all_off(WHY);
+            keys.extend(self.players.all_off(WHY));
             let fx = release(&mut self.engine, keys, now);
             self.dispatch_all(fx);
         }
@@ -691,6 +698,7 @@ async fn serve(
         engine: Engine::new(profile),
         panels: PanelClients::default(),
         mics: Mics::default(),
+        players: Players::default(),
         start: Instant::now(),
     };
     let fx = ctx.engine.refresh_all(None, ctx.now());
@@ -767,6 +775,11 @@ async fn serve(
                         handle_panel(&mut ctx, m, now)
                     }
                     Event::Api(req) => handle_api(&mut ctx, req, now),
+                    Event::Play(p) => play(&mut ctx, p, now),
+                    Event::StopPlay(radio) => {
+                        let keys = ctx.players.stop(&radio, "Halted");
+                        release(&mut ctx.engine, keys, now)
+                    }
                     Event::Command { key, value } => {
                         if shackhub_core::engine::is_tx_key(&key) {
                             ctx.log(&format!("refused {key}: it would transmit"));
@@ -800,6 +813,10 @@ async fn serve(
                 fx.extend(ctx.panels.tick(&mut ctx.engine, now));
                 let keys = ctx.mics.tick(ctx.engine.state(), now);
                 fx.extend(release(&mut ctx.engine, keys, now));
+                // Not a safety stop, but the end of the message.
+                for key in ctx.players.tick(ctx.engine.state(), now) {
+                    fx.extend(ctx.engine.set_external(&key, Value::Bool(false), now));
+                }
                 let due: Vec<String> = resync
                     .iter()
                     .filter(|(t, _)| *t <= Instant::now())
@@ -824,7 +841,14 @@ async fn serve(
             _ = tokio::signal::ctrl_c() => break,
             _ = QUIT.notified() => break,
         };
+        let mut fx = fx;
         let now = ctx.now();
+        for radio in take_halts(&mut fx) {
+            let _ = ctx.hub.halts().send(radio.clone());
+            let keys = ctx.players.stop(&radio, "Halted");
+            fx.extend(release(&mut ctx.engine, keys, now));
+        }
+        ctx.players.watch(&fx);
         for (radio, line) in ctx.mics.keying(&fx, by, now) {
             if let Some(tx) = ctx.gen.as_ref().and_then(|g| g.endpoints.get(&radio)) {
                 let _ = tx.send(EndpointCmd::Talk(line));
@@ -839,12 +863,60 @@ async fn serve(
     Ok(())
 }
 
+/// `radio.<name>.ft8.halt` is for ShackHub, not for the radio. Returns the
+/// radios to halt.
+fn take_halts(fx: &mut Vec<Effect>) -> Vec<String> {
+    let mut radios = Vec::new();
+    fx.retain(|e| match e {
+        Effect::Set {
+            endpoint,
+            key,
+            value,
+        } if key.ends_with(".ft8.halt") => {
+            if value.as_bool() {
+                radios.push(endpoint.clone());
+            }
+            false
+        }
+        _ => true,
+    });
+    radios
+}
+
+/// Transmit prepared sound.
+fn play(ctx: &mut Ctx, p: Play, now: f64) -> Vec<Effect> {
+    let radio = p.radio.clone();
+    let (fx, route) = ctx.players.start(p, &mut ctx.engine, now);
+    let (Some(route), Some(line)) = (route, ctx.players.line(&radio)) else {
+        return fx;
+    };
+    match route {
+        // The radio has to know before PTT.
+        Route::Tci => {
+            if let Some(tx) = ctx.gen.as_ref().and_then(|g| g.endpoints.get(&radio)) {
+                let _ = tx.send(EndpointCmd::Talk(line));
+            }
+        }
+        Route::Device(name) => play_to(name, line, &ctx.ev_tx),
+    }
+    fx
+}
+
+fn play_to(device: String, line: crate::mic::Line, events: &UnboundedSender<Event>) {
+    let events = events.clone();
+    std::thread::spawn(move || {
+        if let Err(why) = crate::audio_stream::play(&device, &line) {
+            let _ = events.send(Event::Panel(PanelMessage::MicFailed { line, why }));
+        }
+    });
+}
+
 /// Switch transmit keys off.
 fn release(engine: &mut Engine, keys: crate::mic::Release, now: f64) -> Vec<Effect> {
     let mut fx = Vec::new();
     for key in keys {
         fx.push(Effect::Log(format!(
-            "safety: {key} released: the microphone is off"
+            "safety: {key} released: its sound was stopped"
         )));
         fx.extend(engine.set_external(&key, Value::Bool(false), now));
     }
@@ -891,12 +963,7 @@ fn handle_panel(ctx: &mut Ctx, m: PanelMessage, now: f64) -> Vec<Effect> {
                 .mics
                 .on(&radio, client, route, engine.state(), reply, now);
             if let Some((Route::Device(name), line)) = on {
-                let events = ctx.ev_tx.clone();
-                std::thread::spawn(move || {
-                    if let Err(why) = crate::audio_stream::play(&name, &line) {
-                        let _ = events.send(Event::Panel(PanelMessage::MicFailed { line, why }));
-                    }
-                });
+                play_to(name, line, &ctx.ev_tx);
             }
             fx
         }
@@ -912,7 +979,11 @@ fn handle_panel(ctx: &mut Ctx, m: PanelMessage, now: f64) -> Vec<Effect> {
             ctx.mics.sound(client, &packet, now);
             Vec::new()
         }
-        PanelMessage::MicFailed { line, why } => release(engine, ctx.mics.failed(&line, &why), now),
+        PanelMessage::MicFailed { line, why } => {
+            let mut keys = ctx.mics.failed(&line, &why);
+            keys.extend(ctx.players.failed(&line, &why));
+            release(engine, keys, now)
+        }
     }
 }
 

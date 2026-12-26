@@ -69,6 +69,9 @@ pub struct Profile {
     /// Login for looking up callsigns at QRZ.com.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qrz: Option<Qrz>,
+    /// Who transmits here, for FT8 and FT4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub station: Option<Station>,
     /// Which radio is connected to which port of an antenna switch.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub antenna_ports: BTreeMap<String, AntennaPort>,
@@ -100,6 +103,29 @@ pub struct Qrz {
     /// Never serialized: no page needs it.
     #[serde(skip_serializing)]
     pub password: String,
+}
+
+/// `station: { call: DL1ABC, grid: JN58 }`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Station {
+    pub call: String,
+    pub grid: String,
+}
+
+impl Station {
+    /// In capitals, or what is wrong with it.
+    pub fn checked(&self) -> Result<Station, String> {
+        let call = crate::qso::clean_call(&self.call)?;
+        if !crate::ft8::plausible(&call) {
+            return Err(format!("“{call}” is not a callsign"));
+        }
+        let grid = crate::qso::clean_grid(&self.grid)?;
+        if grid.is_empty() {
+            return Err("Enter your locator, such as JN58".into());
+        }
+        Ok(Station { call, grid })
+    }
 }
 
 /// A stored frequency: `FT8 20 m: { freq: 14074000, mode: DIGU, filter: 3000 }`.

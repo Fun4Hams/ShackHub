@@ -770,7 +770,7 @@ If you hear nothing:
 ### FT8 and FT4
 
 ShackHub decodes FT8 and FT4 itself; no other program or virtual audio cable is
-needed. It only listens so far: calling stations and logging will follow.
+needed. It also works stations, from the first call to the log.
 
 1. The radio needs sound in ShackHub, as for [Receive audio](#receive-audio).
 2. Add **FT8 decodes** to a panel: **Panels → Edit**, it is in the list.
@@ -784,6 +784,48 @@ strength in dB, the seconds a signal came late, its audio frequency and the
 message. CQ calls are green, and **CQ only** hides the rest. The **Spectrum** on the same
 panel shows the calls at their frequencies for 90 seconds; a click on one leaves the
 radio on the frequency where you hear them all.
+
+#### Work stations
+
+![Two FT8 QSOs at once](docs/images/panel-ft8-qso.png)
+
+You need a web UI account with the right to transmit, your callsign and locator
+under **Settings → Your station**, and a radio that takes sound from ShackHub, as for
+[Transmit audio](#transmit-audio). **Before the first call, set the drive with a dummy load:** the
+level must not make the radio's ALC act.
+
+1. Set the audio frequency to transmit on with **TX**, or press **Free** for a gap
+   between the others.
+2. Click a message to call its sender, or press **Call CQ**. ShackHub sends the
+   reports and the 73 at the right time, and answers the strongest station if you
+   called CQ. Messages to you are red.
+3. **Halt TX** stops at once. For a controller or Stream Deck, map a button to
+   `radio.<name>.ft8.halt`; in the panel editor it is **Halt FT8**.
+4. When a QSO is complete, press **Log**. It goes to the station location you chose in
+   [Log QSO](#log-a-qso), else to the active one in Wavelog, and to the other
+   programs there. With **Auto log** you don't have to press it.
+
+- **It gives up** after 10 CQs or 6 messages without an answer, and when the
+  station answers someone else.
+- **It does not transmit** when the radio was tuned, is not in USB or DIGU, or in split;
+  when the signals heard say that the computer's clock is wrong; or when no panel is
+  connected (a message on air is finished first). The PTT time limit, the
+  interlock and the antenna lock count as well.
+- **Several QSOs at once:** choose up to 4. Each is a signal of its own next to the
+  first one, so they share the power: two at once are 6 dB weaker each. Use drive that keeps
+  the transmitter linear. Many consider this bad manners on the usual FT8
+  frequencies; it is meant for a frequency of your own, for example on an expedition.
+- **Auto CQ** calls CQ again after each QSO, and **Auto call** answers CQ calls, the
+  strongest first. It leaves out stations worked on this band in this mode (as Wavelog
+  and ShackHub know them), those that did not answer in the last 10 minutes, and
+  calls such as `CQ DX`. Both are off when a page is opened, and stop 30 minutes after
+  you last did something in the panel. You are responsible for what your station
+  sends: check what your licence says about automatic operation, and stay at the
+  radio.
+
+To try all this without a radio, start the simulated one with
+`cargo run --example ft8_radio` and add a TCI radio with the address
+`ws://127.0.0.1:50991`. Its stations answer.
 
 - **The clock** of the computer ShackHub runs on must be right to about a second.
   The panel says so when most signals seem late or early.

@@ -45,6 +45,7 @@ not support simply does nothing.
 | `rx1.vfo.a.balance` | `rx_balance` | dB |
 | `rx1.tx_enable`, `tx.freq` | `tx_enable`, `tx_frequency` | read only |
 | `tx.ptt`, `tx.tune` | `trx`, `tune` | |
+| `ft8.halt`, `ft8.active`, `ft8.status` | | from ShackHub itself, for every radio: set `ft8.halt` to stop sending FT8; the others are read only |
 | `tx.drive`, `tx.tune_drive` | `drive`, `tune_drive` | 0..100 |
 | `tx.monitor`, `tx.monitor_volume` | `mon_enable`, `mon_volume` | volume 0..1 |
 | `cw.speed`, `cw.macro_speed`, `cw.macro_stop` | `cw_keyer_speed`, `cw_macros_speed`, `cw_macros_stop` | WPM |

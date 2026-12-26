@@ -121,6 +121,18 @@
         <span id="region-msg" class="msg"></span>
         <p class="muted small">The band plan is a recommendation. What you may use is in the rules of your country.</p>
       </div>
+      <div class="card wide admin-only" id="station-card">
+        <h2>Your station</h2>
+        <p class="muted small">ShackHub sends these in FT8 and FT4.</p>
+        <form id="station-form" class="form-grid" autocomplete="off">
+          <label>Callsign
+            <input name="call" autocomplete="off" spellcheck="false" maxlength="20" placeholder="DL1ABC"></label>
+          <label>Locator
+            <input name="grid" autocomplete="off" spellcheck="false" maxlength="8" placeholder="JN58"></label>
+          <div class="btns"><button class="primary">Save</button></div>
+        </form>
+        <span id="station-msg" class="msg"></span>
+      </div>
       <div class="card wide admin-only" id="qrz-card">
         <h2>QRZ.com</h2>
         <p class="muted small">Fills in name and locator when you log a QSO from a panel, also without Wavelog. QRZ.com gives most of this only to accounts with an XML subscription.</p>

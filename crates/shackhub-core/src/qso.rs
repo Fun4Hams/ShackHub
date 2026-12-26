@@ -33,6 +33,10 @@ pub struct NewQso {
     pub mode: String,
     /// How long ago it began, in seconds. (The page's clock may be wrong.)
     pub age_s: f64,
+    /// How long ago it ended.
+    pub ended_s: f64,
+    /// Where it was, in Hz; 0: where the radio is now.
+    pub freq: u64,
 }
 
 /// A QSO on its way to Wavelog.
@@ -110,7 +114,7 @@ pub fn base_call(call: &str) -> Result<String, String> {
 }
 
 /// A Maidenhead locator (4 to 8 characters), or empty.
-fn clean_grid(grid: &str) -> Result<String, String> {
+pub(crate) fn clean_grid(grid: &str) -> Result<String, String> {
     let g = grid.trim().to_ascii_uppercase();
     let ok = matches!(g.len(), 0 | 4 | 6 | 8)
         && g.bytes().enumerate().all(|(i, b)| match i / 2 {
@@ -235,6 +239,14 @@ pub fn build(
     };
     let call = clean_call(&q.call)?;
     let grid = clean_grid(&q.grid)?;
+    let radio = &match q.freq {
+        0 => radio.clone(),
+        freq => RadioStatus {
+            freq,
+            freq_rx: None,
+            ..radio.clone()
+        },
+    };
     let band = band_of(radio.freq as f64);
     let mhz = |hz: u64| format!("{}.{:06}", hz / 1_000_000, hz % 1_000_000);
     if band.is_empty() {
@@ -256,13 +268,12 @@ pub fn build(
     if let ("SSB", "", Some(("SSB", side))) = (main, sub, adif_mode(mode)) {
         sub = side;
     }
-    let age = if q.age_s.is_finite() {
-        q.age_s.clamp(0.0, 86_400.0) as u64
-    } else {
-        0
+    let before = |s: f64| {
+        let s = if s.is_finite() { s } else { 0.0 };
+        now.saturating_sub(s.clamp(0.0, 86_400.0) as u64)
     };
-    let (date, on) = utc(now.saturating_sub(age));
-    let (date_off, off) = utc(now);
+    let (date, on) = utc(before(q.age_s));
+    let (date_off, off) = utc(before(q.ended_s));
     let mut adif = String::new();
     let mut put = |tag: &str, v: &str| {
         if !v.is_empty() {

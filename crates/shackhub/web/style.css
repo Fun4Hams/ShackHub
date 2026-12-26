@@ -339,6 +339,25 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .ft8-row span { text-align: right; color: #8b949e; }
 .ft8-row b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: pre; padding-left: 1ch; }
 .ft8-row.cq b { color: #7ee787; font-weight: 700; }
+.ft8-row.mine { background: #3d1d1d; }
+.ft8-row.mine b { color: #ffb3ad; font-weight: 700; }
+.ft8-row.worked b { opacity: .5; font-weight: 500; }
+.ft8-list.can .ft8-row { cursor: pointer; }
+.ft8-list.can .ft8-row:hover { background: #21262d; }
+.ft8-tools.ft8-send button { min-width: 0; margin: 0; }
+.ft8-send label input[type=number] { width: 72px; padding: 4px 6px; font-size: 14px; }
+.ft8-tools.ft8-send .danger { margin-left: auto; }
+.ft8-send .danger:not(:disabled) { background: var(--bad); border-color: var(--bad); color: #fff; }
+.ft8-now, .ft8-done { flex: none; display: grid; gap: 4px; font-size: 13px; }
+.ft8-now div, .ft8-done div { display: flex; gap: 10px; align-items: center; }
+.ft8-now div b { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ft8-now div.on b { color: var(--bad); }
+.ft8-now p { margin: 0; }
+.ft8-now button, .ft8-done button { padding: 2px 10px; font-size: 13px; }
+.ft8-now div > button, .ft8-done div > span { margin-right: 0; }
+.ft8-now div > button { margin-left: auto; }
+.ft8-done div > span { flex: 1; min-width: 0; }
+.pc-ft8.sending { outline: 2px solid var(--bad); }
 .ft8-row.first { border-top: 1px solid #30363d; }
 .pc-ft8 .pc-says { margin: 0; min-height: 18px; white-space: normal; }
 .pc-ft8 .bad { color: var(--bad); }

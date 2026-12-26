@@ -2118,6 +2118,16 @@ $("#region").addEventListener("change", async () => {
   refreshProfile();
 });
 
+$("#station-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, r = await api("PUT", "/api/station", { call: f.call.value, grid: f.grid.value });
+  const ok = r.ok && r.data.ok;
+  setMsg($("#station-msg"), ok, ok ? "Saved" : r.data?.message || r.data || "No answer from ShackHub");
+  if (!ok) return;
+  document.activeElement?.blur();
+  await refreshProfile();
+});
+
 async function saveQrz(username, password) {
   const m = $("#qrz-msg");
   setMsg(m, true, username ? "Asking QRZ.com…" : "Removing…");
@@ -2146,6 +2156,8 @@ function drawQrz() {
 function fromProfile() {
   $("#region").value = app.profile?.iaru_region || 1;
   if (!$("#qrz-form").contains(document.activeElement)) drawQrz();
+  const s = $("#station-form");
+  if (!s.contains(document.activeElement)) for (const k of ["call", "grid"]) s[k].value = app.profile?.station?.[k] || "";
   drawPorts();
 }
 // Antenna switch ports and their radios: those of the profile, and those on

@@ -37,6 +37,8 @@ pub struct Hub {
     tx: broadcast::Sender<Arc<str>>,
     /// Where radios are tuned to, for the spectrum: key and Hz.
     tuned: broadcast::Sender<(String, f64)>,
+    /// Radios that must stop their FT8 QSO.
+    halts: broadcast::Sender<String>,
     status: Arc<Mutex<BTreeMap<String, Status>>>,
     /// The last messages, for clients that connect later.
     /// Recent log lines with the time they were logged (ms since the epoch).
@@ -63,6 +65,7 @@ impl Hub {
         Self {
             tx,
             tuned: broadcast::channel(256).0,
+            halts: broadcast::channel(16).0,
             status: Arc::default(),
             recent: Arc::default(),
             panels: Arc::default(),
@@ -77,6 +80,10 @@ impl Hub {
     /// The `dds` and `vfo.a.freq` keys as they change.
     pub fn tuned(&self) -> broadcast::Sender<(String, f64)> {
         self.tuned.clone()
+    }
+
+    pub fn halts(&self) -> broadcast::Sender<String> {
+        self.halts.clone()
     }
 
     pub fn listening(&self) -> bool {

@@ -44,6 +44,8 @@ pub async fn run(
                 let (mut tx, mut rx) = ws.split();
                 // The microphone on air.
                 let mut talk: Option<Line> = None;
+                // The one for the PTT to come.
+                let mut next: Option<Line> = None;
                 loop {
                     tokio::select! {
                         msg = rx.next() => {
@@ -79,7 +81,7 @@ pub async fn run(
                             while let Ok(c) = cmds.try_recv() {
                                 batch.push(c);
                             }
-                            let lines = coalesce_talk(&codec, batch, &mut talk);
+                            let lines = coalesce_talk(&codec, batch, &mut talk, &mut next);
                             let mut failed = false;
                             for line in lines {
                                 let _ = events.send(Event::Traffic(format!("[{name}] -> {line}")));
@@ -100,23 +102,24 @@ pub async fn run(
 }
 
 /// Like `coalesce`. PTT for a microphone asks the radio to take the audio
-/// from this connection.
+/// from this connection. The two may come in different batches: `next` keeps
+/// the microphone until then.
 fn coalesce_talk(
     codec: &TciCodec,
     mut batch: Vec<EndpointCmd>,
     talk: &mut Option<Line>,
+    next: &mut Option<Line>,
 ) -> Vec<String> {
-    let mut new = None;
     batch.retain_mut(|c| match c {
         EndpointCmd::Talk(line) => {
-            new = Some(line.clone());
+            *next = Some(line.clone());
             false
         }
         _ => true,
     });
     let mut out = coalesce(codec, batch);
     if let Some(at) = out.iter().position(|l| l == PTT) {
-        *talk = new;
+        *talk = next.take().filter(|l| !l.closed());
         if talk.is_some() {
             out[at] = "TRX:0,true,tci;".into();
             // Speech needs no more. Counts for this connection only.
@@ -178,26 +181,40 @@ mod tests {
             key: "radio.sdr.tx.ptt".into(),
             value: Value::Bool(on),
         };
-        let mut talk = None;
+        let (mut talk, mut next) = (None, None);
         let mic = EndpointCmd::Talk(Line::default());
         assert_eq!(
-            coalesce_talk(&codec, vec![mic, set(true)], &mut talk),
+            coalesce_talk(&codec, vec![mic, set(true)], &mut talk, &mut next),
             ["AUDIO_STREAM_CHANNELS:1;", "TRX:0,true,tci;"]
         );
         assert!(talk.is_some());
         assert_eq!(
-            coalesce_talk(&codec, vec![set(false)], &mut talk),
+            coalesce_talk(&codec, vec![set(false)], &mut talk, &mut next),
             ["TRX:0,false;"]
         );
         // Somebody else's PTT: the radio's own microphone.
-        assert_eq!(coalesce_talk(&codec, vec![set(true)], &mut talk), [PTT]);
+        assert_eq!(
+            coalesce_talk(&codec, vec![set(true)], &mut talk, &mut next),
+            [PTT]
+        );
         assert!(talk.is_none());
         // Pressed and released at once.
         let mic = EndpointCmd::Talk(Line::default());
         assert_eq!(
-            coalesce_talk(&codec, vec![mic, set(true), set(false)], &mut talk),
+            coalesce_talk(
+                &codec,
+                vec![mic, set(true), set(false)],
+                &mut talk,
+                &mut next
+            ),
             ["TRX:0,false;"]
         );
+        // One after the other.
+        let mic = EndpointCmd::Talk(Line::default());
+        assert!(coalesce_talk(&codec, vec![mic], &mut talk, &mut next).is_empty());
+        let out = coalesce_talk(&codec, vec![set(true)], &mut talk, &mut next);
+        assert_eq!(out[1], "TRX:0,true,tci;");
+        assert!(talk.is_some() && next.is_none());
     }
 
     /// A tiny TCI server: announces itself, then records what it receives.

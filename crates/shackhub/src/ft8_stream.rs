@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Decodes FT8 and FT4 from a receiver's sound while a page shows them. It
-//! only listens: nothing here can key a radio.
+//! only listens; `ft8_qso.rs` transmits.
 
 use crate::audio_stream::{self, Source};
 use crate::live_stream::{self, Feed, Watching};
@@ -12,8 +12,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
-/// The sound, the mode, and the key of the frequency.
-type Wanted = (String, Mode, String);
+/// The sound, the mode, the key of the frequency, and our callsign.
+type Wanted = (String, Mode, String, String);
 pub type Streams = live_stream::Streams<Wanted, Arc<Decodes>>;
 
 /// What was heard in one period.
@@ -75,18 +75,24 @@ pub fn watch(
     sounds: &audio_stream::Streams,
     source: &Source,
     mode: Mode,
+    mine: &str,
     dial: Dial,
 ) -> Watching<Arc<Decodes>> {
+    let mine = mine.to_string();
     let sound = match source {
         Source::Tci((url, receiver)) => format!("{url} {receiver}"),
         Source::Device(name) => name.clone(),
     };
-    streams.watch((sound, mode, dial.key.clone()), BACKLOG, |feed| {
-        tokio::spawn(run(feed, sounds.watch(source), mode, dial, unix_ms));
-    })
+    streams.watch(
+        (sound, mode, dial.key.clone(), mine.clone()),
+        BACKLOG,
+        |feed| {
+            tokio::spawn(run(feed, sounds.watch(source), mode, mine, dial, unix_ms));
+        },
+    )
 }
 
-fn unix_ms() -> f64 {
+pub fn unix_ms() -> f64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
@@ -95,12 +101,16 @@ async fn run(
     feed: Feed<Wanted, Arc<Decodes>>,
     mut sound: Watching<audio_stream::Packet>,
     mode: Mode,
+    mine: String,
     mut dial: Dial,
     clock: impl Fn() -> f64,
 ) {
     let mut slicer = Slicer::new(mode);
     // Knows the callsigns heard so far, so it is kept for the next period.
-    let mut decoder = Some(Decoder::new(mode));
+    let mut decoder = Decoder::new(mode);
+    // Compound calls are sent as a hash: it has to know its own.
+    decoder.inner.learn_callsign(&mine);
+    let mut decoder = Some(decoder);
     let (done_tx, mut done) = tokio::sync::mpsc::channel(1);
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
     let mut moved = false;
@@ -299,11 +309,15 @@ mod tests {
         };
         let streams = Streams::default();
         let key = "radio.sdr.rx1.vfo.a.freq".to_string();
-        let mut w = streams.watch(("x".into(), Mode::Ft4, key.clone()), BACKLOG, |feed| {
-            let dial = Dial::new(key.clone(), Some(14_080_000.0), changes);
-            let sound = Watching { items, says };
-            tokio::spawn(run(feed, sound, Mode::Ft4, dial, clock));
-        });
+        let mut w = streams.watch(
+            ("x".into(), Mode::Ft4, key.clone(), "".into()),
+            BACKLOG,
+            |feed| {
+                let dial = Dial::new(key.clone(), Some(14_080_000.0), changes);
+                let sound = Watching { items, says };
+                tokio::spawn(run(feed, sound, Mode::Ft4, "".into(), dial, clock));
+            },
+        );
         let sound = band(Mode::Ft4, &[("CQ DL1ABC JN58", 900.0, 0.0)]);
         for period in 0..3 {
             for (i, c) in sound.chunks(300).enumerate() {

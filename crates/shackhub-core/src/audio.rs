@@ -229,6 +229,18 @@ impl Default for TxBuffer {
 }
 
 impl TxBuffer {
+    /// Sound that is complete from the start: nothing is skipped, and
+    /// silence follows it.
+    pub fn whole(rate: u32, samples: VecDeque<f32>) -> Self {
+        TxBuffer {
+            rate,
+            samples,
+            phase: 0.0,
+            lead: 0.0,
+            running: true,
+        }
+    }
+
     /// Add a packet: the rate as a little-endian u32, then 16 bit samples.
     /// Returns whether it was one.
     pub fn push(&mut self, packet: &[u8]) -> bool {

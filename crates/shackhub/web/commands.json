@@ -438,6 +438,39 @@
 ]
 },
 {
+"key": "ft8.halt",
+"desc": "Stop sending FT8 or FT4 at once, and end its QSOs",
+"values": "true",
+"kinds": [
+"tci",
+"kenwood",
+"rigctld",
+"icom"
+]
+},
+{
+"key": "ft8.active",
+"desc": "Whether ShackHub works stations in FT8 or FT4 (read only)",
+"values": "true/false",
+"kinds": [
+"tci",
+"kenwood",
+"rigctld",
+"icom"
+]
+},
+{
+"key": "ft8.status",
+"desc": "The stations it works, or CQ (read only)",
+"values": "text",
+"kinds": [
+"tci",
+"kenwood",
+"rigctld",
+"icom"
+]
+},
+{
 "key": "tx.ptt",
 "desc": "Transmit (PTT)",
 "values": "true/false",

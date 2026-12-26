@@ -1112,6 +1112,7 @@ const panels = (() => {
   // while you look at something else.
   const FT8_ROWS = 400;
   const ft8Lists = new Map(); // panel/control -> what was heard
+  const ft8Worked = new Map(); // call, band and mode -> worked, known or new
   const ft8Kept = {
     get(k) { try { return JSON.parse(localStorage.getItem("shackhub.ft8." + k)) || {}; } catch { return {}; } },
     set(k, v) { try { localStorage.setItem("shackhub.ft8." + k, JSON.stringify(v)); } catch { /* private mode */ } },
@@ -1122,6 +1123,8 @@ const panels = (() => {
     let ws = null, path = "", timer = 0, over = false;
     const d = {
       says: "",
+      qso: null, // what is sent, see ft8_qso.rs
+      send(m) { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); },
       check() { if (source() !== path) connect(); },
       stop() { over = true; clearTimeout(timer); drop(); decoders.delete(id); },
     };
@@ -1130,13 +1133,15 @@ const panels = (() => {
     function connect() {
       clearTimeout(timer);
       drop();
+      d.qso = null;
       if (over) return;
       path = source();
       if (!path) return tell("Choose which radio this decodes");
       const url = new URL(path, document.baseURI);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(url);
-      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else got(m); };
+      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else if (m.qso) { d.qso = m.qso; news(); } else got(m); };
+      ws.onopen = () => news(true);
       // Keep the reason if there was one.
       ws.onclose = () => { tell(d.says || "No connection to ShackHub"); timer = setTimeout(connect, 1500); };
     }
@@ -1150,6 +1155,99 @@ const panels = (() => {
     const run = el("button"), mode = el("select"), only = el("input"), just = el("label", "", "CQ only"), clear = el("button", "", "Clear");
     const list = el("div", "ft8-list"), past = el("div", "ft8-time"), done = el("i"), says = el("p", "pc-says");
     run.type = clear.type = "button";
+    // ------------------------------------------------ transmit
+    const send = el("div", "ft8-tools ft8-send"), now = el("div", "ft8-now"), logs = el("div", "ft8-done");
+    const btn = (text, title, act) => { const b = el("button", "", text); b.type = "button"; b.title = title; b.addEventListener("click", () => { if (!editor) act(); }); return b; };
+    const tell = (m) => decoders.get(id)?.send(m);
+    const hz = el("input"), most = el("select"), boxes = {};
+    Object.assign(hz, { type: "number", min: 200, max: 2900, step: 10, value: kept.hz ?? 1500, title: "Audio frequency to transmit on, in Hz" });
+    for (const n of [1, 2, 3, 4]) { const o = el("option", "", `${n} QSO${n > 1 ? "s at once" : ""}`); o.value = n; most.append(o); }
+    most.value = kept.most ?? 1;
+    most.title = "Each QSO is a signal of its own. They share the power: two at once are 6 dB weaker each";
+    const own = el("label", "", "TX"), cq = btn("Call CQ", "Calls CQ until someone answers, at most 10 times", () => { settings(); tell({ t: "cq" }); });
+    own.append(hz, "Hz");
+    const free = btn("Free", "Look for a free frequency", () => { hz.value = quiet(); settings(); });
+    const halt = btn("Halt TX", "Stops at once", () => tell({ t: "halt" }));
+    halt.classList.add("danger");
+    // The automatic ones are never kept: they are off when the page opens.
+    const auto = { auto_cq: false, auto_call: false };
+    for (const [k, text, title] of [
+      ["auto_cq", "Auto CQ", "Calls CQ again after each QSO"],
+      ["auto_call", "Auto call", "Answers CQ calls by itself, the strongest first, but no station worked before on this band"],
+      ["auto_log", "Auto log", "Logs each complete QSO without asking"],
+    ]) {
+      const l = el("label", "", text), b = boxes[k] = el("input");
+      b.type = "checkbox";
+      b.checked = !!kept[k] && !(k in auto);
+      l.title = title;
+      l.prepend(b);
+      b.addEventListener("change", () => {
+        if (k in auto) auto[k] = b.checked; else { kept[k] = b.checked; ft8Kept.set(key, kept); }
+        settings();
+      });
+    }
+    send.append(own, free, cq, most, ...Object.values(boxes).map((b) => b.parentElement), halt);
+    const target = () => rx()?.[2] === "1" && ctx.enabled && app.me?.tx !== false && app.me?.role !== "viewer";
+    function settings() {
+      kept.hz = Math.min(2900, Math.max(200, Math.round(+hz.value) || 1500));
+      kept.most = +most.value;
+      ft8Kept.set(key, kept);
+      tell({ t: "set", set: { hz: kept.hz, most: kept.most, ...auto, auto_log: !!kept.auto_log, to: logTargets(rx()?.[1] ?? "") } });
+    }
+    hz.addEventListener("change", () => { settings(); hz.value = kept.hz; });
+    most.addEventListener("change", settings);
+    // The middle of the widest gap between what was heard last.
+    function quiet() {
+      const last = heard.rows.at(-1)?.start ?? 0, used = heard.rows.filter((r) => last - r.start < 60000).map((r) => r.hz);
+      const all = [250, ...used.filter((f) => f > 250 && f < 2600).sort((a, b) => a - b), 2600];
+      let best = [0, 1500];
+      for (let i = 1; i < all.length; i++) if (all[i] - all[i - 1] > best[0]) best = [all[i] - all[i - 1], (all[i] + all[i - 1]) / 2];
+      return Math.round(best[1] / 10) * 10;
+    }
+    function drawQso() {
+      const q = decoders.get(id)?.qso, can = target() && decoders.has(id);
+      send.classList.toggle("hidden", !can);
+      list.classList.toggle("can", !!can);
+      for (const k of Object.keys(auto)) {
+        // ShackHub may have switched them off.
+        if (q && !q.active) auto[k] = false; else if (q) auto[k] = q[k];
+        boxes[k].checked = auto[k];
+      }
+      halt.disabled = !q?.active;
+      e.classList.toggle("sending", !!q?.sending.length);
+      now.replaceChildren(...(q?.qsos || []).map((x) => {
+        const row = el("div", q.sending.includes(x.text) ? "on" : ""), drop = btn("×", "Give up this station", () => tell({ t: "drop", call: x.call }));
+        row.append(el("span", "", `${q.sending.includes(x.text) ? "Sending" : "Next"} · ${Math.round(x.hz)} Hz · ${Math.min(x.tries + 1, x.of)} of ${x.of}`), el("b", "", x.text));
+        if (can) row.append(drop);
+        return row;
+      }));
+      if (q?.says) now.append(el("p", "", q.says));
+      logs.replaceChildren(...(q?.done || []).map((x) => {
+        const row = el("div"), n = (v) => (v < 0 ? "−" : "+") + String(Math.abs(v)).padStart(2, "0");
+        row.append(el("b", "", x.call), el("span", x.why ? "bad" : "", [x.grid, `sent ${n(x.sent)}, received ${n(x.rcvd)}`, x.why && `not logged: ${x.why}`].filter(Boolean).join(" · ")));
+        if (can) row.append(
+          btn("Log", "Log this QSO", () => tell({ t: "log", id: x.id, to: logTargets(rx()?.[1] ?? "") })),
+          btn("×", "Do not log it", () => tell({ t: "forget", id: x.id })));
+        return row;
+      }));
+      now.classList.toggle("hidden", !now.childElementCount);
+      logs.classList.toggle("hidden", !logs.childElementCount);
+    }
+    // Which stations that call CQ were worked before, from the logbook.
+    async function worked(rows) {
+      const r = rx()?.[1], t = logTargets(r).find((x) => x.station), band = state("band") ?? "";
+      if (!t || !target()) return;
+      for (const x of rows) {
+        const k = `${x.call} ${band} ${kept.mode}`;
+        if (!x.cq || ft8Worked.has(k)) continue;
+        ft8Worked.set(k, "");
+        const q = new URLSearchParams({ account: t.account, radio: r, mode: kept.mode.toUpperCase(), call: x.call, callbook: false });
+        const a = await api("GET", `/api/qsos/${encodeURIComponent(t.endpoint)}/lookup?${q}`).catch(() => null);
+        if (!a?.ok) { ft8Worked.delete(k); return; } // not reachable now
+        ft8Worked.set(k, a.data.worked_band_mode ? "worked" : a.data.worked ? "known" : "new");
+        views.get(id)?.fresh?.();
+      }
+    }
     for (const m of ["ft8", "ft4"]) { const o = el("option", "", m.toUpperCase()); o.value = m; mode.append(o); }
     mode.value = kept.mode;
     mode.setAttribute("aria-label", "Mode");
@@ -1160,7 +1258,7 @@ const panels = (() => {
     past.append(done);
     head.append(el("span", "pc-label", c.label ?? id), dial);
     tools.append(run, mode, just, clear);
-    e.append(head, tools, past, list, says);
+    e.append(head, tools, past, list, says, now, logs, send);
     const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
     const state = (k) => { const r = rx(); return r && app.state.get(`radio.${r[1]}.rx${r[2]}.${k}`); };
     const source = () => { const r = rx(); return r ? `api/ft8/${encodeURIComponent(r[1])}/${r[2]}?mode=${kept.mode}` : ""; };
@@ -1168,8 +1266,15 @@ const panels = (() => {
     const time = (ms) => { const t = new Date(ms); return [t.getUTCHours(), t.getUTCMinutes(), t.getUTCSeconds()].map(two).join(":"); };
 
     function line(r) {
-      const d = el("div", "ft8-row" + (r.cq ? " cq" : "") + (r.first ? " first" : "")), text = el("b");
+      const mine = app.profile?.station?.call, seen = r.cq && ft8Worked.get(`${r.call} ${state("band") ?? ""} ${kept.mode}`);
+      const d = el("div", "ft8-row" + (r.cq ? " cq" : "") + (r.first ? " first" : "") + (mine && r.to === mine ? " mine" : "") + (seen === "worked" ? " worked" : "")), text = el("b");
       text.append(r.text);
+      if (seen === "worked") d.title = "Worked before on this band in this mode";
+      if (r.call) d.addEventListener("click", () => {
+        if (editor || !target() || String(getSelection())) return;
+        settings();
+        tell({ t: "answer", text: r.text, snr: r.snr, start: r.start });
+      });
       d.append(el("span", "t", time(r.start)), el("span", "", (r.snr > 0 ? "+" : "") + r.snr), el("span", "dt", (Math.round(r.dt * 10) / 10 || 0).toFixed(1)), el("span", "", Math.round(r.hz)), text);
       return d;
     }
@@ -1190,6 +1295,7 @@ const panels = (() => {
       heard.off = [...heard.off, ...p.list.map((d) => d.dt)].slice(-60);
       dxNews++;
       views.get(id)?.fresh?.();
+      worked(p.list);
     }
     // Every station's clock is a little off, but not all the same way.
     function clock() {
@@ -1206,8 +1312,9 @@ const panels = (() => {
       const bad = d ? d.says || side || clock() : "";
       says.textContent = says.title = bad;
       says.classList.toggle("bad", !!bad);
+      drawQso();
     }
-    const start = () => ft8Decoder(id, source, got, () => views.get(id)?.changed?.());
+    const start = () => ft8Decoder(id, source, got, (opened) => { if (opened) views.get(id)?.opened?.(); views.get(id)?.changed?.(); });
     run.addEventListener("click", () => {
       if (editor) return;
       const d = decoders.get(id);
@@ -1240,6 +1347,11 @@ const panels = (() => {
     return {
       el: e,
       fresh() { fill(); draw(); },
+      opened() {
+        // A new connection knows no settings. What runs keeps its own.
+        const q = decoders.get(id)?.qso;
+        if (!q?.active && target()) loadPlaces(rx()?.[1] ?? "").then(settings);
+      },
       changed: draw,
       show() { decoders.get(id)?.check(); draw(); },
       watches: (k) => k.startsWith("var.") || /\.rx\d\.(mode|vfo\.a\.freq)$/.test(k),
@@ -1646,6 +1758,26 @@ const panels = (() => {
     get(k) { try { return JSON.parse(localStorage.getItem("shackhub.qso." + k)); } catch { return null; } },
     set(k, v) { try { localStorage.setItem("shackhub.qso." + k, JSON.stringify(v)); } catch { /* private mode */ } },
   };
+  // Where the QSOs of a radio go: as chosen in a Log QSO form, else the active
+  // station location.
+  function logTargets(radio) {
+    const eps = Object.entries(app.profile?.endpoints || {}).filter(([n]) => !(app.profile.disabled || []).includes(n));
+    const all = eps.filter(([, x]) => x.kind === "wavelog" && x.radios?.[radio])
+      .flatMap(([n]) => (keep.get("places." + n) || []).flatMap((p) => p.stations.map((s) => ({ endpoint: n, account: p.account, station: s.id, active: s.active }))));
+    const last = keep.get("place." + radio);
+    const mine = all.filter((x) => String(app.state.get(`radio.${x.endpoint}.assign.${radio}`) ?? "").split(",").includes(x.account));
+    const pick = all.find((x) => JSON.stringify([x.endpoint, x.account, x.station]) === last) ?? mine.find((x) => x.active) ?? mine[0] ?? all.find((x) => x.active) ?? all[0];
+    const others = eps.filter(([n, x]) => x.kind === "logger" && x.send_to && (keep.get("send." + n) ?? true)).map(([endpoint]) => ({ endpoint }));
+    return [...others, ...(pick ? [{ endpoint: pick.endpoint, account: pick.account, station: pick.station }] : [])];
+  }
+  // Ask for the station locations, unless a Log QSO form did before.
+  async function loadPlaces(radio) {
+    for (const [n, x] of Object.entries(app.profile?.endpoints || {})) {
+      if (x.kind !== "wavelog" || !x.radios?.[radio] || keep.get("places." + n)?.some((p) => p.stations.length)) continue;
+      const r = await api("GET", `/api/qsos/${encodeURIComponent(n)}/stations`).catch(() => null);
+      if (r?.ok) keep.set("places." + n, r.data.map((p) => ({ account: p.account, stations: p.stations })));
+    }
+  }
   // GERMANY, from Wavelog, as it is written.
   const country = (t) => t.toLowerCase().replace(/(^|[\s(\-.])(?!(?:of|and|the)\b)\p{L}/gu, (m) => m.toUpperCase());
   function logQso(id, c, ctx) {

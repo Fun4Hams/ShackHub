@@ -22,6 +22,7 @@ mod default_profile;
 mod demo;
 mod dxcluster_client;
 mod endpoint_util;
+mod ft8_qso;
 mod ft8_stream;
 mod http_client;
 mod hub;

@@ -112,6 +112,7 @@ const panelEditor = (() => {
     for (const r of every && heard.length ? [R] : heard.map((r) => "radio." + r)) {
       const more = every || heard.length < 2 ? "" : ` ${r.slice(6)}`;
       ready.push(["FT8 decodes" + more, { type: "ft8", size: [6, 5], label: "FT8" + more }, null, { key: `${r}.rx1.vfo.a.freq` }]);
+      ready.push(["Halt FT8" + more, { type: "button", size: [2, 1], label: "Halt FT8" + more, color: "#d92d2d" }, [button, { set: { key: `${r}.ft8.halt`, value: "{pressed}" } }], { key: `${r}.ft8.active` }]);
     }
     // Radios that take the browser's microphone.
     const talks = radios().filter((r) => app.profile.endpoints[r].kind === "tci" || app.profile.endpoints[r].audio_out);
