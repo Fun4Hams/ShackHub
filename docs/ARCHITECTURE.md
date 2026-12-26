@@ -273,7 +273,7 @@ feedback:
   - { key: "radio.$radio.tx.ptt", output: { surface: shack, control: ptt } }
 ```
 
-Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`,
+Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `ft8`,
 `display`, `led`, `meter` (bar), `analog_meter` (needle) (show only). Feedback sends the value and its text;
 `led: { on_when, blink_when }` and `fader: { curve, range }` work as on other
 surfaces. `unit: W` is shown after the number; a meter with `unit: dBm` shows
@@ -398,6 +398,16 @@ The browser keeps about 0.1 to 0.2 s in hand, more on a bad Wi-Fi, and is
 silent while the radio transmits. Its volume is stored in the browser, 50 % is
 the level as received. The sound goes on while another tab is open, and stops
 when another panel is chosen.
+
+An `ft8` control lists the FT8 or FT4 messages of the receiver in its feedback
+key. `GET /api/ft8/{endpoint}/{receiver}?mode=ft8` (or `ft4`; a WebSocket, any
+logged-in user) sends `{"mode","start","dial","took_ms","list":[{"hz","dt","snr",
+"text","cq","call","to","grid"}]}` for every period, and `{"says"}` with the reason when
+nothing can be decoded. The sound is the same as for `audio`, cut into periods by the
+computer's clock (`shackhub-core/src/ft8.rs`); the decoder is the crate `mfsk-core`, a port of
+WSJT-X (`shackhub/src/ft8_stream.rs`). It runs only while a page is
+connected, in one thread. It cannot key a radio. `mfsk-core` is GPL-3.0-only, so
+binaries with it are under version 3 of the GPL, not a later one.
 
 A `microphone` control sends the browser's microphone to the radio in its
 feedback key (`radio.<name>.…`); it needs no mapping. TCI radios take it on the

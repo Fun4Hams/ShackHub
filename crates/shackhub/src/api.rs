@@ -119,6 +119,7 @@ struct Api {
     auth: Auth,
     streams: crate::spectrum_stream::Streams,
     sounds: crate::audio_stream::Streams,
+    ft8: crate::ft8_stream::Streams,
     qrz: crate::qrz_client::Client,
 }
 
@@ -238,6 +239,7 @@ pub async fn serve(
         .route("/api/ws", get(ws))
         .route("/api/spectrum/{endpoint}/{rx}", get(spectrum))
         .route("/api/audio/{endpoint}/{rx}", get(audio))
+        .route("/api/ft8/{endpoint}/{rx}", get(ft8))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))
@@ -252,6 +254,7 @@ pub async fn serve(
         auth: Auth::new(path.clone()),
         streams: Default::default(),
         sounds: Default::default(),
+        ft8: Default::default(),
         qrz: Default::default(),
         path,
         listen: std::sync::Arc::new(listen_tx),
@@ -1255,8 +1258,10 @@ fn same_origin(headers: &axum::http::HeaderMap) -> bool {
 /// presses something, and the live connection, which also reads everything.
 fn foreign_refused(method: &axum::http::Method, path: &str) -> bool {
     // Browsers let every page open WebSockets anywhere.
-    let socket =
-        path == "/api/ws" || path.starts_with("/api/spectrum/") || path.starts_with("/api/audio/");
+    let socket = path == "/api/ws"
+        || ["spectrum", "audio", "ft8"]
+            .iter()
+            .any(|s| path.starts_with(&format!("/api/{s}/")));
     path.starts_with("/api/") && (!method.is_safe() || socket)
 }
 
@@ -1587,6 +1592,95 @@ async fn audio_session(
             Ok(()) = watching.says.changed() => {
                 let says = watching.says.borrow_and_update().to_string();
                 Message::Text(says.into())
+            }
+            // The login may have ended, or the sound come from elsewhere.
+            _ = check.tick() => {
+                if api.auth.who(token.as_deref()).is_none()
+                    || audio_source(&api, &endpoint, receiver).await.as_ref() != Ok(&source)
+                {
+                    return;
+                }
+                continue;
+            }
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                _ => continue,
+            },
+        };
+        if socket.send(message).await.is_err() {
+            return;
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Ft8Query {
+    #[serde(default)]
+    mode: shackhub_core::ft8::Mode,
+}
+
+/// What a receiver hears in FT8, or with `?mode=ft4` in FT4: a JSON message
+/// for every period, see `ft8_stream::Decodes`, and `{"says": …}` with the
+/// reason when nothing can be decoded. It decodes while a page is connected.
+async fn ft8(
+    State(api): State<Api>,
+    Path((endpoint, rx)): Path<(String, u32)>,
+    Query(q): Query<Ft8Query>,
+    headers: axum::http::HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    if !(1..=8).contains(&rx) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let token = auth::token_of(&headers);
+    Ok(upgrade
+        .max_message_size(1024)
+        .on_upgrade(move |socket| ft8_session(api, socket, token, endpoint, rx - 1, q.mode)))
+}
+
+async fn ft8_session(
+    api: Api,
+    mut socket: WebSocket,
+    token: Option<String>,
+    endpoint: String,
+    receiver: u32,
+    mode: shackhub_core::ft8::Mode,
+) {
+    let says = |s: &str| Message::Text(serde_json::json!({ "says": s }).to_string().into());
+    let source = match audio_source(&api, &endpoint, receiver).await {
+        Ok(s) => s,
+        Err(why) => {
+            let _ = socket.send(says(&why)).await;
+            return;
+        }
+    };
+    let dial = format!("radio.{endpoint}.rx{}.vfo.a.freq", receiver + 1);
+    // Listen for changes first, so none is missed.
+    let tuned = api.hub.tuned().subscribe();
+    let state = api.ask(ApiRequest::GetState).await.unwrap_or_default();
+    let hz = match state.get(&dial) {
+        Some(Value::Number(hz)) => Some(*hz),
+        _ => None,
+    };
+    let mut watching = crate::ft8_stream::watch(
+        &api.ft8,
+        &api.sounds,
+        &source,
+        mode,
+        crate::ft8_stream::Dial::new(dial, hz, tuned),
+    );
+    watching.says.mark_changed();
+    let mut check = tokio::time::interval(std::time::Duration::from_secs(2));
+    loop {
+        let message = tokio::select! {
+            period = watching.items.recv() => match period {
+                Ok(p) => Message::Text(serde_json::json!(*p).to_string().into()),
+                Err(broadcast::error::RecvError::Closed) => return,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            },
+            Ok(()) = watching.says.changed() => {
+                let s = watching.says.borrow_and_update().to_string();
+                says(&s)
             }
             // The login may have ended, or the sound come from elsewhere.
             _ = check.tick() => {
@@ -2044,6 +2138,7 @@ mod starter_tests {
         assert!(foreign_refused(&Method::GET, "/api/ws"));
         assert!(foreign_refused(&Method::GET, "/api/spectrum/sdr/1"));
         assert!(foreign_refused(&Method::GET, "/api/audio/sdr/1"));
+        assert!(foreign_refused(&Method::GET, "/api/ft8/sdr/1"));
         assert!(!foreign_refused(&Method::GET, "/api/state"));
         assert!(!foreign_refused(&Method::GET, "/"));
     }

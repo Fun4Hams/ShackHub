@@ -415,6 +415,8 @@ pub enum PanelControlType {
     LogQso,
     /// A form that sends spots to DX clusters.
     SendSpot,
+    /// The list of FT8 and FT4 messages a receiver hears.
+    Ft8,
     /// The list of memories.
     Memories,
     /// A compass that shows and turns a rotator.
@@ -438,6 +440,7 @@ impl PanelControlType {
                 | Self::Microphone
                 | Self::LogQso
                 | Self::SendSpot
+                | Self::Ft8
         )
     }
 
@@ -459,7 +462,8 @@ impl PanelControlType {
             | Self::Audio
             | Self::Microphone
             | Self::LogQso
-            | Self::SendSpot => false,
+            | Self::SendSpot
+            | Self::Ft8 => false,
         }
     }
 }

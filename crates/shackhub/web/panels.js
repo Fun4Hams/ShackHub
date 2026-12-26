@@ -14,6 +14,7 @@ const panels = (() => {
   let noteTimer = 0;
   let editor = null; // the panel editor, while it uses the grid
   const views = new Map(); // control -> { el, show(s) }
+  const decoders = new Map(); // control -> running FT8 decoder
   // Opened as /panel/<name>: this panel alone, without the rest of the page.
   const only = document.querySelector("base")
     ? decodeURIComponent(location.pathname.replace(/\/$/, "").split("/").pop()) : null;
@@ -683,6 +684,10 @@ const panels = (() => {
     for (const k of dx.keys()) { if (dx.size <= 2000) break; dx.delete(k); }
     dxNews++;
   }
+  // Stations a decoder on this page hears, by call. `tune` is where the radio
+  // has to be to hear them.
+  const near = new Map();
+  const NEAR_MS = 90000;
   // Those within a piece of the spectrum, the latest first and each call once.
   function spotted([a, b]) {
     const p = app.profile || {}, off = new Set(p.disabled || []), now = Date.now(), found = new Map();
@@ -692,6 +697,10 @@ const panels = (() => {
       if (now - s.at > life) { dx.delete(k); continue; }
       const had = found.get(s.call);
       if (s.hz >= a && s.hz <= b && !(had?.at > s.at)) found.set(s.call, { ...s, old: (now - s.at) / life });
+    }
+    for (const [call, s] of near) {
+      if (now - s.at > NEAR_MS) near.delete(call);
+      else if (s.hz >= a && s.hz <= b) found.set(call, { ...s, old: (now - s.at) / NEAR_MS });
     }
     return [...found.values()].sort((x, y) => y.at - x.at);
   }
@@ -866,7 +875,7 @@ const panels = (() => {
     const chosen = () => (ctx.steps && Number(app.state.get(STEP_KEY))) || 0;
     // To the chosen step, or as round as the pixels allow.
     const under = (ev) => {
-      if (ev.target.spot) return ev.target.spot.hz;
+      if (ev.target.spot) return ev.target.spot.tune ?? ev.target.spot.hz;
       const r = box.getBoundingClientRect(), per = (view[1] - view[0]) / r.width;
       const step = chosen() || ([10, 50, 100, 500, 1000, 5000].find((s) => s >= per) ?? 10000);
       return Math.round((view[0] + (ev.clientX - r.left) * per) / step) * step;
@@ -875,7 +884,7 @@ const panels = (() => {
       value.textContent = hover === null ? "" : `${s ? s.call + " " : ""}${mhz(hover, 5)} MHz`
         + (s ? ` · ${[s.text, s.by && "de " + s.by].filter(Boolean).join(" ")} · ${Math.round((Date.now() - s.at) / 60000)} min ago` : "");
     };
-    box.addEventListener("pointermove", (ev) => { hover = view && ev.pointerType === "mouse" ? under(ev) : null; say(ev.target.spot); });
+    box.addEventListener("pointermove", (ev) => { hover = view && ev.pointerType === "mouse" ? ev.target.spot?.hz ?? under(ev) : null; say(ev.target.spot); });
     box.addEventListener("pointerleave", () => { hover = null; say(); });
     if (works) {
       const tune = (hz) => input(id, { choose: String(Math.round(hz)) });
@@ -1045,6 +1054,7 @@ const panels = (() => {
   const silence = (keep = () => false) => {
     for (const [id, p] of [...players]) if (!keep(id)) p.stop();
     if (mic && !keep(mic.id)) mic.stop();
+    for (const [id, d] of [...decoders]) if (!keep(id)) d.stop();
   };
 
   // -50 dB to full scale.
@@ -1094,6 +1104,146 @@ const panels = (() => {
       show() { players.get(id)?.check(); draw(); },
       watches: (k) => k.startsWith("var.") || /\.tx\.(ptt|tune)$/.test(k),
       again() { players.get(id)?.check(); draw(); },
+    };
+  }
+
+  // ---------------------------------------------------------- FT8 and FT4
+  // ShackHub decodes while a page asks for it. Like the sound it goes on
+  // while you look at something else.
+  const FT8_ROWS = 400;
+  const ft8Lists = new Map(); // panel/control -> what was heard
+  const ft8Kept = {
+    get(k) { try { return JSON.parse(localStorage.getItem("shackhub.ft8." + k)) || {}; } catch { return {}; } },
+    set(k, v) { try { localStorage.setItem("shackhub.ft8." + k, JSON.stringify(v)); } catch { /* private mode */ } },
+  };
+  // Runs until stopped. `source` tells what to decode, `news` that something
+  // changed.
+  function ft8Decoder(id, source, got, news) {
+    let ws = null, path = "", timer = 0, over = false;
+    const d = {
+      says: "",
+      check() { if (source() !== path) connect(); },
+      stop() { over = true; clearTimeout(timer); drop(); decoders.delete(id); },
+    };
+    const drop = () => { if (ws) { ws.onclose = ws.onmessage = null; ws.close(); ws = null; } };
+    const tell = (t) => { if (d.says !== t) { d.says = t; news(); } };
+    function connect() {
+      clearTimeout(timer);
+      drop();
+      if (over) return;
+      path = source();
+      if (!path) return tell("Choose which radio this decodes");
+      const url = new URL(path, document.baseURI);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(url);
+      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else got(m); };
+      // Keep the reason if there was one.
+      ws.onclose = () => { tell(d.says || "No connection to ShackHub"); timer = setTimeout(connect, 1500); };
+    }
+    decoders.set(id, d);
+    connect();
+  }
+  function ft8(id, c, ctx) {
+    const key = `${name}/${id}`, kept = { mode: "ft8", ...ft8Kept.get(key) };
+    const heard = ft8Lists.get(key) || ft8Lists.set(key, { rows: [], off: [] }).get(key);
+    const e = el("div", "pc pc-ft8"), head = el("div", "pc-head"), dial = el("span", "pc-value"), tools = el("div", "ft8-tools");
+    const run = el("button"), mode = el("select"), only = el("input"), just = el("label", "", "CQ only"), clear = el("button", "", "Clear");
+    const list = el("div", "ft8-list"), past = el("div", "ft8-time"), done = el("i"), says = el("p", "pc-says");
+    run.type = clear.type = "button";
+    for (const m of ["ft8", "ft4"]) { const o = el("option", "", m.toUpperCase()); o.value = m; mode.append(o); }
+    mode.value = kept.mode;
+    mode.setAttribute("aria-label", "Mode");
+    Object.assign(only, { type: "checkbox", checked: !!kept.cq });
+    just.prepend(only);
+    list.tabIndex = 0;
+    list.setAttribute("aria-label", "Decoded messages");
+    past.append(done);
+    head.append(el("span", "pc-label", c.label ?? id), dial);
+    tools.append(run, mode, just, clear);
+    e.append(head, tools, past, list, says);
+    const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
+    const state = (k) => { const r = rx(); return r && app.state.get(`radio.${r[1]}.rx${r[2]}.${k}`); };
+    const source = () => { const r = rx(); return r ? `api/ft8/${encodeURIComponent(r[1])}/${r[2]}?mode=${kept.mode}` : ""; };
+    const two = (n) => String(n).padStart(2, "0");
+    const time = (ms) => { const t = new Date(ms); return [t.getUTCHours(), t.getUTCMinutes(), t.getUTCSeconds()].map(two).join(":"); };
+
+    function line(r) {
+      const d = el("div", "ft8-row" + (r.cq ? " cq" : "") + (r.first ? " first" : "")), text = el("b");
+      text.append(r.text);
+      d.append(el("span", "t", time(r.start)), el("span", "", (r.snr > 0 ? "+" : "") + r.snr), el("span", "dt", (Math.round(r.dt * 10) / 10 || 0).toFixed(1)), el("span", "", Math.round(r.hz)), text);
+      return d;
+    }
+    // Follows the latest, unless you have scrolled back to read.
+    function fill(all) {
+      const low = all || list.scrollHeight - list.scrollTop - list.clientHeight < 30, was = list.scrollTop;
+      const rows = heard.rows.filter((r) => !kept.cq || r.cq);
+      list.replaceChildren(rows.length ? line({ ...rows[0], first: false }) : el("p", "", decoders.has(id) ? "Nothing yet. Messages appear at the end of each period." : ""));
+      for (const [i, r] of rows.entries()) if (i) list.append(line({ ...r, first: r.start !== rows[i - 1].start }));
+      list.scrollTop = low ? list.scrollHeight : was;
+    }
+    function got(p) {
+      for (const d of p.list) {
+        heard.rows.push({ ...d, start: p.start });
+        if (d.call && p.dial) near.set(d.call, { call: d.call, hz: p.dial + d.hz, tune: p.dial, text: d.text, at: p.start });
+      }
+      heard.rows.splice(0, heard.rows.length - FT8_ROWS);
+      heard.off = [...heard.off, ...p.list.map((d) => d.dt)].slice(-60);
+      dxNews++;
+      views.get(id)?.fresh?.();
+    }
+    // Every station's clock is a little off, but not all the same way.
+    function clock() {
+      const o = [...heard.off].sort((a, b) => a - b), m = o[o.length >> 1];
+      return o.length >= 8 && Math.abs(m) >= 0.7 ? `Signals seem ${Math.abs(m).toFixed(1)} s ${m > 0 ? "late" : "early"}: check the clock of the computer ShackHub runs on` : "";
+    }
+    function draw() {
+      const d = decoders.get(id), hz = state("vfo.a.freq"), m = state("mode");
+      e.classList.toggle("on", !!d);
+      run.textContent = d ? "Stop" : "Decode";
+      run.setAttribute("aria-pressed", !!d);
+      dial.textContent = [hz && fmtFreq(hz), m].filter(Boolean).join(" ");
+      const side = m && !/^(USB|DIGU|DATA-U|USB-D|PKTUSB)$/i.test(m) ? `${kept.mode.toUpperCase()} needs USB or DIGU, the radio is on ${m}` : "";
+      const bad = d ? d.says || side || clock() : "";
+      says.textContent = says.title = bad;
+      says.classList.toggle("bad", !!bad);
+    }
+    const start = () => ft8Decoder(id, source, got, () => views.get(id)?.changed?.());
+    run.addEventListener("click", () => {
+      if (editor) return;
+      const d = decoders.get(id);
+      if (d) d.stop(); else start();
+      kept.on = !d;
+      ft8Kept.set(key, kept);
+      draw();
+      fill();
+    });
+    mode.addEventListener("change", () => {
+      kept.mode = mode.value;
+      heard.off = [];
+      ft8Kept.set(key, kept);
+      // The running decoder may have been started by an earlier drawing.
+      const d = decoders.get(id);
+      if (d) { d.stop(); start(); }
+      draw();
+    });
+    only.addEventListener("change", () => { kept.cq = only.checked; ft8Kept.set(key, kept); fill(true); });
+    clear.addEventListener("click", () => { heard.rows = []; near.clear(); dxNews++; fill(true); });
+    // How much of the period has passed, by this browser's clock.
+    const timer = setInterval(() => {
+      if (e.isConnected) e.drawn = true; else if (e.drawn) return clearInterval(timer);
+      const long = kept.mode === "ft4" ? 7500 : 15000;
+      done.style.width = decoders.has(id) ? (Date.now() % long) / long * 100 + "%" : 0;
+    }, 250);
+    if (kept.on && !editor && !decoders.has(id)) start();
+    fill(true);
+    draw();
+    return {
+      el: e,
+      fresh() { fill(); draw(); },
+      changed: draw,
+      show() { decoders.get(id)?.check(); draw(); },
+      watches: (k) => k.startsWith("var.") || /\.rx\d\.(mode|vfo\.a\.freq)$/.test(k),
+      again() { decoders.get(id)?.check(); draw(); },
     };
   }
 
@@ -2131,7 +2281,7 @@ const panels = (() => {
     };
   }
 
-  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, log_qso: logQso, send_spot: sendSpot, memories, rotator, antenna_switch: antennaSwitch, display, led };
+  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, log_qso: logQso, send_spot: sendSpot, ft8, memories, rotator, antenna_switch: antennaSwitch, display, led };
 
   // ---------------------------------------------------------- the keyboard
   // Controls can have keys of their own (`hotkey`, `key_up`, `key_down`).
