@@ -774,8 +774,8 @@ needed. It also works stations, from the first call to the log.
 
 1. The radio needs sound in ShackHub, as for [Receive audio](#receive-audio).
 2. Add **FT8 decodes** to a panel: **Panels → Edit**, it is in the list.
-3. Tune to an FT8 frequency, such as 14.074 MHz, in USB or DIGU, and press
-   **Decode**.
+3. Choose a band from the list next to the mode, and press **Decode**. The radio goes
+   to the usual frequency there, in DIGU, with a filter wide enough for all stations.
 
 ![Decoded FT8 messages, with the calls in the spectrum](docs/images/panel-ft8.png)
 
@@ -830,6 +830,10 @@ To try all this without a radio, start the simulated one with
 `cargo run --example ft8_radio` and add a TCI radio with the address
 `ws://127.0.0.1:50991`. Its stations answer.
 
+- **The frequencies** are those of WSJT-X 3.0.2 for your IARU region (under
+  **Settings**), with those for expeditions below. Memories with `FT8` or `FT4` in
+  their name are in the list too. When you switch between FT8 and FT4, the radio follows
+  if it is on one of the usual frequencies. Not all are allowed in every country.
 - **The clock** of the computer ShackHub runs on must be right to about a second.
   The panel says so when most signals seem late or early.
 - A period in which you tuned or transmitted is left out.

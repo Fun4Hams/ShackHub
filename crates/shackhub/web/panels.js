@@ -1110,6 +1110,16 @@ const panels = (() => {
   // ---------------------------------------------------------- FT8 and FT4
   // ShackHub decodes while a page asks for it. Like the sound it goes on
   // while you look at something else.
+  // Where the stations are, in kHz: the list of WSJT-X 3.0.2. `only` is the
+  // IARU region, `dx` where expeditions call.
+  const UPPER = /^(USB|DIGU|DATA-U|USB-D|PKTUSB)$/i;
+  const FT8_DIALS = {
+    ft8: [["160 m", 1840], ["80 m", 3573], ["60 m", 5357], ["40 m", 7074], ["30 m", 10136], ["20 m", 14074], ["17 m", 18100], ["15 m", 21074], ["12 m", 24915], ["10 m", 28074],
+      ["6 m", 50313], ["4 m", 70154, { only: 1 }], ["2 m", 144174], ["1.25 m", 222174, { only: 2 }], ["70 cm", 432174], ["23 cm", 1296174],
+      ["80 m", 3567, { dx: true }], ["40 m", 7056, { dx: true }], ["30 m", 10131, { dx: true }], ["20 m", 14090, { dx: true }], ["17 m", 18095, { dx: true }],
+      ["15 m", 21091, { dx: true }], ["12 m", 24911, { dx: true }], ["10 m", 28091, { dx: true }], ["6 m", 50323, { dx: true }]],
+    ft4: [["80 m", 3575], ["80 m", 3568, { only: 3 }], ["60 m", 5357], ["40 m", 7047.5], ["30 m", 10140], ["20 m", 14080], ["17 m", 18104], ["15 m", 21140], ["12 m", 24919], ["10 m", 28180], ["6 m", 50318], ["2 m", 144170]],
+  };
   const FT8_ROWS = 400;
   const ft8Lists = new Map(); // panel/control -> what was heard
   const ft8Asked = new Set(); // QSOs the log window was opened for
@@ -1315,6 +1325,50 @@ const panels = (() => {
         for (const k of ["name", "grid"]) if (a.ok && !f[k].value) f[k].value = a.data[k] || "";
       }).catch(() => {});
     }
+    // ------------------------------------------------ frequencies
+    const went = el("select");
+    went.setAttribute("aria-label", "Band");
+    went.title = "Tunes the radio to where the stations are, in DIGU";
+    // Those of the region, and memories with the mode in their name.
+    function dials() {
+      const region = app.profile?.iaru_region || 1, all = FT8_DIALS[kept.mode].filter(([, , m]) => !m?.only || m.only === region);
+      const own = Object.entries(app.profile?.memories || {}).filter(([n]) => n.toLowerCase().includes(kept.mode)).map(([n, m]) => [n, m.freq / 1000]);
+      return [["", all.filter(([, , m]) => !m?.dx)], ["Expeditions, long distance", all.filter(([, , m]) => m?.dx)], ["Your memories", own]];
+    }
+    let filled = "";
+    function drawDials() {
+      const all = dials(), now = JSON.stringify(all), hz = Number(state("vfo.a.freq")) || 0;
+      if (now !== filled) {
+        filled = now;
+        went.replaceChildren(new Option("Other frequency", ""));
+        went.options[0].disabled = true;
+        for (const [title, list] of all) {
+          if (!list.length) continue;
+          const to = title ? el("optgroup") : went;
+          if (title) { to.label = title; went.append(to); }
+          for (const [n, khz] of list) to.append(new Option(`${n} · ${(khz / 1000).toFixed(khz % 1 ? 4 : 3)}`, Math.round(khz * 1000)));
+        }
+      }
+      const v = [...went.options].some((o) => hz && +o.value === hz) ? String(hz) : "";
+      if (went.value !== v) went.value = v;
+      went.disabled = !ctx.enabled || !!decoders.get(id)?.qso?.active || app.state.get(`radio.${rx()?.[1]}.tx.ptt`) === true;
+    }
+    async function goTo(hz) {
+      const r = rx();
+      if (!r || !hz) return;
+      const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rx${r[2]}.${k}`), v);
+      try {
+        // First the frequency: a radio may bring a mode of its own along.
+        const a = await set("vfo.a.freq", hz);
+        if (!a.ok) return problem(a.data?.message || "The radio could not be tuned");
+        if (!UPPER.test(state("mode") ?? "")) await set("mode", "DIGU");
+        // A filter for speech or one signal would hide most of them.
+        await new Promise((done) => setTimeout(done, 700));
+        const width = Number(state("filter.width"));
+        if (width && width < 2500 && Number(state("vfo.a.freq")) === hz) await set("filter.width", 3000);
+      } catch { problem("No answer from ShackHub"); }
+    }
+    went.addEventListener("change", () => { if (!editor) goTo(+went.value); });
     // Which stations that call CQ were worked before, from the logbook.
     async function worked(rows) {
       const r = rx()?.[1], t = logTargets(r).find((x) => x.station), band = state("band") ?? "";
@@ -1339,7 +1393,7 @@ const panels = (() => {
     list.setAttribute("aria-label", "Decoded messages");
     past.append(done);
     head.append(el("span", "pc-label", c.label ?? id), dial);
-    tools.append(run, mode, just, clear);
+    tools.append(run, mode, went, just, clear);
     e.append(head, tools, past, list, says, now, logs, send);
     const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
     const state = (k) => { const r = rx(); return r && app.state.get(`radio.${r[1]}.rx${r[2]}.${k}`); };
@@ -1399,11 +1453,12 @@ const panels = (() => {
       run.textContent = d ? "Stop" : "Decode";
       run.setAttribute("aria-pressed", !!d);
       dial.textContent = [hz && fmtFreq(hz), m].filter(Boolean).join(" ");
-      const side = m && !/^(USB|DIGU|DATA-U|USB-D|PKTUSB)$/i.test(m) ? `${kept.mode.toUpperCase()} needs USB or DIGU, the radio is on ${m}` : "";
+      const side = m && !UPPER.test(m) ? `${kept.mode.toUpperCase()} needs USB or DIGU, the radio is on ${m}` : "";
       const bad = d ? d.says || side || clock() : "";
       says.textContent = says.title = bad;
       says.classList.toggle("bad", !!bad);
       drawQso();
+      drawDials();
     }
     const start = () => ft8Decoder(id, source, got, (opened) => { if (opened) views.get(id)?.opened?.(); views.get(id)?.changed?.(); }, askLog);
     run.addEventListener("click", () => {
@@ -1416,6 +1471,10 @@ const panels = (() => {
       fill();
     });
     mode.addEventListener("change", () => {
+      // From a usual frequency of the old mode to that of the new one.
+      const hz = Number(state("vfo.a.freq")), at = FT8_DIALS[kept.mode].find((d) => Math.round(d[1] * 1000) === hz);
+      const to = at && ctx.enabled && !went.disabled && FT8_DIALS[mode.value].find((d) => d[0] === at[0]);
+      if (to) goTo(Math.round(to[1] * 1000));
       kept.mode = mode.value;
       heard.off = [];
       ft8Kept.set(key, kept);
@@ -1445,7 +1504,7 @@ const panels = (() => {
       },
       changed: draw,
       show() { decoders.get(id)?.check(); draw(); },
-      watches: (k) => k.startsWith("var.") || /\.rx\d\.(mode|vfo\.a\.freq)$|\.qso\.waiting$/.test(k),
+      watches: (k) => k.startsWith("var.") || /\.rx\d\.(mode|vfo\.a\.freq)$|\.qso\.waiting$|\.tx\.ptt$/.test(k),
       again() { decoders.get(id)?.check(); draw(); },
     };
   }

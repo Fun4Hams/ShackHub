@@ -255,6 +255,9 @@ async fn client(socket: TcpStream, band: Arc<Mutex<Band>>) {
                 "audio_stop" => {
                     on.lock().unwrap().remove("audio");
                 }
+                "modulation" if args.contains(",") => {
+                    let _ = tx.send(Message::text(format!("{c};")));
+                }
                 "vfo" if args.split(',').count() == 3 => {
                     band.lock().unwrap().freq = args.rsplit(',').next().unwrap_or("").into();
                     let _ = tx.send(Message::text(format!("{c};")));
