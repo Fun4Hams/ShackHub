@@ -2,7 +2,7 @@
 //! Text edits of a profile file that keep the user's comments and layout:
 //! add a mapping (e.g. from MIDI-learn) or remove one by name.
 
-use crate::config::{Action, Feedback, Mapping, Memory, Profile, Qrz, Station};
+use crate::config::{Action, Feedback, Mapping, Memory, Profile, PskReporter, Qrz, Station};
 use serde_json::Value as Json;
 
 /// One mapping as a YAML list item in compact flow style:
@@ -468,6 +468,15 @@ pub fn set_station(text: &str, station: Option<&Station>) -> Result<String, Stri
     let line =
         station.map(|s| format!("station: {{ call: \"{}\", grid: \"{}\" }}", s.call, s.grid));
     set_top_line(text, "station", line)
+}
+
+/// Set or remove `psk_reporter: {…}`.
+pub fn set_psk_reporter(text: &str, p: Option<&PskReporter>) -> Result<String, String> {
+    let line = p.map(|p| {
+        let v = clean(serde_json::to_value(p).unwrap_or(Json::Null));
+        format!("psk_reporter: {}", flow(&v))
+    });
+    set_top_line(text, "psk_reporter", line)
 }
 
 /// Set `iaru_region: 1`, 2 or 3.
@@ -971,5 +980,23 @@ feedback:
             }
             a => panic!("{a:?}"),
         }
+    }
+
+    #[test]
+    fn psk_reporter_is_switched_on_and_off() {
+        let text = "version: 1\nname: x\nstation: { call: \"DL1ABC\", grid: \"JN58\" }\n";
+        let mut p = PskReporter {
+            enabled: true,
+            antenna: "Dipole: 10 m \"up\", #1".into(),
+            server: None,
+        };
+        let on = set_psk_reporter(text, Some(&p)).unwrap();
+        let read = |t: &str| Profile::from_yaml(t).unwrap().psk_reporter;
+        assert_eq!(read(&on).as_ref(), Some(&p));
+        p.enabled = false;
+        let off = set_psk_reporter(&on, Some(&p)).unwrap();
+        assert_eq!(read(&off), Some(p));
+        assert_eq!(off.matches("psk_reporter").count(), 1);
+        assert_eq!(read(&set_psk_reporter(&off, None).unwrap()), None);
     }
 }

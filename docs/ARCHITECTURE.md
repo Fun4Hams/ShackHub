@@ -303,6 +303,11 @@ has it already, so neither a crash nor an outage loses one. Each account sends
 one at a time and pauses 10 s, doubling to 5 min, while Wavelog does not
 answer. A QSO that Wavelog refuses stays in the list with the reason.
 
+`pskreporter_client.rs` sends what FT8 and FT4 decode to PSK Reporter, as IPFIX
+over UDP (`shackhub-core/src/pskreporter.rs` makes the packets). It gets each
+period once from `ft8_stream.rs`, however many pages watch, and asks the profile
+(`psk_reporter:`) before it sends. For tests, `server:` there names another server.
+
 `GET /api/callbook?call=` (operators and admins) asks QRZ.com's XML interface with
 the login in `qrz:`. The session key is kept until QRZ.com ends it, answers stay
 in memory, and a refused login is not tried again for 10 minutes. The password

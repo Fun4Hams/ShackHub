@@ -133,6 +133,17 @@
         </form>
         <span id="station-msg" class="msg"></span>
       </div>
+      <div class="card wide admin-only" id="psk-card">
+        <h2>PSK Reporter</h2>
+        <p class="muted small">Tells <a href="https://pskreporter.info/pskmap.html" target="_blank" rel="noopener">pskreporter.info</a> which stations you hear in FT8 and FT4, while messages are decoded. Everyone can see your callsign, locator and antenna there.</p>
+        <form id="psk-form" class="form-grid" autocomplete="off">
+          <label class="check"><input type="checkbox" name="enabled"> Report what I hear</label>
+          <label>Antenna, for others to read
+            <input name="antenna" autocomplete="off" maxlength="80" placeholder="Dipole, 10 m up"></label>
+          <div class="btns"><button class="primary">Save</button></div>
+        </form>
+        <span id="psk-msg" class="msg"></span>
+      </div>
       <div class="card wide admin-only" id="qrz-card">
         <h2>QRZ.com</h2>
         <p class="muted small">Fills in name and locator when you log a QSO from a panel, also without Wavelog. QRZ.com gives most of this only to accounts with an XML subscription.</p>

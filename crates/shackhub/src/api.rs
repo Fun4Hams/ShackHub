@@ -35,6 +35,7 @@
 //! - `GET  /api/qsos`               QSOs that are not in Wavelog yet
 //! - `POST`, `DELETE /api/qsos/waiting/{id}` send one again now, or give it up
 //! - `POST /api/spots/{cluster}`    send a spot to a DX cluster (see `shackhub_core::dxcluster::NewSpot`)
+//! - `PUT  /api/psk_reporter`      set `{enabled, antenna}`: tell PSK Reporter what FT8 and FT4 hear
 //! - `PUT  /api/station`           set `{call, grid}` for FT8 and FT4, or remove it (empty)
 //! - `PUT  /api/qrz`               set `{username, password}` for QRZ.com, or remove it (empty)
 //! - `GET  /api/callbook?call=`    name, locator and country of a station, from QRZ.com
@@ -47,6 +48,7 @@ use crate::endpoint_util::json_to_value;
 use crate::ft8_qso::{Command, Env, Operators, Settings, Start};
 use crate::hub::Hub;
 use crate::opus::Compressor;
+use crate::pskreporter_client::{Reporter, Setup};
 use crate::runtime::{Event, PanelMessage};
 use crate::spectrum_stream::Tuned;
 use crate::wavelog_client::{Answer, Ask};
@@ -60,7 +62,8 @@ use axum::routing::{get, post};
 use axum::Extension;
 use axum::{Json, Router};
 use shackhub_core::config::{
-    Endpoint, Feedback, LogFormat, Mapping, Memory, Profile, Qrz, Role, Station, Surface, User,
+    Endpoint, Feedback, LogFormat, Mapping, Memory, Profile, PskReporter, Qrz, Role, Station,
+    Surface, User,
 };
 use shackhub_core::dxcluster::NewSpot;
 use shackhub_core::engine::PanelInput;
@@ -124,6 +127,7 @@ struct Api {
     ft8: crate::ft8_stream::Streams,
     ft8_tx: Operators,
     qrz: crate::qrz_client::Client,
+    psk: Reporter,
 }
 
 impl Api {
@@ -199,6 +203,7 @@ pub async fn serve(
         .route("/api/server", get(get_server).put(put_server))
         .route("/api/region", axum::routing::put(put_region))
         .route("/api/station", axum::routing::put(put_station))
+        .route("/api/psk_reporter", axum::routing::put(put_psk_reporter))
         .route("/api/qrz", axum::routing::put(put_qrz))
         .route("/api/callbook", get(callbook))
         .route(
@@ -252,6 +257,10 @@ pub async fn serve(
             "/api/users/{name}",
             axum::routing::put(put_user).delete(delete_user),
         );
+    let psk = {
+        let (events, path) = (events.clone(), path.clone());
+        Reporter::start(move |radio| psk_setup(events.clone(), path.clone(), radio))
+    };
     let api = Api {
         events: events.clone(),
         hub,
@@ -261,6 +270,7 @@ pub async fn serve(
         ft8: Default::default(),
         ft8_tx: Default::default(),
         qrz: Default::default(),
+        psk,
         path,
         listen: std::sync::Arc::new(listen_tx),
         flag,
@@ -755,6 +765,30 @@ async fn put_station(State(api): State<Api>, Json(s): Json<Station>) -> impl Int
             _ => Some(s.checked()?),
         };
         let text = profile_edit::set_station(&api.read_profile()?, new.as_ref())?;
+        api.save_and_reload(&text).await
+    };
+    outcome(r.await)
+}
+
+/// Whether PSK Reporter is told what was heard.
+async fn put_psk_reporter(
+    State(api): State<Api>,
+    Json(new): Json<PskReporter>,
+) -> impl IntoResponse {
+    let r = async {
+        not_transmitting(&api).await?;
+        if new.enabled {
+            station(&api)?;
+        }
+        let text = api.read_profile()?;
+        let old = Profile::from_yaml(&text).ok().and_then(|p| p.psk_reporter);
+        let new = PskReporter {
+            enabled: new.enabled,
+            antenna: new.antenna.trim().chars().take(80).collect(),
+            server: old.and_then(|o| o.server),
+        };
+        let keep = (new != PskReporter::default()).then_some(&new);
+        let text = profile_edit::set_psk_reporter(&text, keep)?;
         api.save_and_reload(&text).await
     };
     outcome(r.await)
@@ -1639,6 +1673,8 @@ struct Ft8Query {
 /// for every period, see `ft8_stream::Decodes`, and `{"says": …}` with the
 /// reason when nothing can be decoded. It decodes while a page is connected.
 ///
+/// `{"psk": …}` is what went to PSK Reporter (`pskreporter_client::Status`).
+///
 /// `{"qso": …}` is the transmit side of the radio (`ft8_qso::Status`), on
 /// the first receiver. Whoever may transmit sends `ft8_qso::Command`s.
 async fn ft8(
@@ -1688,6 +1724,10 @@ async fn ft8_session(
             mode,
             &mine,
             crate::ft8_stream::Dial::new(dial.clone(), hz, api.hub.tuned().subscribe()),
+            {
+                let (psk, radio) = (api.psk.clone(), endpoint.clone());
+                move |d| psk.heard(&radio, d)
+            },
         )
     };
     let mut watching = watch(&state);
@@ -1698,6 +1738,8 @@ async fn ft8_session(
     if let Some(q) = &mut qso {
         q.mark_changed();
     }
+    let mut psk = api.psk.status();
+    psk.mark_changed();
     // As on panels: without accounts there is no telling who transmits.
     let operates = || {
         let who = api.auth.who(token.as_deref());
@@ -1736,6 +1778,10 @@ async fn ft8_session(
             Ok(()) = changed => {
                 let s = qso.as_mut().expect("it changed").borrow_and_update().clone();
                 Message::Text(serde_json::json!({ "qso": s }).to_string().into())
+            }
+            Ok(()) = psk.changed() => {
+                let s = psk.borrow_and_update().clone();
+                Message::Text(serde_json::json!({ "psk": s }).to_string().into())
             }
             // The login may have ended, or the sound come from elsewhere.
             _ = check.tick() => {
@@ -1787,6 +1833,36 @@ async fn ft8_session(
             return;
         }
     }
+}
+
+/// Whether what this radio hears goes to PSK Reporter, and under which name.
+async fn psk_setup(
+    events: UnboundedSender<Event>,
+    path: PathBuf,
+    radio: String,
+) -> Result<Option<Setup>, String> {
+    let text = std::fs::read_to_string(&path);
+    let p = Profile::from_yaml(&text.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let Some(psk) = p.psk_reporter.filter(|x| x.enabled) else {
+        return Ok(None);
+    };
+    let me = p.station.ok_or("no callsign under Settings")?.checked()?;
+    // The stations of the simulated radio (examples/ft8_radio.rs) do not
+    // exist: nobody else may be told about them.
+    if psk.server.is_none() {
+        let (tx, rx) = oneshot::channel();
+        let _ = events.send(Event::Api(ApiRequest::GetState(tx)));
+        let state = rx.await.map_err(|_| "ShackHub is not running")?;
+        let device = state.get(&format!("radio.{radio}.info.device"));
+        if device.is_some_and(|d| d.to_string() == "Demo") {
+            return Err("a simulated radio is not reported".into());
+        }
+    }
+    Ok(Some(Setup {
+        me,
+        antenna: psk.antenna,
+        server: psk.server,
+    }))
 }
 
 /// Who transmits here.

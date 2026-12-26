@@ -1137,6 +1137,7 @@ const panels = (() => {
     const d = {
       says: "",
       qso: null, // what is sent, see ft8_qso.rs
+      psk: null, // what went to PSK Reporter
       send(m) { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); },
       check() { if (source() !== path) connect(); },
       stop() { over = true; clearTimeout(timer); drop(); decoders.delete(id); },
@@ -1153,7 +1154,7 @@ const panels = (() => {
       const url = new URL(path, document.baseURI);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(url);
-      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else if (m.qso) { d.qso = m.qso; news(); sent(m.qso); } else got(m); };
+      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else if (m.psk) { d.psk = m.psk; news(); } else if (m.qso) { d.qso = m.qso; news(); sent(m.qso); } else got(m); };
       ws.onopen = () => news(true);
       // Keep the reason if there was one.
       ws.onclose = () => { tell(d.says || "No connection to ShackHub"); timer = setTimeout(connect, 1500); };
@@ -1421,7 +1422,8 @@ const panels = (() => {
     list.tabIndex = 0;
     list.setAttribute("aria-label", "Decoded messages");
     past.append(done);
-    head.append(el("span", "pc-label", c.label ?? id), dial);
+    const psk = el("span", "ft8-psk hidden", "PSK Reporter");
+    head.append(el("span", "pc-label", c.label ?? id), psk, dial);
     tools.append(run, mode, went, just, clear);
     e.append(head, tools, past, list, says, now, logs, send);
     const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
@@ -1492,6 +1494,13 @@ const panels = (() => {
       const bad = d ? d.says || side || clock() : "";
       says.textContent = says.title = bad;
       says.classList.toggle("bad", !!bad);
+      const p = d?.psk;
+      psk.classList.toggle("hidden", !p || !(p.on || p.why));
+      psk.classList.toggle("bad", !!p?.why);
+      if (p) {
+        psk.textContent = p.why ? "PSK Reporter: not sent" : `PSK Reporter: ${p.sent}`;
+        psk.title = p.why || `${p.sent} reports sent, ${p.waiting} waiting. They go out every five minutes`;
+      }
       drawQso();
       drawDials();
     }
