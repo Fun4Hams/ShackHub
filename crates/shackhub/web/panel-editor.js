@@ -109,6 +109,10 @@ const panelEditor = (() => {
       const more = every || heard.length < 2 ? "" : ` ${r.slice(6)}`;
       ready.push(["Receive audio" + more, { type: "audio", size: [3, 1], label: "Audio" + more }, null, { key: `${r}.rx1.vfo.a.freq` }]);
     }
+    for (const r of every && heard.length ? [R] : heard.map((r) => "radio." + r)) {
+      const more = every || heard.length < 2 ? "" : ` ${r.slice(6)}`;
+      ready.push(["FT8 decodes" + more, { type: "ft8", size: [6, 5], label: "FT8" + more }, null, { key: `${r}.rx1.vfo.a.freq` }]);
+    }
     // Radios that take the browser's microphone.
     const talks = radios().filter((r) => app.profile.endpoints[r].kind === "tci" || app.profile.endpoints[r].audio_out);
     const each = talks.length === radios().length;
@@ -812,7 +816,7 @@ const panelEditor = (() => {
       // Refreshing the sheet on leaving the field keeps `f` up to date.
       const i = text(now, set, { list: "key-list", spellcheck: false, placeholder: c.type === "display" ? "key, or text with {key}" : "key" });
       i.addEventListener("change", resheet);
-      if (typed) s.append(field(c.type === "audio" ? "Which receiver it plays" : ["microphone", "log_qso", "send_spot"].includes(c.type) ? "Which radio it is for" : ask ? "Key" : what, i, c.type === "audio" ? "Any key of that receiver, like radio.….rx1.vfo.a.freq" : ["microphone", "log_qso", "send_spot"].includes(c.type) ? "Any key of that radio, like radio.….tx.ptt" : c.type === "display" ? "For example: {radio.….rx1.band} {radio.….rx1.mode}" : ask ? "A key from the State or Commands tab" : ""));
+      if (typed) s.append(field(c.type === "audio" ? "Which receiver it plays" : c.type === "ft8" ? "Which receiver it decodes" : ["microphone", "log_qso", "send_spot"].includes(c.type) ? "Which radio it is for" : ask ? "Key" : what, i, ["audio", "ft8"].includes(c.type) ? "Any key of that receiver, like radio.….rx1.vfo.a.freq" : ["microphone", "log_qso", "send_spot"].includes(c.type) ? "Any key of that radio, like radio.….tx.ptt" : c.type === "display" ? "For example: {radio.….rx1.band} {radio.….rx1.mode}" : ask ? "A key from the State or Commands tab" : ""));
       if (["led", "button"].includes(c.type)) {
         const lit = text(f?.output.led?.on_when, (v) => edit("lit", () => {
           let g = showOf(id)[0];
@@ -854,7 +858,7 @@ const panelEditor = (() => {
     spectrum: "waterfall panorama dx cluster spots", band_map: "band plan", audio: "sound listen speaker receive", microphone: "mic transmit audio sound talk",
     memories: "memory channels stored", rotator: "antenna compass azimuth", antenna_switch: "matrix", analog_meter: "needle s-meter swr power",
     meter: "bar s-meter swr power", frequency: "vfo tune dial mhz", selector: "choice list", knob: "dial encoder", fader: "slider", led: "light lamp", display: "text",
-    log_qso: "wavelog logbook n1mm contact", send_spot: "dx cluster",
+    log_qso: "wavelog logbook n1mm contact", send_spot: "dx cluster", ft8: "ft4 digital decoder wsjt-x jtdx skimmer",
   };
   const wordsOf = ([title, c, map, show]) => {
     const keys = [...Object.values(map?.[1] || {}).map((v) => (typeof v === "string" ? v : v?.key)), show?.key];

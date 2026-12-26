@@ -158,11 +158,10 @@ pub fn needed_role(method: &Method, path: &str) -> Role {
     let read = *method == Method::GET || *method == Method::HEAD;
     let first = rest.split('/').next().unwrap_or("");
     match (read, first) {
-        (true, "state" | "status" | "profile" | "ws" | "spectrum" | "audio" | "host" | "me")
-            if rest != "profile/yaml" =>
-        {
-            Role::Viewer
-        }
+        (
+            true,
+            "state" | "status" | "profile" | "ws" | "spectrum" | "audio" | "ft8" | "host" | "me",
+        ) if rest != "profile/yaml" => Role::Viewer,
         (false, "state") if *method == Method::PUT => Role::Operator,
         // Storing a frequency is part of operating a radio.
         (false, "memories") => Role::Operator,
@@ -272,6 +271,7 @@ mod tests {
         assert_eq!(needed_role(&get, "/api/ws"), Role::Viewer);
         assert_eq!(needed_role(&get, "/api/spectrum/sdr/1"), Role::Viewer);
         assert_eq!(needed_role(&get, "/api/audio/sdr/1"), Role::Viewer);
+        assert_eq!(needed_role(&get, "/api/ft8/sdr/1"), Role::Viewer);
         assert_eq!(needed_role(&get, "/api/sound-devices"), Role::Admin);
         let store = needed_role(&Method::PUT, "/api/memories/FT8");
         assert_eq!(store, Role::Operator);

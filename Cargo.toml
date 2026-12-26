@@ -13,3 +13,9 @@ authors = ["Fun4Hams"]
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
 thiserror = "2"
+
+# Without it decoding takes longer than the 15 s of a period in debug builds.
+[profile.dev.package.mfsk-core]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3

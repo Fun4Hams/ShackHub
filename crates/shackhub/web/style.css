@@ -323,6 +323,33 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .pc-sound button { flex: none; min-width: 66px; padding: 5px 10px; }
 .pc-sound input { flex: 1; min-width: 0; width: 0; accent-color: var(--c); }
 .pc-audio.on button:first-child { background: var(--c); border-color: var(--c); color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
+.pc-ft8 { justify-content: flex-start; gap: 6px; padding: 8px 12px; }
+.ft8-tools { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.ft8-tools button, .ft8-tools select { padding: 5px 10px; font-size: 14px; }
+.ft8-tools button:first-child { min-width: 76px; }
+.ft8-tools label { display: flex; gap: 6px; align-items: center; font-size: 13px; min-height: 28px; }
+.ft8-tools label input { width: 18px; min-width: 18px; padding: 0; margin: 0; accent-color: var(--c); }
+.ft8-tools button:last-child { margin-left: auto; }
+.pc-ft8.on .ft8-tools button:first-child { background: var(--c); border-color: var(--c); color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
+.ft8-time { flex: none; height: 3px; border-radius: 2px; background: #0b0d10; }
+.ft8-time i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--c); }
+.ft8-list { flex: 1; min-height: 0; overflow-y: auto; border-radius: 7px; background: #0b0d10; color: #d7dce2; padding: 4px 0; font: 13px/20px var(--mono); user-select: text; -webkit-user-select: text; }
+.ft8-list p { margin: 6px 10px; color: #8b949e; font-family: inherit; }
+.ft8-row { display: grid; grid-template-columns: 8ch 4ch 5ch 5ch 1fr; gap: 1ch; padding: 0 10px; }
+.ft8-row span { text-align: right; color: #8b949e; }
+.ft8-row b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: pre; padding-left: 1ch; }
+.ft8-row.cq b { color: #7ee787; font-weight: 700; }
+.ft8-row.first { border-top: 1px solid #30363d; }
+.pc-ft8 .pc-says { margin: 0; min-height: 18px; white-space: normal; }
+.pc-ft8 .bad { color: var(--bad); }
+@container (max-width: 420px) {
+  .ft8-row { grid-template-columns: 8ch 3ch 4ch 1fr; }
+  .ft8-row .dt { display: none; }
+}
+@container (max-width: 300px) {
+  .ft8-row { grid-template-columns: 3ch 1fr; }
+  .ft8-row span:not(:nth-child(2)) { display: none; }
+}
 .pc-gain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .pc-gain input { flex: none; width: 100%; margin: 0; padding: 0; }
 .pc-gain i { height: 4px; width: 0; border-radius: 2px; background: var(--ok, #3fb950); }

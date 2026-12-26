@@ -730,6 +730,7 @@ changes until you press **Save**.
   software. With a [DX cluster](#dx-cluster-spots) it shows spots too.
 - **Receive audio:** press **Listen** to hear the radio in the browser, see
   [Receive audio](#receive-audio).
+- **FT8 decodes:** what stations send in FT8 and FT4, see [FT8 and FT4](#ft8-and-ft4).
 - **Microphone:** talk through the browser, see
   [Transmit audio](#transmit-audio).
 - **Band map:** the segments of the band plan, your place on the band and your
@@ -765,6 +766,30 @@ If you hear nothing:
   Microphone**. Windows has a similar switch under **Privacy → Microphone**.
 - **Linux** often lets only one program use a sound device. If WSJT-X or another
   program has it, the panel says so.
+
+### FT8 and FT4
+
+ShackHub decodes FT8 and FT4 itself; no other program or virtual audio cable is
+needed. It only listens so far: calling stations and logging will follow.
+
+1. The radio needs sound in ShackHub, as for [Receive audio](#receive-audio).
+2. Add **FT8 decodes** to a panel: **Panels → Edit**, it is in the list.
+3. Tune to an FT8 frequency, such as 14.074 MHz, in USB or DIGU, and press
+   **Decode**.
+
+![Decoded FT8 messages, with the calls in the spectrum](docs/images/panel-ft8.png)
+
+After each period (15 s in FT8, 7.5 s in FT4) the list shows the time in UTC, the
+strength in dB, the seconds a signal came late, its audio frequency and the
+message. CQ calls are green, and **CQ only** hides the rest. The **Spectrum** on the same
+panel shows the calls at their frequencies for 90 seconds; a click on one leaves the
+radio on the frequency where you hear them all.
+
+- **The clock** of the computer ShackHub runs on must be right to about a second.
+  The panel says so when most signals seem late or early.
+- A period in which you tuned or transmitted is left out.
+- ShackHub decodes while a page has it switched on, also while you look at
+  another tab. It uses one processor core for a moment after each period.
 
 ### Transmit audio
 
@@ -874,3 +899,7 @@ This program is free software: you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the Free
 Software Foundation, either version 3 of the License, or (at your option)
 any later version. See [LICENSE](LICENSE).
+
+The FT8 and FT4 decoder, [mfsk-core](https://github.com/jl1nie/mfsk-core), is
+under version 3 only, so the programs built with it are as well. It is a port of the
+decoders of WSJT-X by Joe Taylor, K1JT, and others.
