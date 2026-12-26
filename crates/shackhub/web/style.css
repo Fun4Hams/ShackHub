@@ -337,6 +337,8 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .ft8-time i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--c); }
 .ft8-list { flex: 1; min-height: 0; overflow-y: auto; border-radius: 7px; background: #0b0d10; color: #d7dce2; padding: 4px 0; font: 13px/20px var(--mono); user-select: text; -webkit-user-select: text; }
 .ft8-list p { margin: 6px 10px; color: #8b949e; font-family: inherit; }
+.ft8-psk { margin-left: auto; padding: 0 10px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ft8-psk.bad { color: var(--bad); }
 .ft8-row { display: grid; grid-template-columns: 8ch 4ch 5ch 5ch 1fr; gap: 1ch; padding: 0 10px; }
 .ft8-row span { text-align: right; color: #8b949e; }
 .ft8-row b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: pre; padding-left: 1ch; }

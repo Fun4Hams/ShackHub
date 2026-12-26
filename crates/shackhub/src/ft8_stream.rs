@@ -70,6 +70,7 @@ impl Dial {
 /// Periods a page may be late.
 const BACKLOG: usize = 8;
 
+/// `also` gets each period once, however many pages watch.
 pub fn watch(
     streams: &Streams,
     sounds: &audio_stream::Streams,
@@ -77,6 +78,7 @@ pub fn watch(
     mode: Mode,
     mine: &str,
     dial: Dial,
+    also: impl Fn(Arc<Decodes>) + Send + Sync + 'static,
 ) -> Watching<Arc<Decodes>> {
     let mine = mine.to_string();
     let sound = match source {
@@ -87,7 +89,15 @@ pub fn watch(
         (sound, mode, dial.key.clone(), mine.clone()),
         BACKLOG,
         |feed| {
-            tokio::spawn(run(feed, sounds.watch(source), mode, mine, dial, unix_ms));
+            tokio::spawn(run(
+                feed,
+                sounds.watch(source),
+                mode,
+                mine,
+                dial,
+                unix_ms,
+                also,
+            ));
         },
     )
 }
@@ -104,6 +114,7 @@ async fn run(
     mine: String,
     mut dial: Dial,
     clock: impl Fn() -> f64,
+    also: impl Fn(Arc<Decodes>),
 ) {
     let mut slicer = Slicer::new(mode);
     // Knows the callsigns heard so far, so it is kept for the next period.
@@ -147,7 +158,9 @@ async fn run(
             Some((d, out)) = done.recv() => {
                 decoder = Some(d);
                 feed.say("");
-                feed.send(Arc::new(out));
+                let out = Arc::new(out);
+                also(out.clone());
+                feed.send(out);
             }
             Ok(()) = sound.says.changed() => {
                 let s = sound.says.borrow_and_update().clone();
@@ -315,7 +328,7 @@ mod tests {
             |feed| {
                 let dial = Dial::new(key.clone(), Some(14_080_000.0), changes);
                 let sound = Watching { items, says };
-                tokio::spawn(run(feed, sound, Mode::Ft4, "".into(), dial, clock));
+                tokio::spawn(run(feed, sound, Mode::Ft4, "".into(), dial, clock, |_| {}));
             },
         );
         let sound = band(Mode::Ft4, &[("CQ DL1ABC JN58", 900.0, 0.0)]);

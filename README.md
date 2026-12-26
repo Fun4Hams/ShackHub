@@ -835,6 +835,14 @@ To try all this without a radio, start the simulated one with
   **Settings**), with those for expeditions below. Memories with `FT8` or `FT4` in
   their name are in the list too. When you switch between FT8 and FT4, the radio follows
   if it is on one of the usual frequencies. Not all are allowed in every country.
+- **PSK Reporter:** ShackHub can tell [pskreporter.info](https://pskreporter.info/pskmap.html)
+  which stations you hear, so that they see how far they get, and you see what your
+  antenna does. Switch it on under **Settings → PSK Reporter**, or with
+  `psk_reporter: { enabled: true, antenna: "Dipole, 10 m up" }`. It is off at first,
+  because everyone can see your callsign, locator and antenna there. It reports while
+  messages are decoded, every five minutes, and each station once an hour unless it changes
+  band or mode. The FT8 control shows how many reports were sent; the service does not
+  confirm them. The simulated radio is never reported.
 - **The clock** of the computer ShackHub runs on must be right to about a second.
   The panel says so when most signals seem late or early.
 - A period in which you tuned or transmitted is left out.

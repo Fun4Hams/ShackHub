@@ -72,6 +72,9 @@ pub struct Profile {
     /// Who transmits here, for FT8 and FT4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub station: Option<Station>,
+    /// Whether PSK Reporter is told which stations were heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psk_reporter: Option<PskReporter>,
     /// Which radio is connected to which port of an antenna switch.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub antenna_ports: BTreeMap<String, AntennaPort>,
@@ -111,6 +114,21 @@ pub struct Qrz {
 pub struct Station {
     pub call: String,
     pub grid: String,
+}
+
+/// `psk_reporter: { enabled: true, antenna: Dipole 10 m up }`. It goes to a
+/// public website, with the callsign and locator of `station`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PskReporter {
+    #[serde(default)]
+    pub enabled: bool,
+    /// For others to read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub antenna: String,
+    /// `host:port` of another server, for tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 impl Station {

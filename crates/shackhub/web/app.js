@@ -2139,6 +2139,16 @@ $("#station-form").addEventListener("submit", async (e) => {
   await refreshProfile();
 });
 
+$("#psk-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, r = await api("PUT", "/api/psk_reporter", { enabled: f.enabled.checked, antenna: f.antenna.value });
+  const ok = r.ok && r.data.ok;
+  setMsg($("#psk-msg"), ok, ok ? "Saved" : r.data?.message || r.data || "No answer from ShackHub");
+  if (!ok) return;
+  document.activeElement?.blur();
+  await refreshProfile();
+});
+
 async function saveQrz(username, password) {
   const m = $("#qrz-msg");
   setMsg(m, true, username ? "Asking QRZ.com…" : "Removing…");
@@ -2169,6 +2179,8 @@ function fromProfile() {
   if (!$("#qrz-form").contains(document.activeElement)) drawQrz();
   const s = $("#station-form");
   if (!s.contains(document.activeElement)) for (const k of ["call", "grid"]) s[k].value = app.profile?.station?.[k] || "";
+  const k = $("#psk-form"), psk = app.profile?.psk_reporter;
+  if (!k.contains(document.activeElement)) { k.enabled.checked = !!psk?.enabled; k.antenna.value = psk?.antenna || ""; }
   drawPorts();
 }
 // Antenna switch ports and their radios: those of the profile, and those on
