@@ -126,6 +126,7 @@ struct Api {
     sounds: crate::audio_stream::Streams,
     ft8: crate::ft8_stream::Streams,
     ft8_tx: Operators,
+    cw: crate::cw_stream::Streams,
     qrz: crate::qrz_client::Client,
     psk: Reporter,
 }
@@ -249,6 +250,7 @@ pub async fn serve(
         .route("/api/spectrum/{endpoint}/{rx}", get(spectrum))
         .route("/api/audio/{endpoint}/{rx}", get(audio))
         .route("/api/ft8/{endpoint}/{rx}", get(ft8))
+        .route("/api/cw/{endpoint}/{rx}", get(cw))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))
@@ -269,6 +271,7 @@ pub async fn serve(
         sounds: Default::default(),
         ft8: Default::default(),
         ft8_tx: Default::default(),
+        cw: Default::default(),
         qrz: Default::default(),
         psk,
         path,
@@ -1984,6 +1987,81 @@ async fn spectrum_session(
                     });
                     continue;
                 }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                _ => continue,
+            },
+        };
+        if socket.send(message).await.is_err() {
+            return;
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct CwQuery {
+    #[serde(default)]
+    mirror: bool,
+}
+
+/// The CW stations around a receiver, about once a second, see
+/// `cw_stream::Heard`; `{"says"}` tells why there are none.
+async fn cw(
+    State(api): State<Api>,
+    Path((endpoint, rx)): Path<(String, u32)>,
+    Query(q): Query<CwQuery>,
+    headers: axum::http::HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    if !(1..=8).contains(&rx) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let token = auth::token_of(&headers);
+    Ok(upgrade
+        .max_message_size(1024)
+        .on_upgrade(move |socket| cw_session(api, socket, token, endpoint, rx - 1, q.mirror)))
+}
+
+async fn cw_session(
+    api: Api,
+    mut socket: WebSocket,
+    token: Option<String>,
+    endpoint: String,
+    receiver: u32,
+    mirror: bool,
+) {
+    let says = |s: &str| Message::Text(serde_json::json!({ "says": s }).to_string().into());
+    let url = match tci_url(&api, &endpoint).await {
+        Ok(url) => url,
+        Err(why) => {
+            let _ = socket.send(says(&why)).await;
+            return;
+        }
+    };
+    let tuned = Tuned::new(&api.hub, &endpoint, receiver);
+    let mut watching = crate::cw_stream::watch(&api.cw, &url, receiver, mirror, tuned);
+    watching.says.mark_changed();
+    let mut check = tokio::time::interval(std::time::Duration::from_secs(2));
+    loop {
+        let message = tokio::select! {
+            heard = watching.items.recv() => match heard {
+                Ok(h) => Message::Text(serde_json::json!(*h).to_string().into()),
+                Err(broadcast::error::RecvError::Closed) => return,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            },
+            Ok(()) = watching.says.changed() => {
+                let s = watching.says.borrow_and_update().to_string();
+                says(&s)
+            }
+            // The login may have ended, or the radio have another address.
+            _ = check.tick() => {
+                if api.auth.who(token.as_deref()).is_none()
+                    || tci_url(&api, &endpoint).await.as_ref() != Ok(&url)
+                {
+                    return;
+                }
+                continue;
+            }
+            msg = socket.recv() => match msg {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
                 _ => continue,
             },

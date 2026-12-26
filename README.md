@@ -730,6 +730,7 @@ changes until you press **Save**.
   software. With a [DX cluster](#dx-cluster-spots) it shows spots too.
 - **Receive audio:** press **Listen** to hear the radio in the browser, see
   [Receive audio](#receive-audio).
+- **CW skimmer:** who sends CW on the band, see [CW skimmer](#cw-skimmer).
 - **FT8 decodes:** what stations send in FT8 and FT4, see [FT8 and FT4](#ft8-and-ft4).
 - **Microphone:** talk through the browser, see
   [Transmit audio](#transmit-audio).
@@ -766,6 +767,34 @@ If you hear nothing:
   Microphone**. Windows has a similar switch under **Privacy → Microphone**.
 - **Linux** often lets only one program use a sound device. If WSJT-X or another
   program has it, the panel says so.
+
+### CW skimmer
+
+ShackHub reads the Morse code of all stations on a band at once, and shows who they
+are: with a radio connected over TCI that sends its signal data (IQ), such as Thetis.
+
+1. Add **CW skimmer** to a panel: **Panels → Edit**, it is in the list.
+2. Tune to a band and press **Listen**.
+
+![CW stations in a list and in the spectrum](docs/images/panel-cw-skimmer.png)
+
+The list has the frequency, callsign, speed, strength (above the noise in 500 Hz) and what
+was sent last. Stations that call CQ or for a contest are green. Click one to tune to it;
+the radio goes to CW if it is in another mode. The callsigns are in the spectrum of the
+same page too.
+
+- **A callsign appears** when it was read twice and came after DE, CQ, TEST or the like.
+  That takes 10 to 30 seconds, and keeps most wrong ones out. A callsign can still be
+  wrong, so listen before you call. It goes away after three minutes of silence.
+- **It covers** the CW parts of the bands from 160 m to 70 cm, as far as the radio sends
+  them: with 192 kHz that is all of it on most bands.
+- **It runs** only while a page has it on, in one thread. If the computer is too slow, the
+  control says so.
+- **Wrong side?** If stations are not where the radio hears them, tick **Swap left and
+  right** in the panel editor.
+
+To try it without a radio, start `cargo run --release --example cw_band` and add a TCI radio
+with the address `ws://127.0.0.1:50992`.
 
 ### FT8 and FT4
 

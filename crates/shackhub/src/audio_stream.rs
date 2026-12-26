@@ -8,6 +8,7 @@ use crate::mic::Line;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, SampleFormat};
 use shackhub_core::audio::{AudioFrame, Packer};
+use std::hash::Hash;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,13 +39,15 @@ impl Streams {
     pub fn watch(&self, source: &Source) -> Watching<Packet> {
         match source {
             Source::Tci(s) => {
-                let receiver = s.1;
+                let (source, receiver) = (s.clone(), s.1);
                 self.tci.watch(s.clone(), BACKLOG, |feed| {
                     let reader = move || Sound {
                         receiver,
                         packer: None,
                     };
-                    tokio::spawn(live_stream::run_tci(feed, "audio", NO_AUDIO, reader));
+                    tokio::spawn(live_stream::run_tci(
+                        feed, source, "audio", NO_AUDIO, reader,
+                    ));
                 })
             }
             // Sound devices want a thread of their own.
@@ -62,7 +65,7 @@ struct Sound {
 }
 
 impl TciReader<Packet> for Sound {
-    fn frame(&mut self, frame: &[u8], feed: &Feed<TciSource, Packet>) -> bool {
+    fn frame<S: Clone + Eq + Hash>(&mut self, frame: &[u8], feed: &Feed<S, Packet>) -> bool {
         let Some(f) = AudioFrame::parse(frame).filter(|f| f.receiver == self.receiver) else {
             return false;
         };

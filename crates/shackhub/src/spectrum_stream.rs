@@ -4,6 +4,7 @@
 use crate::hub::Hub;
 use crate::live_stream::{self, Feed, TciReader, TciSource, Watching};
 use shackhub_core::spectrum::{Analyzer, IqFrame, Row};
+use std::hash::Hash;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -14,17 +15,57 @@ const NO_SIGNAL: &str =
 const NO_CENTER: &str = "The radio doesn't say where its signal data belongs (TCI: dds)";
 
 pub fn watch(streams: &Streams, url: &str, receiver: u32, tuned: Tuned) -> Watching<Arc<Row>> {
-    streams.watch((url.to_string(), receiver), 2, |feed| {
-        tokio::spawn(live_stream::run_tci(feed, "iq", NO_SIGNAL, move || Iq {
-            receiver,
-            center: None,
-            moved: None,
-            analyzer: None,
-            tuned: tuned.changes.subscribe(),
-            keys: tuned.clone(),
-            told: false,
-        }));
+    let source = (url.to_string(), receiver);
+    streams.watch(source.clone(), 2, |feed| {
+        tokio::spawn(iq(feed, source, tuned, || Rows(None)));
     })
+}
+
+/// What is made from the signal data.
+pub trait IqUse<T>: Send {
+    /// Samples a second, once some came.
+    fn rate(&self) -> Option<u32>;
+    fn push(&mut self, f: &IqFrame, center: f64) -> Option<T>;
+    /// Why nothing comes.
+    fn says(&self) -> &'static str {
+        ""
+    }
+}
+
+/// Fetch the signal data of a receiver.
+pub async fn iq<S, T, U>(feed: Feed<S, T>, source: TciSource, tuned: Tuned, make: impl Fn() -> U)
+where
+    S: Clone + Eq + Hash + Send,
+    T: Clone + Send,
+    U: IqUse<T>,
+{
+    let receiver = source.1;
+    live_stream::run_tci(feed, source, "iq", NO_SIGNAL, move || Iq {
+        receiver,
+        center: None,
+        moved: None,
+        user: make(),
+        tuned: tuned.changes.subscribe(),
+        keys: tuned.clone(),
+        told: false,
+    })
+    .await
+}
+
+struct Rows(Option<Analyzer>);
+
+impl IqUse<Arc<Row>> for Rows {
+    fn rate(&self) -> Option<u32> {
+        self.0.as_ref().map(|a| a.rate())
+    }
+
+    fn push(&mut self, f: &IqFrame, center: f64) -> Option<Arc<Row>> {
+        if self.rate() != Some(f.rate) {
+            self.0 = Some(Analyzer::new(f.rate));
+        }
+        let a = self.0.as_mut().expect("just set");
+        a.push(f.samples(), center).map(Arc::new)
+    }
 }
 
 /// What the radio says on its control connection about this receiver. A
@@ -48,13 +89,13 @@ impl Tuned {
     }
 }
 
-struct Iq {
+struct Iq<U> {
     receiver: u32,
     center: Option<f64>,
     /// The receiver was tuned to this frequency and no `dds` came since;
     /// whether the radio was asked for it.
     moved: Option<(f64, bool)>,
-    analyzer: Option<Analyzer>,
+    user: U,
     tuned: broadcast::Receiver<(String, f64)>,
     keys: Tuned,
     /// The control connection has told something. What this one says may be
@@ -62,7 +103,7 @@ struct Iq {
     told: bool,
 }
 
-impl Iq {
+impl<U> Iq<U> {
     fn centered(&mut self, hz: f64) {
         self.center = Some(hz);
         self.moved = None;
@@ -90,7 +131,11 @@ impl Iq {
     }
 }
 
-impl TciReader<Arc<Row>> for Iq {
+impl<T, U> TciReader<T> for Iq<U>
+where
+    T: Clone,
+    U: IqUse<T>,
+{
     fn text(&mut self, name: &str, args: &str) {
         if name.eq_ignore_ascii_case("dds") {
             self.listen();
@@ -121,7 +166,7 @@ impl TciReader<Arc<Row>> for Iq {
         }
         // No answer. What the receiver hears is always within its signal
         // data, so the old center is wrong if it is not.
-        let half = self.analyzer.as_ref()?.rate() as f64 / 2.0;
+        let half = self.user.rate()? as f64 / 2.0;
         if self.center.is_none_or(|c| (vfo - c).abs() > half) {
             self.center = Some(vfo);
         }
@@ -129,7 +174,7 @@ impl TciReader<Arc<Row>> for Iq {
         None
     }
 
-    fn frame(&mut self, frame: &[u8], feed: &Feed<TciSource, Arc<Row>>) -> bool {
+    fn frame<S: Clone + Eq + Hash>(&mut self, frame: &[u8], feed: &Feed<S, T>) -> bool {
         let Some(f) = IqFrame::parse(frame).filter(|f| f.receiver == self.receiver) else {
             return false;
         };
@@ -138,13 +183,9 @@ impl TciReader<Arc<Row>> for Iq {
             feed.say(NO_CENTER);
             return true;
         };
-        if self.analyzer.as_ref().is_none_or(|a| a.rate() != f.rate) {
-            self.analyzer = Some(Analyzer::new(f.rate));
-        }
-        let a = self.analyzer.as_mut().expect("just set");
-        if let Some(row) = a.push(f.samples(), center) {
-            feed.say("");
-            feed.send(Arc::new(row));
+        if let Some(item) = self.user.push(&f, center) {
+            feed.say(self.user.says());
+            feed.send(item);
         }
         true
     }
@@ -185,7 +226,7 @@ mod tests {
             receiver: 0,
             center: None,
             moved: None,
-            analyzer: Some(Analyzer::new(192_000)),
+            user: Rows(Some(Analyzer::new(192_000))),
             tuned: hub.tuned().subscribe(),
             keys: Tuned::new(&hub, "sdr", 0),
             told: false,

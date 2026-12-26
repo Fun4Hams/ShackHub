@@ -121,22 +121,23 @@ pub trait TciReader<T>: Send {
         None
     }
     /// A binary frame. False: it is not one of ours.
-    fn frame(&mut self, frame: &[u8], feed: &Feed<TciSource, T>) -> bool;
+    fn frame<S: Clone + Eq + Hash>(&mut self, frame: &[u8], feed: &Feed<S, T>) -> bool;
 }
 
 /// Fetch a stream over TCI (`iq` or `audio`) on a connection of its own, so
 /// that it never holds up the radio's controls. `silent` is said when nothing
 /// comes.
-pub async fn run_tci<T, R>(
-    feed: Feed<TciSource, T>,
+pub async fn run_tci<S, T, R>(
+    feed: Feed<S, T>,
+    (url, receiver): TciSource,
     stream: &'static str,
     silent: &'static str,
     reader: impl Fn() -> R,
 ) where
+    S: Clone + Eq + Hash,
     T: Clone,
     R: TciReader<T>,
 {
-    let (url, receiver) = feed.source.clone();
     let start = format!("{stream}_start:{receiver};");
     while !feed.unwatched() {
         let connect = tokio_tungstenite::connect_async(url.as_str());

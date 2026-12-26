@@ -101,6 +101,7 @@ const panelEditor = (() => {
     for (const r of all ? [R] : scopes.map((r) => "radio." + r)) {
       const more = all || scopes.length < 2 ? "" : ` ${r.slice(6)}`, key = `${r}.rx1.vfo.a.freq`;
       ready.push(["Spectrum" + more, { type: "spectrum", size: [12, 5], label: "Spectrum" + more }, [choice, { set: { key } }], { key }]);
+      ready.push(["CW skimmer" + more, { type: "cw_skimmer", size: [6, 5], label: "CW" + more }, null, { key }]);
     }
     // Radios with sound: over TCI, or with a sound device chosen for them.
     const heard = radios().filter((r) => app.profile.endpoints[r].kind === "tci" || app.profile.endpoints[r].audio);
@@ -693,7 +694,7 @@ const panelEditor = (() => {
       s.append(field("Sound", pick, "Automatic: Opus over the network if the browser has it, uncompressed on this computer"));
     }
 
-    if (c.type === "spectrum") {
+    if (["spectrum", "cw_skimmer"].includes(c.type)) {
       const m = el("input");
       m.type = "checkbox";
       m.checked = !!c.mirror;
@@ -701,12 +702,14 @@ const panelEditor = (() => {
       const l = el("label", "pe-check");
       l.append(m, " Swap left and right, if the signals appear on the wrong side");
       s.append(l);
-      const d = el("input"), dl = el("label", "pe-check");
-      d.type = "checkbox";
-      d.checked = !c.hide_spots;
-      d.addEventListener("change", () => edit("hide_spots", () => setOr(c, "hide_spots", !d.checked || undefined)));
-      dl.append(d, " Show spots, if there is a DX cluster under Devices");
-      s.append(dl);
+      if (c.type === "spectrum") {
+        const d = el("input"), dl = el("label", "pe-check");
+        d.type = "checkbox";
+        d.checked = !c.hide_spots;
+        d.addEventListener("change", () => edit("hide_spots", () => setOr(c, "hide_spots", !d.checked || undefined)));
+        dl.append(d, " Show spots, if there is a DX cluster under Devices");
+        s.append(dl);
+      }
     }
 
     if (POSSIBLE[c.type]) {
@@ -817,7 +820,7 @@ const panelEditor = (() => {
       // Refreshing the sheet on leaving the field keeps `f` up to date.
       const i = text(now, set, { list: "key-list", spellcheck: false, placeholder: c.type === "display" ? "key, or text with {key}" : "key" });
       i.addEventListener("change", resheet);
-      if (typed) s.append(field(c.type === "audio" ? "Which receiver it plays" : c.type === "ft8" ? "Which receiver it decodes" : ["microphone", "log_qso", "send_spot"].includes(c.type) ? "Which radio it is for" : ask ? "Key" : what, i, ["audio", "ft8"].includes(c.type) ? "Any key of that receiver, like radio.….rx1.vfo.a.freq" : ["microphone", "log_qso", "send_spot"].includes(c.type) ? "Any key of that radio, like radio.….tx.ptt" : c.type === "display" ? "For example: {radio.….rx1.band} {radio.….rx1.mode}" : ask ? "A key from the State or Commands tab" : ""));
+      if (typed) s.append(field(c.type === "audio" ? "Which receiver it plays" : ["ft8", "cw_skimmer"].includes(c.type) ? "Which receiver it decodes" : ["microphone", "log_qso", "send_spot"].includes(c.type) ? "Which radio it is for" : ask ? "Key" : what, i, ["audio", "ft8", "cw_skimmer"].includes(c.type) ? "Any key of that receiver, like radio.….rx1.vfo.a.freq" : ["microphone", "log_qso", "send_spot"].includes(c.type) ? "Any key of that radio, like radio.….tx.ptt" : c.type === "display" ? "For example: {radio.….rx1.band} {radio.….rx1.mode}" : ask ? "A key from the State or Commands tab" : ""));
       if (["led", "button"].includes(c.type)) {
         const lit = text(f?.output.led?.on_when, (v) => edit("lit", () => {
           let g = showOf(id)[0];
@@ -859,7 +862,7 @@ const panelEditor = (() => {
     spectrum: "waterfall panorama dx cluster spots", band_map: "band plan", audio: "sound listen speaker receive", microphone: "mic transmit audio sound talk",
     memories: "memory channels stored", rotator: "antenna compass azimuth", antenna_switch: "matrix", analog_meter: "needle s-meter swr power",
     meter: "bar s-meter swr power", frequency: "vfo tune dial mhz", selector: "choice list", knob: "dial encoder", fader: "slider", led: "light lamp", display: "text",
-    log_qso: "wavelog logbook n1mm contact", send_spot: "dx cluster", ft8: "ft4 digital decoder wsjt-x jtdx skimmer",
+    log_qso: "wavelog logbook n1mm contact", send_spot: "dx cluster", ft8: "ft4 digital decoder wsjt-x jtdx skimmer", cw_skimmer: "morse telegraphy decoder cq",
   };
   const wordsOf = ([title, c, map, show]) => {
     const keys = [...Object.values(map?.[1] || {}).map((v) => (typeof v === "string" ? v : v?.key)), show?.key];

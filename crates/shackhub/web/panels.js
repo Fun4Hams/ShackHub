@@ -14,7 +14,7 @@ const panels = (() => {
   let noteTimer = 0;
   let editor = null; // the panel editor, while it uses the grid
   const views = new Map(); // control -> { el, show(s) }
-  const decoders = new Map(); // control -> running FT8 decoder
+  const decoders = new Map(); // control -> running FT8 decoder or CW skimmer
   // Opened as /panel/<name>: this panel alone, without the rest of the page.
   const only = document.querySelector("base")
     ? decodeURIComponent(location.pathname.replace(/\/$/, "").split("/").pop()) : null;
@@ -1553,6 +1553,102 @@ const panels = (() => {
     };
   }
 
+  // ---------------------------------------------------------- CW skimmer
+  // Who sends CW on the band, read by ShackHub from the radio's signal data.
+  function cwSkimmer(id, c, ctx) {
+    const key = `${name}/${id}`, kept = { ...ft8Kept.get(key) }, seen = ft8Lists.get(key) || ft8Lists.set(key, { rows: [], signals: 0 }).get(key);
+    const e = el("div", "pc pc-ft8 pc-cw"), head = el("div", "pc-head"), dial = el("span", "pc-value"), tools = el("div", "ft8-tools");
+    const run = el("button"), only = el("input"), just = el("label", "", "CQ only"), order = el("select"), count = el("span", "muted");
+    const list = el("div", "ft8-list"), says = el("p", "pc-says");
+    run.type = "button";
+    only.type = "checkbox";
+    only.checked = !!kept.cq;
+    just.prepend(only);
+    order.setAttribute("aria-label", "Order");
+    for (const [v, t] of [["hz", "By frequency"], ["new", "Newest first"], ["snr", "Strongest first"]]) order.append(new Option(t, v));
+    order.value = kept.order || "hz";
+    head.append(el("span", "pc-label", c.label ?? id), dial);
+    tools.append(run, order, just, count);
+    e.append(head, tools, list, says);
+    const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
+    const state = (k) => { const r = rx(); return r && app.state.get(`radio.${r[1]}.rx${r[2]}.${k}`); };
+    const source = () => { const r = rx(); return r ? `api/cw/${encodeURIComponent(r[1])}/${r[2]}?mirror=${!!c.mirror}` : ""; };
+    async function tune(s) {
+      const r = rx();
+      if (editor || !ctx.enabled || !r || String(getSelection())) return;
+      const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rx${r[2]}.${k}`), v);
+      try {
+        // First the frequency: a radio may bring a mode of its own along.
+        const a = await set("vfo.a.freq", Math.round(s.hz / 10) * 10);
+        if (!a.ok) return problem(a.data?.message || "The radio could not be tuned");
+        if (!/^CW/i.test(state("mode") ?? "")) await set("mode", "CWU");
+      } catch { problem("No answer from ShackHub"); }
+    }
+    function fill() {
+      const by = { hz: (a, b) => a.hz - b.hz, new: (a, b) => a.age - b.age || a.hz - b.hz, snr: (a, b) => b.snr - a.snr }[order.value], hz = Number(state("vfo.a.freq"));
+      const rows = seen.rows.filter((s) => !kept.cq || s.cq).sort(by), was = list.scrollTop;
+      list.replaceChildren(...rows.map((s) => {
+        const d = el("div", "cw-row" + (s.cq ? " cq" : "") + (Math.abs(s.hz - hz) < 100 ? " on" : ""));
+        d.style.opacity = 1 - Math.min(0.55, s.age / 180);
+        d.title = `${s.call}, last heard ${s.age} s ago: ${s.text.trim()}`;
+        // The end of what was sent is the news.
+        const text = el("i"), last = el("bdo", "", s.text.trim());
+        last.dir = "ltr";
+        text.append(last);
+        d.append(el("span", "", (s.hz / 1000).toFixed(2)), el("b", "", s.call), el("span", "", `${s.wpm}`), el("span", "", `${s.snr}`), text);
+        d.addEventListener("click", () => tune(s));
+        return d;
+      }));
+      if (rows.length) list.prepend(titles);
+      else list.append(el("p", "", decoders.has(id) ? "Listening. A station appears once its callsign was heard twice." : ""));
+      list.scrollTop = was;
+    }
+    const titles = el("div", "cw-row top");
+    titles.append(el("span", "", "kHz"), el("b", "", "Call"), el("span", "", "WPM"), el("span", "", "dB"), el("i", "", "Heard"));
+    list.classList.toggle("can", ctx.enabled);
+    function got(p) {
+      const mine = app.profile?.station?.call, now = Date.now();
+      seen.rows = p.stations.filter((s) => s.call !== mine);
+      seen.signals = p.signals;
+      for (const s of seen.rows) near.set(s.call, { call: s.call, hz: s.hz, tune: Math.round(s.hz / 10) * 10, text: `CW ${s.wpm} WPM${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
+      dxNews++;
+      views.get(id)?.fresh?.();
+    }
+    function draw() {
+      const d = decoders.get(id), hz = state("vfo.a.freq");
+      e.classList.toggle("on", !!d);
+      run.textContent = d ? "Stop" : "Listen";
+      run.setAttribute("aria-pressed", !!d);
+      dial.textContent = [hz && fmtFreq(hz), state("mode")].filter(Boolean).join(" ");
+      count.textContent = d && !d.says ? `${seen.rows.length} stations, ${seen.signals} signals` : "";
+      says.textContent = d?.says || "";
+      says.classList.toggle("bad", !!d?.says);
+    }
+    const start = () => ft8Decoder(id, source, got, () => views.get(id)?.changed?.(), () => {});
+    run.addEventListener("click", () => {
+      if (editor) return;
+      const d = decoders.get(id);
+      if (d) d.stop(); else { seen.rows = []; start(); }
+      kept.on = !d;
+      ft8Kept.set(key, kept);
+      draw();
+      fill();
+    });
+    only.addEventListener("change", () => { kept.cq = only.checked; ft8Kept.set(key, kept); fill(); });
+    order.addEventListener("change", () => { kept.order = order.value; ft8Kept.set(key, kept); fill(); });
+    if (kept.on && !editor && !decoders.has(id)) start();
+    fill();
+    draw();
+    return {
+      el: e,
+      fresh() { fill(); draw(); },
+      changed: draw,
+      show() { decoders.get(id)?.check(); draw(); },
+      watches: (k) => k.startsWith("var.") || /\.rx\d\.(mode|vfo\.a\.freq)$/.test(k),
+      again() { decoders.get(id)?.check(); fill(); draw(); },
+    };
+  }
+
   // ---------------------------------------------------------- microphone
   // One for the page. Its sound leaves the browser only while ShackHub says
   // that it is on air; in between go signs of life.
@@ -2609,7 +2705,7 @@ const panels = (() => {
     };
   }
 
-  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, log_qso: logQso, send_spot: sendSpot, ft8, memories, rotator, antenna_switch: antennaSwitch, display, led };
+  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: cwSkimmer, memories, rotator, antenna_switch: antennaSwitch, display, led };
 
   // ---------------------------------------------------------- the keyboard
   // Controls can have keys of their own (`hotkey`, `key_up`, `key_down`).
