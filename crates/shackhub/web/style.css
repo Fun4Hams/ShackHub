@@ -339,6 +339,10 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .ft8-row span { text-align: right; color: #8b949e; }
 .ft8-row b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: pre; padding-left: 1ch; }
 .ft8-row.cq b { color: #7ee787; font-weight: 700; }
+.ft8-row.sent { background: #3a2f10; }
+.ft8-row.sent b, .ft8-row.sent span:nth-child(2) { color: #ffd166; }
+.ft8-row.sent b { font-weight: 700; }
+.ft8-list.can .ft8-row.sent { cursor: default; }
 .ft8-row.mine { background: #3d1d1d; }
 .ft8-row.mine b { color: #ffb3ad; font-weight: 700; }
 .ft8-row.worked b { opacity: .5; font-weight: 500; }

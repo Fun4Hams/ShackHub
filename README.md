@@ -798,7 +798,7 @@ level must not make the radio's ALC act.
    between the others.
 2. Click a message to call its sender, or press **Call CQ**. ShackHub sends the
    reports and the 73 at the right time, and answers the strongest station if you
-   called CQ. Messages to you are red.
+   called CQ. What you send is yellow in the list and marked **TX**, messages to you are red.
 3. **Halt TX** stops at once. For a controller or Stream Deck, map a button to
    `radio.<name>.ft8.halt`; in the panel editor it is **Halt FT8**.
 4. When a QSO is complete, press **Log**. It goes to the station location you chose in

@@ -113,6 +113,8 @@ pub struct Status {
     pub mode: Mode,
     /// What is on air now.
     pub sending: Vec<String>,
+    /// The period of the last message sent, Unix time in ms.
+    pub start: i64,
     pub auto_cq: bool,
     pub auto_call: bool,
     pub qsos: Vec<Shown>,
@@ -913,7 +915,10 @@ impl Run {
             start,
         });
         let _ = self.op.env.events.send(Event::Play(play));
-        self.op.change(|s| s.sending = texts);
+        self.op.change(|s| {
+            s.sending = texts;
+            s.start = start;
+        });
         Ok(())
     }
 

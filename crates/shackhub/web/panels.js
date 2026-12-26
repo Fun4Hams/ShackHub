@@ -1198,7 +1198,7 @@ const panels = (() => {
     most.addEventListener("change", settings);
     // The middle of the widest gap between what was heard last.
     function quiet() {
-      const last = heard.rows.at(-1)?.start ?? 0, used = heard.rows.filter((r) => last - r.start < 60000).map((r) => r.hz);
+      const last = heard.rows.at(-1)?.start ?? 0, used = heard.rows.filter((r) => !r.sent && last - r.start < 60000).map((r) => r.hz);
       const all = [250, ...used.filter((f) => f > 250 && f < 2600).sort((a, b) => a - b), 2600];
       let best = [0, 1500];
       for (let i = 1; i < all.length; i++) if (all[i] - all[i - 1] > best[0]) best = [all[i] - all[i - 1], (all[i] + all[i - 1]) / 2];
@@ -1206,6 +1206,12 @@ const panels = (() => {
     }
     function drawQso() {
       const q = decoders.get(id)?.qso, can = target() && decoders.has(id);
+      // What goes out belongs into the list as well, once.
+      const out = (q?.sending || []).filter((t) => !heard.rows.some((r) => r.sent && r.start === q.start && r.text === t));
+      if (out.length) {
+        heard.rows.push(...out.map((text) => ({ sent: true, start: q.start, text, hz: q.qsos.find((x) => x.text === text)?.hz ?? kept.hz })));
+        fill();
+      }
       send.classList.toggle("hidden", !can);
       list.classList.toggle("can", !!can);
       for (const k of Object.keys(auto)) {
@@ -1267,6 +1273,11 @@ const panels = (() => {
 
     function line(r) {
       const mine = app.profile?.station?.call, seen = r.cq && ft8Worked.get(`${r.call} ${state("band") ?? ""} ${kept.mode}`);
+      if (r.sent) {
+        const d = el("div", "ft8-row sent" + (r.first ? " first" : "")), text = el("b", "", r.text);
+        d.append(el("span", "t", time(r.start)), el("span", "", "TX"), el("span", "dt"), el("span", "", Math.round(r.hz)), text);
+        return d;
+      }
       const d = el("div", "ft8-row" + (r.cq ? " cq" : "") + (r.first ? " first" : "") + (mine && r.to === mine ? " mine" : "") + (seen === "worked" ? " worked" : "")), text = el("b");
       text.append(r.text);
       if (seen === "worked") d.title = "Worked before on this band in this mode";
@@ -1281,7 +1292,7 @@ const panels = (() => {
     // Follows the latest, unless you have scrolled back to read.
     function fill(all) {
       const low = all || list.scrollHeight - list.scrollTop - list.clientHeight < 30, was = list.scrollTop;
-      const rows = heard.rows.filter((r) => !kept.cq || r.cq);
+      const rows = heard.rows.filter((r) => !kept.cq || r.cq || r.sent);
       list.replaceChildren(rows.length ? line({ ...rows[0], first: false }) : el("p", "", decoders.has(id) ? "Nothing yet. Messages appear at the end of each period." : ""));
       for (const [i, r] of rows.entries()) if (i) list.append(line({ ...r, first: r.start !== rows[i - 1].start }));
       list.scrollTop = low ? list.scrollHeight : was;
