@@ -801,9 +801,10 @@ level must not make the radio's ALC act.
    called CQ. What you send is yellow in the list and marked **TX**, messages to you are red.
 3. **Halt TX** stops at once. For a controller or Stream Deck, map a button to
    `radio.<name>.ft8.halt`; in the panel editor it is **Halt FT8**.
-4. When a QSO is complete, press **Log**. It goes to the station location you chose in
+4. With **Auto log**, which is on at first, a complete QSO is logged by itself. Without it, a
+   window comes up with the QSO: check it, add a name or a comment, and press **Log QSO**. It goes to the station location you chose in
    [Log QSO](#log-a-qso), else to the active one in Wavelog, and to the other
-   programs there. With **Auto log**, which is on at first, you don't have to press it.
+   programs there.
    The panel says when Wavelog has it, or why not. QSOs that are not logged yet are
    kept when ShackHub restarts.
 

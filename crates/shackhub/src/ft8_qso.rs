@@ -101,10 +101,22 @@ pub enum Command {
     Log {
         id: u64,
         to: Vec<Target>,
+        /// What the operator changed or added.
+        #[serde(default)]
+        edit: Option<Edit>,
     },
     Forget {
         id: u64,
     },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Edit {
+    pub grid: String,
+    pub sent: i32,
+    pub rcvd: i32,
+    pub name: String,
+    pub comment: String,
 }
 
 /// What pages show.
@@ -144,6 +156,10 @@ pub struct Done {
     pub contact: Contact,
     pub mode: Mode,
     pub freq: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub comment: String,
     /// Endpoints that have it already.
     pub has: Vec<String>,
     /// Why it is not logged.
@@ -298,7 +314,7 @@ impl Operator {
     pub async fn command(self: &Arc<Self>, c: Command, start: impl FnOnce() -> Start) {
         self.seen();
         let c = match c {
-            Command::Log { id, to } => return self.log(id, to).await,
+            Command::Log { id, to, edit } => return self.log(id, to, edit).await,
             Command::Forget { id } => {
                 return self.change_done(|l| l.retain(|d| d.id != id));
             }
@@ -356,13 +372,18 @@ impl Operator {
         tokio::spawn(run.run(commands, s.decodes, self.env.halts.subscribe()));
     }
 
-    async fn log(&self, id: u64, to: Vec<Target>) {
+    async fn log(&self, id: u64, to: Vec<Target>, edit: Option<Edit>) {
         // Pressed twice, it must not be logged twice.
         let mut found = None;
         self.change(|s| {
             let d = s.done.iter_mut().find(|d| d.id == id && !d.busy);
             found = d.map(|d| {
                 d.busy = true;
+                if let Some(e) = edit {
+                    let c = &mut d.contact;
+                    (c.grid, c.sent, c.rcvd) = (e.grid, e.sent, e.rcvd);
+                    (d.name, d.comment) = (e.name, e.comment);
+                }
                 d.clone()
             });
         });
@@ -393,11 +414,12 @@ impl Operator {
                 rst_sent: format!("{:+03}", c.sent),
                 rst_rcvd: format!("{:+03}", c.rcvd),
                 grid: c.grid.clone(),
+                name: d.name.clone(),
+                comment: d.comment.clone(),
                 mode: name(d.mode).into(),
                 age_s: ago(c.began),
                 ended_s: ago(c.ended),
                 freq: d.freq,
-                ..Default::default()
             };
             let endpoint = t.endpoint.clone();
             match (self.env.log)(t, q).await {
@@ -790,6 +812,8 @@ impl Run {
             contact: c,
             mode: self.mode,
             freq: (dial + hz as f64).round() as u64,
+            name: String::new(),
+            comment: String::new(),
             has: Vec::new(),
             why: why.into(),
             busy: false,
@@ -797,7 +821,7 @@ impl Run {
         self.op.change_done(|l| l.push(done));
         if self.set.auto_log && why.is_empty() {
             let (op, to) = (self.op.clone(), self.set.to.clone());
-            tokio::spawn(async move { op.log(id, to).await });
+            tokio::spawn(async move { op.log(id, to, None).await });
         }
     }
 
@@ -1470,19 +1494,29 @@ mod tests {
         // ShackHub starts again.
         let again = Operators::default().of("sdr", || w.op.env.clone());
         assert_eq!(again.status.borrow().done[0].contact, done[0].contact);
-        again.log(done[0].id, Vec::new()).await;
+        again.log(done[0].id, Vec::new(), None).await;
         assert_eq!(again.status.borrow().done[0].why, NO_LOG);
         let to = Target {
             endpoint: "log".into(),
             account: "".into(),
             station: 0,
         };
+        let edit = Edit {
+            grid: "FN42AB".into(),
+            sent: -6,
+            rcvd: -12,
+            name: "Max".into(),
+            comment: "100 W".into(),
+        };
         // Pressed twice.
         tokio::join!(
-            again.log(done[0].id, vec![to.clone()]),
-            again.log(done[0].id, vec![to])
+            again.log(done[0].id, vec![to.clone()], Some(edit)),
+            again.log(done[0].id, vec![to], None)
         );
         assert_eq!(w.log.lock().unwrap().len(), 1);
+        let q = w.log.lock().unwrap()[0].clone();
+        assert_eq!((q.grid.as_str(), q.rst_sent.as_str()), ("FN42AB", "-06"));
+        assert_eq!((q.name.as_str(), q.comment.as_str()), ("Max", "100 W"));
         assert_eq!(again.status.borrow().says, "K1XYZ: logged");
         assert!(!w.op.env.file.exists());
     }

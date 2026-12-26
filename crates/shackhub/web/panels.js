@@ -1112,6 +1112,8 @@ const panels = (() => {
   // while you look at something else.
   const FT8_ROWS = 400;
   const ft8Lists = new Map(); // panel/control -> what was heard
+  const ft8Asked = new Set(); // QSOs the log window was opened for
+  let ft8Ask = null; // the open one
   const ft8Worked = new Map(); // call, band and mode -> worked, known or new
   const ft8Kept = {
     get(k) { try { return JSON.parse(localStorage.getItem("shackhub.ft8." + k)) || {}; } catch { return {}; } },
@@ -1119,7 +1121,7 @@ const panels = (() => {
   };
   // Runs until stopped. `source` tells what to decode, `news` that something
   // changed.
-  function ft8Decoder(id, source, got, news) {
+  function ft8Decoder(id, source, got, news, sent) {
     let ws = null, path = "", timer = 0, over = false;
     const d = {
       says: "",
@@ -1140,7 +1142,7 @@ const panels = (() => {
       const url = new URL(path, document.baseURI);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(url);
-      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else if (m.qso) { d.qso = m.qso; news(); } else got(m); };
+      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else if (m.qso) { d.qso = m.qso; news(); sent(m.qso); } else got(m); };
       ws.onopen = () => news(true);
       // Keep the reason if there was one.
       ws.onclose = () => { tell(d.says || "No connection to ShackHub"); timer = setTimeout(connect, 1500); };
@@ -1249,6 +1251,70 @@ const panels = (() => {
       now.classList.toggle("hidden", !now.childElementCount);
       logs.classList.toggle("hidden", !logs.childElementCount);
     }
+    // A window for each complete QSO that is not logged by itself, wherever
+    // on the page you are. It leaves the rest usable, above all Halt TX.
+    function askLog(q) {
+      const same = (a, b) => a.id === b.id && a.began === b.began;
+      if (ft8Ask) {
+        const x = q.done.find((x) => same(x, ft8Ask.x));
+        if (x) ft8Ask.show(x); else ft8Ask.close();
+      }
+      if (ft8Ask || !target()) return;
+      const next = q.done.find((x) => !x.busy && !ft8Asked.has(`${x.id} ${x.began}`) && (x.why || !(kept.auto_log ?? true)));
+      if (next) logWindow(next);
+    }
+    function logWindow(x) {
+      const box = el("dialog", "voice ft8-ask"), form = el("form", "form-grid"), says = el("p", "muted"), foot = el("div", "voice-foot"), f = {};
+      const r = rx()?.[1] ?? "", to = logTargets(r), utc = (ms) => time(ms).slice(0, 5);
+      ft8Asked.add(`${x.id} ${x.began}`);
+      for (const [k, label, type] of [["grid", "Locator", "text"], ["name", "Name", "text"], ["sent", "Report sent", "number"], ["rcvd", "Report received", "number"], ["comment", "Comment", "text"]]) {
+        const l = el("label", "", label), i = f[k] = el("input");
+        Object.assign(i, { type, value: x[k] ?? "", maxLength: k === "comment" ? 200 : 60, autocomplete: "off", spellcheck: false });
+        l.append(i);
+        form.append(l);
+      }
+      const log = btn("Log QSO", "", () => form.requestSubmit()), later = btn("Later", "It stays below the message list", () => ft8Ask.close());
+      log.className = "primary";
+      const drop = btn("Don't log", "Deletes this QSO", () => {
+        if (!drop.dataset.sure) { drop.dataset.sure = 1; drop.textContent = "Really delete?"; return; }
+        tell({ t: "forget", id: x.id });
+        ft8Ask.close();
+      });
+      drop.className = "danger";
+      foot.append(log, later, drop);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        log.disabled = true;
+        says.className = "muted";
+        says.textContent = "Logging…";
+        const v = (k) => f[k].value.trim(), n = (k) => Math.min(50, Math.max(-50, Math.round(+v(k)) || 0));
+        tell({ t: "log", id: x.id, to: logTargets(r), edit: { grid: v("grid"), sent: n("sent"), rcvd: n("rcvd"), name: v("name"), comment: v("comment") } });
+      });
+      const where = to.map((t) => t.endpoint).join(", ");
+      says.textContent = where ? `Goes to ${where}` : "No logbook is set up for this radio, see Devices";
+      box.append(el("h2", "", `Log QSO with ${x.call}`), el("p", "", `${(x.freq / 1e6).toFixed(6)} MHz · ${x.mode.toUpperCase()} · ${utc(x.began)} to ${utc(x.ended)} UTC`), form, says, foot);
+      ft8Ask = {
+        x,
+        show(now) {
+          if (now.busy) return;
+          log.disabled = false;
+          if (now.why) { says.textContent = "Not logged: " + now.why; says.className = "bad"; }
+        },
+        close() { ft8Ask = null; box.remove(); const q = decoders.get(id)?.qso; if (q) askLog(q); },
+      };
+      if (x.why) ft8Ask.show(x);
+      box.addEventListener("keydown", (ev) => { if (ev.key === "Escape") ft8Ask?.close(); });
+      document.body.append(box);
+      box.show();
+      log.focus();
+      // Name and locator, if the logbook or its callbook knows them.
+      const t = to.find((t) => t.station);
+      if (!t) return;
+      const q = new URLSearchParams({ account: t.account, radio: r, mode: x.mode.toUpperCase(), call: x.call, callbook: true });
+      api("GET", `/api/qsos/${encodeURIComponent(t.endpoint)}/lookup?${q}`).then((a) => {
+        for (const k of ["name", "grid"]) if (a.ok && !f[k].value) f[k].value = a.data[k] || "";
+      }).catch(() => {});
+    }
     // Which stations that call CQ were worked before, from the logbook.
     async function worked(rows) {
       const r = rx()?.[1], t = logTargets(r).find((x) => x.station), band = state("band") ?? "";
@@ -1300,8 +1366,12 @@ const panels = (() => {
       return d;
     }
     // Follows the latest, unless you have scrolled back to read.
+    let follow = true;
+    list.addEventListener("scroll", () => { follow = list.scrollHeight - list.scrollTop - list.clientHeight < 30; });
+    // The lines below it come and go.
+    new ResizeObserver(() => { if (follow) list.scrollTop = list.scrollHeight; }).observe(list);
     function fill(all) {
-      const low = all || list.scrollHeight - list.scrollTop - list.clientHeight < 30, was = list.scrollTop;
+      const low = all || follow, was = list.scrollTop;
       const rows = heard.rows.filter((r) => !kept.cq || r.cq || r.sent);
       list.replaceChildren(rows.length ? line({ ...rows[0], first: false }) : el("p", "", decoders.has(id) ? "Nothing yet. Messages appear at the end of each period." : ""));
       for (const [i, r] of rows.entries()) if (i) list.append(line({ ...r, first: r.start !== rows[i - 1].start }));
@@ -1335,7 +1405,7 @@ const panels = (() => {
       says.classList.toggle("bad", !!bad);
       drawQso();
     }
-    const start = () => ft8Decoder(id, source, got, (opened) => { if (opened) views.get(id)?.opened?.(); views.get(id)?.changed?.(); });
+    const start = () => ft8Decoder(id, source, got, (opened) => { if (opened) views.get(id)?.opened?.(); views.get(id)?.changed?.(); }, askLog);
     run.addEventListener("click", () => {
       if (editor) return;
       const d = decoders.get(id);

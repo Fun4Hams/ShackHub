@@ -565,3 +565,9 @@ a.button:hover { border-color: var(--muted); }
 .switch-sides .count input { width: 5em; }
 .switch-sides .port { display: grid; grid-template-columns: 1.6em 1fr; align-items: center; margin-top: 8px; }
 .switch-sides .note { grid-column: 1 / -1; margin: 0; }
+dialog.ft8-ask { position: fixed; inset: auto 16px 16px auto; margin: 0; z-index: 50; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; border-color: var(--accent); }
+.ft8-ask .form-grid { grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.ft8-ask .form-grid label:last-child { grid-column: 1 / -1; }
+.ft8-ask .form-grid input { width: 100%; box-sizing: border-box; }
+.ft8-ask p { margin: 8px 0; }
+.ft8-ask .bad { color: var(--bad); }
