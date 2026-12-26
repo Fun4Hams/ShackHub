@@ -1941,6 +1941,17 @@ function toast(cls, title, detail) {
   while (box.children.length > 4) box.firstChild.remove();
   setTimeout(() => d.remove(), cls === "down" ? 9000 : 4000);
 }
+// About a QSO, at the top: the buttons to stop sending are often at the bottom.
+// Returns what takes it away.
+function qsoToast(cls, title, detail, ms) {
+  const box = $("#qso-toasts"), d = document.createElement("div");
+  d.className = "toast " + cls;
+  d.innerHTML = `<b>${esc(title)}</b><span class="small">${esc(detail)}</span>`;
+  d.addEventListener("click", () => d.remove());
+  box.append(d);
+  setTimeout(() => d.remove(), ms);
+  return () => d.remove();
+}
 function statusChanged(name, before, after) {
   if (!before || before.up === after.up) return;
   if (after.up) toast("up", `${name} connected`);
@@ -2118,6 +2129,16 @@ $("#region").addEventListener("change", async () => {
   refreshProfile();
 });
 
+$("#station-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, r = await api("PUT", "/api/station", { call: f.call.value, grid: f.grid.value });
+  const ok = r.ok && r.data.ok;
+  setMsg($("#station-msg"), ok, ok ? "Saved" : r.data?.message || r.data || "No answer from ShackHub");
+  if (!ok) return;
+  document.activeElement?.blur();
+  await refreshProfile();
+});
+
 async function saveQrz(username, password) {
   const m = $("#qrz-msg");
   setMsg(m, true, username ? "Asking QRZ.com…" : "Removing…");
@@ -2146,6 +2167,8 @@ function drawQrz() {
 function fromProfile() {
   $("#region").value = app.profile?.iaru_region || 1;
   if (!$("#qrz-form").contains(document.activeElement)) drawQrz();
+  const s = $("#station-form");
+  if (!s.contains(document.activeElement)) for (const k of ["call", "grid"]) s[k].value = app.profile?.station?.[k] || "";
   drawPorts();
 }
 // Antenna switch ports and their radios: those of the profile, and those on

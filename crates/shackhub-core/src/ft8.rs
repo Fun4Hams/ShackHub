@@ -274,8 +274,32 @@ impl Heard {
     }
 }
 
+/// Whether a country could have given out this callsign. Noise sometimes
+/// decodes as a message; what looks wrong here must not be answered.
+pub fn plausible(call: &str) -> bool {
+    let Ok(base) = crate::qso::base_call(call) else {
+        return false;
+    };
+    let b = base.as_bytes();
+    let Some(last) = b.iter().rposition(|c| c.is_ascii_digit()) else {
+        return false;
+    };
+    let digit = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_digit());
+    let start = match (b[0], b[1]) {
+        (b'Q' | b'0', _) => false,
+        // The Order of Malta, and Spratly.
+        (b'1', c) => matches!(c, b'A' | b'S') && digit(2),
+        (b'2'..=b'9', c) => {
+            c.is_ascii_alphabetic() && (digit(2) || (base.starts_with("3DA") && digit(3)))
+        }
+        (b'B' | b'F' | b'G' | b'I' | b'K' | b'M' | b'N' | b'R' | b'W', b'0'..=b'9') => true,
+        _ => digit(2),
+    };
+    start && (1..=4).contains(&(b.len() - last - 1))
+}
+
 /// A locator with four characters. RR73 looks like one, but says good-bye.
-fn is_grid(s: &str) -> bool {
+pub(crate) fn is_grid(s: &str) -> bool {
     matches!(s.as_bytes(), [a, b, c, d]
         if [a, b].iter().all(|x| (b'A'..=b'R').contains(x))
             && [c, d].iter().all(|x| x.is_ascii_digit()))
@@ -407,6 +431,33 @@ mod tests {
             ("", "- - -"),
         ] {
             assert_eq!(show(text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn knows_calls_that_cannot_be() {
+        for c in [
+            "DL1ABC",
+            "K1A",
+            "EA8/DL1ABC",
+            "S57ABC",
+            "E51ABC",
+            "3DA0RS",
+            "9A1A",
+            "DL65DARC",
+            "2E0ABC",
+            "OE3XYZ/P",
+            "R9FT",
+            "1A0KM",
+            "4X4AA",
+            "A41AB",
+        ] {
+            assert!(plausible(c), "{c}");
+        }
+        for c in [
+            "0F1ZYI/P", "QA1ABC", "1B2CD", "D1", "DLABC", "DL1", "DL1ABCDE", "33A1B",
+        ] {
+            assert!(!plausible(c), "{c}");
         }
     }
 }

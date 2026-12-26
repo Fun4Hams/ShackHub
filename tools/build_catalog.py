@@ -70,6 +70,9 @@ KEYS = [
     ("rx1.tx_enable", "Whether this receiver can transmit (read only)", "true/false", TCI),
     ("vfo.sync", "Keep VFO A and B in sync (Thetis)", "true/false", TCI),
     ("vfo.swap", "Swap VFO A and B (Thetis); set to anything", "", TCI),
+    ("ft8.halt", "Stop sending FT8 or FT4 at once, and end its QSOs", "true", ALL),
+    ("ft8.active", "Whether ShackHub works stations in FT8 or FT4 (read only)", "true/false", ALL),
+    ("ft8.status", "The stations it works, or CQ (read only)", "text", ALL),
     ("tx.ptt", "Transmit (PTT)", "true/false", ALL),
     ("tx.tune", "Tune carrier", "true/false", ["tci", "kenwood"]),
     ("tx.drive", "TX drive / power", "0..100", ALL),
@@ -198,6 +201,7 @@ TCI_CMDS = [
 # Keys the icom endpoint supports (added to their kinds below).
 ICOM_KEYS = {
     "rx1.vfo.a.freq", "rx1.mode", "rx1.memory", "volume", "rx1.rf_gain", "rx1.nr", "rx1.nb", "rx1.anf",
+    "ft8.halt", "ft8.active", "ft8.status",
     "rx1.split", "tx.ptt", "tx.drive", "rx1.meter.s", "tx.meter.power", "tx.meter.swr",
 }
 # Raw CI-V commands (hex: command, sub-command, data), as on the IC-7300,

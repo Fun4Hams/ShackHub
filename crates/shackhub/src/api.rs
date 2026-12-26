@@ -35,6 +35,7 @@
 //! - `GET  /api/qsos`               QSOs that are not in Wavelog yet
 //! - `POST`, `DELETE /api/qsos/waiting/{id}` send one again now, or give it up
 //! - `POST /api/spots/{cluster}`    send a spot to a DX cluster (see `shackhub_core::dxcluster::NewSpot`)
+//! - `PUT  /api/station`           set `{call, grid}` for FT8 and FT4, or remove it (empty)
 //! - `PUT  /api/qrz`               set `{username, password}` for QRZ.com, or remove it (empty)
 //! - `GET  /api/callbook?call=`    name, locator and country of a station, from QRZ.com
 //! - `GET  /api/ws`                 WebSocket with live events (see `hub.rs`)
@@ -43,6 +44,7 @@
 use crate::audio_stream::Source;
 use crate::auth::{self, Auth, Who};
 use crate::endpoint_util::json_to_value;
+use crate::ft8_qso::{Command, Env, Operators, Settings, Start};
 use crate::hub::Hub;
 use crate::opus::Compressor;
 use crate::runtime::{Event, PanelMessage};
@@ -58,7 +60,7 @@ use axum::routing::{get, post};
 use axum::Extension;
 use axum::{Json, Router};
 use shackhub_core::config::{
-    Endpoint, Feedback, LogFormat, Mapping, Memory, Profile, Qrz, Role, Surface, User,
+    Endpoint, Feedback, LogFormat, Mapping, Memory, Profile, Qrz, Role, Station, Surface, User,
 };
 use shackhub_core::dxcluster::NewSpot;
 use shackhub_core::engine::PanelInput;
@@ -120,6 +122,7 @@ struct Api {
     streams: crate::spectrum_stream::Streams,
     sounds: crate::audio_stream::Streams,
     ft8: crate::ft8_stream::Streams,
+    ft8_tx: Operators,
     qrz: crate::qrz_client::Client,
 }
 
@@ -195,6 +198,7 @@ pub async fn serve(
         .route("/api/host", get(host_address))
         .route("/api/server", get(get_server).put(put_server))
         .route("/api/region", axum::routing::put(put_region))
+        .route("/api/station", axum::routing::put(put_station))
         .route("/api/qrz", axum::routing::put(put_qrz))
         .route("/api/callbook", get(callbook))
         .route(
@@ -255,6 +259,7 @@ pub async fn serve(
         streams: Default::default(),
         sounds: Default::default(),
         ft8: Default::default(),
+        ft8_tx: Default::default(),
         qrz: Default::default(),
         path,
         listen: std::sync::Arc::new(listen_tx),
@@ -741,6 +746,20 @@ async fn put_region(State(api): State<Api>, Json(region): Json<u8>) -> impl Into
     outcome(r.await)
 }
 
+/// Callsign and locator for FT8 and FT4; an empty callsign removes them.
+async fn put_station(State(api): State<Api>, Json(s): Json<Station>) -> impl IntoResponse {
+    let r = async {
+        not_transmitting(&api).await?;
+        let new = match s.call.trim() {
+            "" => None,
+            _ => Some(s.checked()?),
+        };
+        let text = profile_edit::set_station(&api.read_profile()?, new.as_ref())?;
+        api.save_and_reload(&text).await
+    };
+    outcome(r.await)
+}
+
 /// Saved only if QRZ.com takes the login. An empty password keeps the old one.
 async fn put_qrz(State(api): State<Api>, Json(mut q): Json<Qrz>) -> impl IntoResponse {
     let r = async {
@@ -882,22 +901,19 @@ async fn log_qso(
     Path(endpoint): Path<String>,
     Json(q): Json<NewQso>,
 ) -> Response {
-    let profile = api
-        .read_profile()
-        .and_then(|t| Profile::from_yaml(&t).map_err(|e| e.to_string()));
-    match profile {
-        Err(e) => return json_or_why::<()>(Err(e)),
-        Ok(p) => {
-            if let Some(Endpoint::Logger {
-                send_to, send_as, ..
-            }) = p.endpoints.get(&endpoint)
-            {
-                let to = send_to.as_deref().filter(|_| p.is_enabled(&endpoint));
-                return json_or_why(send_to_logger(&api, &endpoint, to, *send_as, q).await);
-            }
-        }
+    json_or_why(log_to(&api, &endpoint, q).await)
+}
+
+async fn log_to(api: &Api, endpoint: &str, q: NewQso) -> Result<Waiting, String> {
+    let p = Profile::from_yaml(&api.read_profile()?).map_err(|e| e.to_string())?;
+    if let Some(Endpoint::Logger {
+        send_to, send_as, ..
+    }) = p.endpoints.get(endpoint)
+    {
+        let to = send_to.as_deref().filter(|_| p.is_enabled(endpoint));
+        return send_to_logger(api, endpoint, to, *send_as, q).await;
     }
-    json_or_why(api.wavelog(&endpoint, |r| Ask::Log(Box::new(q), r)).await)
+    api.wavelog(endpoint, |r| Ask::Log(Box::new(q), r)).await
 }
 
 async fn send_to_logger(
@@ -1622,6 +1638,9 @@ struct Ft8Query {
 /// What a receiver hears in FT8, or with `?mode=ft4` in FT4: a JSON message
 /// for every period, see `ft8_stream::Decodes`, and `{"says": …}` with the
 /// reason when nothing can be decoded. It decodes while a page is connected.
+///
+/// `{"qso": …}` is the transmit side of the radio (`ft8_qso::Status`), on
+/// the first receiver. Whoever may transmit sends `ft8_qso::Command`s.
 async fn ft8(
     State(api): State<Api>,
     Path((endpoint, rx)): Path<(String, u32)>,
@@ -1634,7 +1653,7 @@ async fn ft8(
     }
     let token = auth::token_of(&headers);
     Ok(upgrade
-        .max_message_size(1024)
+        .max_message_size(8192)
         .on_upgrade(move |socket| ft8_session(api, socket, token, endpoint, rx - 1, q.mode)))
 }
 
@@ -1655,32 +1674,68 @@ async fn ft8_session(
         }
     };
     let dial = format!("radio.{endpoint}.rx{}.vfo.a.freq", receiver + 1);
-    // Listen for changes first, so none is missed.
-    let tuned = api.hub.tuned().subscribe();
     let state = api.ask(ApiRequest::GetState).await.unwrap_or_default();
-    let hz = match state.get(&dial) {
-        Some(Value::Number(hz)) => Some(*hz),
-        _ => None,
+    let watch = |state: &BTreeMap<String, Value>| {
+        let hz = match state.get(&dial) {
+            Some(Value::Number(hz)) => Some(*hz),
+            _ => None,
+        };
+        let mine = station(&api).map(|s| s.call).unwrap_or_default();
+        crate::ft8_stream::watch(
+            &api.ft8,
+            &api.sounds,
+            &source,
+            mode,
+            &mine,
+            crate::ft8_stream::Dial::new(dial.clone(), hz, api.hub.tuned().subscribe()),
+        )
     };
-    let mut watching = crate::ft8_stream::watch(
-        &api.ft8,
-        &api.sounds,
-        &source,
-        mode,
-        crate::ft8_stream::Dial::new(dial, hz, tuned),
-    );
+    let mut watching = watch(&state);
     watching.says.mark_changed();
+    // The radio transmits on its first receiver's frequency.
+    let operator = (receiver == 0).then(|| api.ft8_tx.of(&endpoint, || ft8_env(&api, &endpoint)));
+    let mut qso = operator.as_ref().map(|o| o.status());
+    if let Some(q) = &mut qso {
+        q.mark_changed();
+    }
+    // As on panels: without accounts there is no telling who transmits.
+    let operates = || {
+        let who = api.auth.who(token.as_deref());
+        who.filter(|w| w.role >= Role::Operator)
+    };
+    let may = || operates().is_some_and(|w| w.name.is_some() && w.tx);
+    let mut settings = Settings::default();
+    let mut late = std::collections::VecDeque::new();
+    let mut last = None;
     let mut check = tokio::time::interval(std::time::Duration::from_secs(2));
     loop {
+        let changed = async {
+            match &mut qso {
+                Some(q) => q.changed().await,
+                None => std::future::pending().await,
+            }
+        };
         let message = tokio::select! {
             period = watching.items.recv() => match period {
-                Ok(p) => Message::Text(serde_json::json!(*p).to_string().into()),
+                Ok(p) => {
+                    late.extend(p.list.iter().map(|d| d.dt));
+                    while late.len() > 60 {
+                        late.pop_front();
+                    }
+                    let m = Message::Text(serde_json::json!(*p).to_string().into());
+                    last = Some(p);
+                    m
+                }
                 Err(broadcast::error::RecvError::Closed) => return,
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
             },
             Ok(()) = watching.says.changed() => {
                 let s = watching.says.borrow_and_update().to_string();
                 says(&s)
+            }
+            Ok(()) = changed => {
+                let s = qso.as_mut().expect("it changed").borrow_and_update().clone();
+                Message::Text(serde_json::json!({ "qso": s }).to_string().into())
             }
             // The login may have ended, or the sound come from elsewhere.
             _ = check.tick() => {
@@ -1689,16 +1744,108 @@ async fn ft8_session(
                 {
                     return;
                 }
-                continue;
+                // The browser answers by itself: that shows it is still there.
+                Message::Ping(Default::default())
             }
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(Message::Pong(_))) => {
+                    if let Some(o) = operator.as_ref().filter(|_| may()) {
+                        o.seen();
+                    }
+                    continue;
+                }
+                Some(Ok(Message::Text(t))) => {
+                    let Ok(c) = serde_json::from_str::<Command>(&t) else { continue };
+                    let Some(o) = &operator else { continue };
+                    // Halting needs no right to transmit.
+                    if !may() {
+                        if matches!(c, Command::Halt) && operates().is_some() {
+                            let _ = api.hub.halts().send(endpoint.clone());
+                        }
+                        continue;
+                    }
+                    if let Command::Set { set } = &c {
+                        settings = set.clone();
+                    }
+                    let state = api.ask(ApiRequest::GetState).await.unwrap_or_default();
+                    o.command(c, || Start {
+                        me: station(&api),
+                        mode,
+                        settings: settings.clone(),
+                        decodes: watch(&state),
+                        late: late.clone(),
+                        last: last.clone(),
+                    })
+                    .await;
+                    continue;
+                }
                 _ => continue,
             },
         };
         if socket.send(message).await.is_err() {
             return;
         }
+    }
+}
+
+/// Who transmits here.
+fn station(api: &Api) -> Result<Station, String> {
+    let p = Profile::from_yaml(&api.read_profile()?).map_err(|e| e.to_string())?;
+    let s = p
+        .station
+        .ok_or("Enter your callsign and locator under Settings first")?;
+    s.checked()
+}
+
+/// A QSO in the waiting list is safe, but not in Wavelog yet.
+async fn what_wavelog_did(api: &Api, id: &str) -> (String, bool) {
+    let mut why = String::new();
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let Ok(all) = api.qsos().all() else { continue };
+        match all.into_iter().find(|w| w.id == id) {
+            None => return ("logged in Wavelog".into(), true),
+            Some(w) if w.refused => return (format!("Wavelog refused it: {}", w.why), false),
+            Some(w) if !w.why.is_empty() => why = format!(": {}", w.why),
+            Some(_) => {}
+        }
+    }
+    (format!("saved, waiting for Wavelog{why}"), false)
+}
+
+fn ft8_env(api: &Api, radio: &str) -> Env {
+    let (log, worked, radio) = (api.clone(), api.clone(), radio.to_string());
+    Env {
+        file: api.path.with_extension("ft8.json"),
+        events: api.events.clone(),
+        halts: api.hub.halts(),
+        clock: std::sync::Arc::new(crate::ft8_stream::unix_ms),
+        log: std::sync::Arc::new(move |t, q| {
+            let api = log.clone();
+            Box::pin(async move {
+                let w = log_to(&api, &t.endpoint, q).await?;
+                if t.station == 0 {
+                    return Ok((format!("sent to {}", t.endpoint), true));
+                }
+                Ok(what_wavelog_did(&api, &w.id).await)
+            })
+        }),
+        worked: std::sync::Arc::new(move |t, call, mode| {
+            let (api, radio) = (worked.clone(), radio.clone());
+            Box::pin(async move {
+                let ask = |reply| Ask::Lookup {
+                    account: t.account,
+                    radio,
+                    mode: format!("{mode:?}").to_uppercase(),
+                    call,
+                    callbook: false,
+                    reply,
+                };
+                let known = api.wavelog(&t.endpoint, ask).await;
+                known.is_ok_and(|k| k.worked_band_mode)
+            })
+        }),
     }
 }
 

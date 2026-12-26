@@ -406,8 +406,18 @@ logged-in user) sends `{"mode","start","dial","took_ms","list":[{"hz","dt","snr"
 nothing can be decoded. The sound is the same as for `audio`, cut into periods by the
 computer's clock (`shackhub-core/src/ft8.rs`); the decoder is the crate `mfsk-core`, a port of
 WSJT-X (`shackhub/src/ft8_stream.rs`). It runs only while a page is
-connected, in one thread. It cannot key a radio. `mfsk-core` is GPL-3.0-only, so
+connected or a QSO is going on, in one thread. `mfsk-core` is GPL-3.0-only, so
 binaries with it are under version 3 of the GPL, not a later one.
+
+The same socket works stations, on receiver 1. The bridge sends `{"qso"}` with what goes
+on (`Status` in `shackhub/src/ft8_qso.rs`), and takes `{"t":"answer"|"cq"|"set"|"drop"|"halt"|"log"|"forget"}`
+from accounts with the TX right. `shackhub-core/src/ft8_qso.rs` decides what a QSO
+sends next. The timing is all in the bridge: a task for each radio waits for the
+decodes of a period, then hands the finished sound to the runtime (`mic::Players`),
+which keys the radio through the engine like any other PTT. The sound starts by the
+clock, however late the radio asks for it. The task ends its QSOs when `ft8.halt` is set, when anybody
+releases PTT, and when no page has answered a ping for 7 seconds.
+`examples/ft8_radio.rs` is a radio to test with, with stations that answer.
 
 A `microphone` control sends the browser's microphone to the radio in its
 feedback key (`radio.<name>.…`); it needs no mapping. TCI radios take it on the

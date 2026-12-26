@@ -2,7 +2,7 @@
 //! Text edits of a profile file that keep the user's comments and layout:
 //! add a mapping (e.g. from MIDI-learn) or remove one by name.
 
-use crate::config::{Action, Feedback, Mapping, Memory, Profile, Qrz};
+use crate::config::{Action, Feedback, Mapping, Memory, Profile, Qrz, Station};
 use serde_json::Value as Json;
 
 /// One mapping as a YAML list item in compact flow style:
@@ -461,6 +461,13 @@ pub fn set_qrz(text: &str, qrz: Option<&Qrz>) -> Result<String, String> {
         format!("qrz: {{ username: {user}, password: {password} }}")
     });
     set_top_line(text, "qrz", line)
+}
+
+/// Set or remove `station: {…}`.
+pub fn set_station(text: &str, station: Option<&Station>) -> Result<String, String> {
+    let line =
+        station.map(|s| format!("station: {{ call: \"{}\", grid: \"{}\" }}", s.call, s.grid));
+    set_top_line(text, "station", line)
 }
 
 /// Set `iaru_region: 1`, 2 or 3.

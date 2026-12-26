@@ -10,11 +10,13 @@
 use crate::opus::Reader;
 use shackhub_core::audio::{TxBuffer, TxRequest};
 use shackhub_core::config::{Endpoint, Profile};
-use shackhub_core::engine::Effect;
-use shackhub_core::state::StateStore;
-use std::collections::BTreeMap;
+use shackhub_core::engine::{Effect, Engine};
+use shackhub_core::state::{StateStore, Value};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 
 /// A page sends sound or a sign of life several times a second. Without any
 /// for this long, its microphone is off.
@@ -83,6 +85,41 @@ struct LineState {
     reader: Reader,
     /// Whether the radio took anything since PTT.
     taken: bool,
+    /// Sound that is known in advance, until the radio asks for it.
+    ready: Option<Ready>,
+}
+
+/// Prepared sound, at `READY_RATE`, and when its first sample is due.
+struct Ready {
+    samples: Vec<f32>,
+    due: Instant,
+}
+
+/// Sample rate of prepared sound: what radios over TCI ask for.
+pub const READY_RATE: u32 = 48_000;
+
+impl LineState {
+    /// Before the radio takes sound.
+    fn take(&mut self) {
+        self.taken = true;
+        let Some(r) = self.ready.take() else { return };
+        // By the clock, no matter how long the radio took to ask: too early
+        // gives silence, too late leaves out the beginning.
+        let at = |d: std::time::Duration| (d.as_secs_f64() * READY_RATE as f64) as usize;
+        let now = Instant::now();
+        let wait = at(r.due.saturating_duration_since(now));
+        let gone = at(now.saturating_duration_since(r.due)).min(r.samples.len());
+        let mut sound: VecDeque<f32> = std::iter::repeat_n(0.0, wait).collect();
+        let fade = READY_RATE as usize / 200;
+        sound.extend(r.samples[gone..].iter().enumerate().map(|(i, s)| {
+            if gone > 0 && i < fade {
+                s * i as f32 / fade as f32
+            } else {
+                *s
+            }
+        }));
+        self.sound = TxBuffer::whole(READY_RATE, sound);
+    }
 }
 
 impl std::fmt::Debug for Line {
@@ -92,10 +129,19 @@ impl std::fmt::Debug for Line {
 }
 
 impl Line {
+    /// For sound that is known in advance, on air at once.
+    pub fn ready(samples: Vec<f32>, due: Instant) -> Self {
+        Line(Arc::new(Mutex::new(LineState {
+            live: true,
+            ready: Some(Ready { samples, due }),
+            ..Default::default()
+        })))
+    }
+
     /// The next sample; silence unless on air.
     pub fn fill(&self, rate: u32, count: usize, mut put: impl FnMut(f32)) {
         let mut l = self.0.lock().unwrap();
-        l.taken = true;
+        l.take();
         for _ in 0..count {
             put(if l.live { l.sound.next(rate) } else { 0.0 });
         }
@@ -104,7 +150,7 @@ impl Line {
     /// The frame for a TCI radio's request.
     pub fn answer(&self, r: &TxRequest) -> Vec<u8> {
         let mut l = self.0.lock().unwrap();
-        l.taken = true;
+        l.take();
         if l.live {
             r.answer(&mut l.sound)
         } else {
@@ -121,6 +167,7 @@ impl Line {
         l.live = on;
         l.taken = false;
         // Nothing said before may go on air.
+        l.ready = None;
         l.sound = TxBuffer::default();
         l.reader = Reader::default();
     }
@@ -328,10 +375,134 @@ impl Mics {
     }
 }
 
+/// Prepared sound to transmit, such as an FT8 message.
+pub struct Play {
+    pub radio: String,
+    pub line: Line,
+    /// How long the radio transmits, in ms.
+    pub ms: f64,
+    /// Told when it is over, or why it ended early.
+    pub done: oneshot::Sender<Result<(), String>>,
+}
+
+struct Playing {
+    line: Line,
+    since: f64,
+    ms: f64,
+    done: oneshot::Sender<Result<(), String>>,
+}
+
+/// The radios that transmit prepared sound.
+#[derive(Default)]
+pub struct Players(BTreeMap<String, Playing>);
+
+impl Players {
+    /// Switches PTT on through the safety rules. The answer to a refusal
+    /// goes back by itself.
+    pub fn start(
+        &mut self,
+        p: Play,
+        engine: &mut Engine,
+        now: f64,
+    ) -> (Vec<Effect>, Option<Route>) {
+        let key = ptt(&p.radio);
+        let on = |e: &Engine| e.state().get(&key).is_some_and(|v| v.as_bool());
+        let route = match Route::of(engine.profile(), &p.radio) {
+            _ if on(engine) => Err("The radio transmits already".into()),
+            r => r,
+        };
+        let route = match route {
+            Ok(r) => r,
+            Err(why) => {
+                let _ = p.done.send(Err(why));
+                return (Vec::new(), None);
+            }
+        };
+        engine.take_refusal(); // of somebody else
+        let fx = engine.set_external(&key, Value::Bool(true), now);
+        if let (false, why) = (on(engine), engine.take_refusal()) {
+            let why = why.unwrap_or_else(|| "The radio may not transmit now".into());
+            let _ = p.done.send(Err(why));
+            return (fx, None);
+        }
+        let playing = Playing {
+            line: p.line,
+            since: now,
+            ms: p.ms,
+            done: p.done,
+        };
+        self.0.insert(p.radio, playing);
+        (fx, Some(route))
+    }
+
+    /// The line of a radio, if it transmits prepared sound.
+    pub fn line(&self, radio: &str) -> Option<Line> {
+        self.0.get(radio).map(|p| p.line.clone())
+    }
+
+    fn end(&mut self, radio: &str, why: Result<(), String>) -> Release {
+        let Some(p) = self.0.remove(radio) else {
+            return Vec::new();
+        };
+        p.line.close();
+        let _ = p.done.send(why);
+        vec![ptt(radio)]
+    }
+
+    pub fn stop(&mut self, radio: &str, why: &str) -> Release {
+        self.end(radio, Err(why.into()))
+    }
+
+    pub fn failed(&mut self, line: &Line, why: &str) -> Release {
+        let radio = self.0.iter().find(|(_, p)| Arc::ptr_eq(&p.line.0, &line.0));
+        let radio = radio.map(|(r, _)| r.clone());
+        radio.map_or(Vec::new(), |r| self.stop(&r, why))
+    }
+
+    pub fn all_off(&mut self, why: &str) -> Release {
+        let radios: Vec<String> = self.0.keys().cloned().collect();
+        radios.iter().flat_map(|r| self.stop(r, why)).collect()
+    }
+
+    /// Look at what goes to the radios: whoever releases PTT ends it.
+    pub fn watch(&mut self, fx: &[Effect]) {
+        for e in fx {
+            if let Effect::Set {
+                endpoint,
+                key,
+                value,
+            } = e
+            {
+                if !value.as_bool() && *key == ptt(endpoint) {
+                    self.stop(endpoint, "PTT was released");
+                }
+            }
+        }
+    }
+
+    /// Call regularly.
+    pub fn tick(&mut self, state: &StateStore, now: f64) -> Release {
+        let mut over = Vec::new();
+        for (radio, p) in &self.0 {
+            let after = now - p.since;
+            if after >= p.ms {
+                over.push((radio.clone(), Ok(())));
+            } else if after > KEYED_GRACE_MS && !state.get(&ptt(radio)).is_some_and(|v| v.as_bool())
+            {
+                over.push((radio.clone(), Err("The radio stopped transmitting".into())));
+            } else if after > NOT_TAKEN_MS && !p.line.0.lock().unwrap().taken {
+                over.push((radio.clone(), Err(NOT_TAKEN.into())));
+            }
+        }
+        over.into_iter()
+            .flat_map(|(radio, why)| self.end(&radio, why))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shackhub_core::state::Value;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
     fn set(radio: &str, on: bool) -> Vec<Effect> {
@@ -468,5 +639,91 @@ mod tests {
         let r = m.on("a", 2, Ok(Route::Tci), &state(false), reply, 0.0);
         assert!(r.is_none());
         assert!(got.try_recv().unwrap().contains("Another page"));
+    }
+
+    fn engine(more: &str) -> Engine {
+        let text = format!(
+            "version: 1\nendpoints:\n  a: {{ kind: tci, url: 'ws://x' }}\n  b: {{ kind: tci, url: 'ws://y' }}\n{more}"
+        );
+        Engine::new(Profile::from_yaml(&text).unwrap())
+    }
+
+    fn play(due: Instant) -> (Play, oneshot::Receiver<Result<(), String>>) {
+        let (done, over) = oneshot::channel();
+        let p = Play {
+            radio: "a".into(),
+            line: Line::ready(vec![0.5; 48_000], due),
+            ms: 2000.0,
+            done,
+        };
+        (p, over)
+    }
+
+    #[test]
+    fn prepared_sound_keeps_to_the_clock() {
+        let first = |due| {
+            let line = Line::ready(vec![0.5; 48_000], due);
+            let mut all = Vec::new();
+            line.fill(48_000, 96_000, |s| all.push(s));
+            let on = all.iter().position(|s| *s > 0.4).unwrap() as f64 / 48.0;
+            let len = all.iter().filter(|s| **s > 0.0).count() as f64 / 48.0;
+            (on, len)
+        };
+        let now = Instant::now();
+        let ms = std::time::Duration::from_millis;
+        let (on, len) = first(now + ms(300));
+        assert!((250.0..=300.0).contains(&on) && len > 990.0, "{on} {len}");
+        let (on, len) = first(now - ms(400));
+        assert!(on < 6.0 && (400.0..=601.0).contains(&len), "{on} {len}");
+    }
+
+    #[test]
+    fn prepared_sound_goes_through_the_safety_rules() {
+        let mut e = engine("safety: { interlock: true }\n");
+        let mut all = Players::default();
+        let (p, mut over) = play(Instant::now());
+        let line = p.line.clone();
+        let (fx, route) = all.start(p, &mut e, 0.0);
+        assert_eq!(route, Some(Route::Tci));
+        assert!(matches!(&fx[..], [Effect::Set { key, .. }] if key == "radio.a.tx.ptt"));
+        line.fill(48_000, 10, |_| {});
+        assert!(all.tick(e.state(), 1900.0).is_empty());
+        assert!(over.try_recv().is_err());
+        assert_eq!(all.tick(e.state(), 2000.0), ["radio.a.tx.ptt"]);
+        assert_eq!(over.try_recv(), Ok(Ok(())));
+        assert!(line.closed());
+
+        // Transmitting already, and another radio transmitting.
+        let (p, mut over) = play(Instant::now());
+        assert!(all.start(p, &mut e, 0.0).1.is_none());
+        assert!(over.try_recv().unwrap().unwrap_err().contains("already"));
+        e.set_external("radio.a.tx.ptt", Value::Bool(false), 0.0);
+        e.set_external("radio.b.tx.ptt", Value::Bool(true), 0.0);
+        let (p, mut over) = play(Instant::now());
+        assert!(all.start(p, &mut e, 0.0).1.is_none());
+        assert!(over.try_recv().unwrap().unwrap_err().contains("interlock"));
+        assert!(all.tick(e.state(), 9000.0).is_empty());
+    }
+
+    #[test]
+    fn prepared_sound_ends_with_ptt() {
+        let mut all = Players::default();
+        // Somebody releases PTT.
+        let (p, mut over) = play(Instant::now());
+        all.start(p, &mut engine(""), 0.0);
+        all.watch(&set("a", false));
+        assert!(over.try_recv().unwrap().is_err());
+        // The radio takes no sound.
+        let (p, mut over) = play(Instant::now());
+        all.start(p, &mut engine(""), 0.0);
+        assert_eq!(all.tick(&state(true), 1100.0), ["radio.a.tx.ptt"]);
+        assert!(over.try_recv().unwrap().unwrap_err().contains("no sound"));
+        // It stops by itself, for example at the PTT limit.
+        let (p, mut over) = play(Instant::now());
+        let line = p.line.clone();
+        all.start(p, &mut engine(""), 0.0);
+        line.fill(48_000, 10, |_| {});
+        assert_eq!(all.tick(&state(false), 1600.0), ["radio.a.tx.ptt"]);
+        assert!(over.try_recv().unwrap().unwrap_err().contains("stopped"));
     }
 }
