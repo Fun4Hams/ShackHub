@@ -1941,6 +1941,17 @@ function toast(cls, title, detail) {
   while (box.children.length > 4) box.firstChild.remove();
   setTimeout(() => d.remove(), cls === "down" ? 9000 : 4000);
 }
+// About a QSO, at the top: the buttons to stop sending are often at the bottom.
+// Returns what takes it away.
+function qsoToast(cls, title, detail, ms) {
+  const box = $("#qso-toasts"), d = document.createElement("div");
+  d.className = "toast " + cls;
+  d.innerHTML = `<b>${esc(title)}</b><span class="small">${esc(detail)}</span>`;
+  d.addEventListener("click", () => d.remove());
+  box.append(d);
+  setTimeout(() => d.remove(), ms);
+  return () => d.remove();
+}
 function statusChanged(name, before, after) {
   if (!before || before.up === after.up) return;
   if (after.up) toast("up", `${name} connected`);

@@ -1799,19 +1799,19 @@ fn station(api: &Api) -> Result<Station, String> {
 }
 
 /// A QSO in the waiting list is safe, but not in Wavelog yet.
-async fn what_wavelog_did(api: &Api, id: &str) -> String {
+async fn what_wavelog_did(api: &Api, id: &str) -> (String, bool) {
     let mut why = String::new();
     for _ in 0..20 {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         let Ok(all) = api.qsos().all() else { continue };
         match all.into_iter().find(|w| w.id == id) {
-            None => return "logged in Wavelog".into(),
-            Some(w) if w.refused => return format!("Wavelog refused it: {}", w.why),
+            None => return ("logged in Wavelog".into(), true),
+            Some(w) if w.refused => return (format!("Wavelog refused it: {}", w.why), false),
             Some(w) if !w.why.is_empty() => why = format!(": {}", w.why),
             Some(_) => {}
         }
     }
-    format!("saved, waiting for Wavelog{why}")
+    (format!("saved, waiting for Wavelog{why}"), false)
 }
 
 fn ft8_env(api: &Api, radio: &str) -> Env {
@@ -1826,7 +1826,7 @@ fn ft8_env(api: &Api, radio: &str) -> Env {
             Box::pin(async move {
                 let w = log_to(&api, &t.endpoint, q).await?;
                 if t.station == 0 {
-                    return Ok(format!("sent to {}", t.endpoint));
+                    return Ok((format!("sent to {}", t.endpoint), true));
                 }
                 Ok(what_wavelog_did(&api, &w.id).await)
             })

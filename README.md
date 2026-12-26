@@ -805,7 +805,8 @@ level must not make the radio's ALC act.
    window comes up with the QSO: check it, add a name or a comment, and press **Log QSO**. It goes to the station location you chose in
    [Log QSO](#log-a-qso), else to the active one in Wavelog, and to the other
    programs there.
-   The panel says when Wavelog has it, or why not. QSOs that are not logged yet are
+   A message at the top of the page tells you when a QSO is complete and when it is
+   logged, or why not. A green line in the list stays. QSOs that are not logged yet are
    kept when ShackHub restarts.
 
 - **It gives up** after 10 CQs or 6 messages without an answer, and when the

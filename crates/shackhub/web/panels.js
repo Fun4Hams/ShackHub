@@ -1123,6 +1123,7 @@ const panels = (() => {
   const FT8_ROWS = 400;
   const ft8Lists = new Map(); // panel/control -> what was heard
   const ft8Asked = new Set(); // QSOs the log window was opened for
+  const ft8Told = new Map(); // QSOs a message was shown for -> the message
   let ft8Ask = null; // the open one
   const ft8Worked = new Map(); // call, band and mode -> worked, known or new
   const ft8Kept = {
@@ -1260,6 +1261,34 @@ const panels = (() => {
       }
       now.classList.toggle("hidden", !now.childElementCount);
       logs.classList.toggle("hidden", !logs.childElementCount);
+    }
+    // Tells about each complete QSO, and what became of it. What was there
+    // when the page came is no news.
+    function tellDone(q) {
+      const old = !heard.told;
+      heard.told = true;
+      const r = rx()?.[1] ?? "", n = (v) => (v < 0 ? "−" : "+") + String(Math.abs(v)).padStart(2, "0");
+      const about = (x) => `${(x.freq / 1e6).toFixed(3)} MHz · ${x.mode.toUpperCase()} · sent ${n(x.sent)}, received ${n(x.rcvd)}`;
+      const show = (x, stage, cls, title, detail, ms) => {
+        const k = `${r} ${x.id} ${x.began}`, was = ft8Told.get(k);
+        if (was?.stage === stage) return false;
+        const t = { stage };
+        ft8Told.set(k, t);
+        if (old) return false;
+        was?.close?.();
+        if (cls) t.close = qsoToast(cls, title, detail, ms);
+        return true;
+      };
+      for (const x of q.done) {
+        if (x.why) show(x, "bad " + x.why, "down", `QSO with ${x.call} is not logged`, x.why, 15000);
+        else show(x, "done", "up", `QSO with ${x.call} complete`, `${about(x)}${x.busy ? " · logging…" : ""}`, 15000);
+      }
+      for (const x of q.logged || []) {
+        const title = x.ok ? `QSO with ${x.call} logged` : `QSO with ${x.call} is not in the logbook yet`;
+        if (!show(x, "logged", x.ok ? "up" : "down", title, `${about(x)} · ${x.says}`, x.ok ? 8000 : 15000)) continue;
+        heard.rows.push({ sent: true, over: true, ok: x.ok, start: x.ended, text: `QSO with ${x.call} complete, ${x.says}` });
+        fill();
+      }
     }
     // A window for each complete QSO that is not logged by itself, wherever
     // on the page you are. It leaves the rest usable, above all Halt TX.
@@ -1403,6 +1432,12 @@ const panels = (() => {
 
     function line(r) {
       const mine = app.profile?.station?.call, seen = r.cq && ft8Worked.get(`${r.call} ${state("band") ?? ""} ${kept.mode}`);
+      if (r.over) {
+        const d = el("div", "ft8-row over" + (r.ok ? "" : " bad") + (r.first ? " first" : ""));
+        d.title = r.text;
+        d.append(el("span", "t", time(r.start)), el("span", "", r.ok ? "✓" : "!"), el("b", "", r.text));
+        return d;
+      }
       if (r.sent) {
         const d = el("div", "ft8-row sent" + (r.first ? " first" : "")), text = el("b", "", r.text);
         d.append(el("span", "t", time(r.start)), el("span", "", "TX"), el("span", "dt"), el("span", "", Math.round(r.hz)), text);
@@ -1460,7 +1495,7 @@ const panels = (() => {
       drawQso();
       drawDials();
     }
-    const start = () => ft8Decoder(id, source, got, (opened) => { if (opened) views.get(id)?.opened?.(); views.get(id)?.changed?.(); }, askLog);
+    const start = () => ft8Decoder(id, source, got, (opened) => { if (opened) views.get(id)?.opened?.(); views.get(id)?.changed?.(); }, (q) => { tellDone(q); askLog(q); });
     run.addEventListener("click", () => {
       if (editor) return;
       const d = decoders.get(id);

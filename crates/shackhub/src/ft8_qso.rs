@@ -136,6 +136,24 @@ pub struct Status {
     pub says: String,
     /// Complete, but not logged yet.
     pub done: Vec<Done>,
+    /// The last ones that were, since ShackHub started.
+    pub logged: Vec<Logged>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Logged {
+    pub id: u64,
+    pub call: String,
+    pub mode: Mode,
+    pub began: i64,
+    pub ended: i64,
+    pub freq: u64,
+    pub sent: i32,
+    pub rcvd: i32,
+    /// Such as "logged in Wavelog".
+    pub says: String,
+    /// Not if Wavelog refused it or does not have it yet.
+    pub ok: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -169,8 +187,9 @@ pub struct Done {
     pub busy: bool,
 }
 
-/// What became of it, such as "logged in Wavelog".
-type Logged = BoxFuture<'static, Result<String, String>>;
+/// What became of it, such as "logged in Wavelog", and whether that is final
+/// and good.
+type Outcome = BoxFuture<'static, Result<(String, bool), String>>;
 
 /// Contacts that are not logged yet, by radio, in a file next to the
 /// profile: a restart must not lose them.
@@ -215,7 +234,7 @@ pub struct Env {
     pub halts: broadcast::Sender<String>,
     /// Unix time in ms.
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
-    pub log: Arc<dyn Fn(Target, NewQso) -> Logged + Send + Sync>,
+    pub log: Arc<dyn Fn(Target, NewQso) -> Outcome + Send + Sync>,
     /// Whether the logbook has a station on this band in this mode.
     pub worked: Arc<dyn Fn(Target, String, Mode) -> BoxFuture<'static, bool> + Send + Sync>,
 }
@@ -400,7 +419,7 @@ impl Operator {
             return tell(NO_LOG.into());
         }
         let c = &d.contact;
-        let mut says = Vec::new();
+        let (mut says, mut all_ok) = (Vec::new(), true);
         for t in to {
             if d.has.contains(&t.endpoint) {
                 continue;
@@ -424,7 +443,10 @@ impl Operator {
             let endpoint = t.endpoint.clone();
             match (self.env.log)(t, q).await {
                 Err(why) => return tell(format!("{endpoint}: {why}")),
-                Ok(what) => says.push(what),
+                Ok((what, ok)) => {
+                    says.push(what);
+                    all_ok &= ok;
+                }
             }
             self.change_done(|l| {
                 if let Some(d) = l.iter_mut().find(|d| d.id == id) {
@@ -432,8 +454,25 @@ impl Operator {
                 }
             });
         }
+        let says = says.join(", ");
         self.change_done(|l| l.retain(|d| d.id != id));
-        self.says(format!("{}: {}", c.call, says.join(", ")));
+        self.change(|s| {
+            s.says = format!("{}: {says}", c.call);
+            s.logged.push(Logged {
+                id,
+                call: c.call.clone(),
+                mode: d.mode,
+                began: c.began,
+                ended: c.ended,
+                freq: d.freq,
+                sent: c.sent,
+                rcvd: c.rcvd,
+                says,
+                ok: all_ok,
+            });
+            let old = s.logged.len().saturating_sub(20);
+            s.logged.drain(..old);
+        });
     }
 }
 
@@ -1133,7 +1172,7 @@ mod tests {
                     let log = log.clone();
                     Box::pin(async move {
                         log.lock().unwrap().push(q);
-                        Ok("logged".into())
+                        Ok(("logged".into(), true))
                     })
                 })
             },
@@ -1518,6 +1557,10 @@ mod tests {
         assert_eq!((q.grid.as_str(), q.rst_sent.as_str()), ("FN42AB", "-06"));
         assert_eq!((q.name.as_str(), q.comment.as_str()), ("Max", "100 W"));
         assert_eq!(again.status.borrow().says, "K1XYZ: logged");
+        let logged = again.status.borrow().logged.clone();
+        assert_eq!(logged.len(), 1);
+        assert!(logged[0].ok && logged[0].id == done[0].id);
+        assert_eq!((logged[0].sent, logged[0].says.as_str()), (-6, "logged"));
         assert!(!w.op.env.file.exists());
     }
 
