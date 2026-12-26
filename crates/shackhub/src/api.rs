@@ -1798,15 +1798,38 @@ fn station(api: &Api) -> Result<Station, String> {
     s.checked()
 }
 
+/// A QSO in the waiting list is safe, but not in Wavelog yet.
+async fn what_wavelog_did(api: &Api, id: &str) -> String {
+    let mut why = String::new();
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let Ok(all) = api.qsos().all() else { continue };
+        match all.into_iter().find(|w| w.id == id) {
+            None => return "logged in Wavelog".into(),
+            Some(w) if w.refused => return format!("Wavelog refused it: {}", w.why),
+            Some(w) if !w.why.is_empty() => why = format!(": {}", w.why),
+            Some(_) => {}
+        }
+    }
+    format!("saved, waiting for Wavelog{why}")
+}
+
 fn ft8_env(api: &Api, radio: &str) -> Env {
     let (log, worked, radio) = (api.clone(), api.clone(), radio.to_string());
     Env {
+        file: api.path.with_extension("ft8.json"),
         events: api.events.clone(),
         halts: api.hub.halts(),
         clock: std::sync::Arc::new(crate::ft8_stream::unix_ms),
         log: std::sync::Arc::new(move |t, q| {
             let api = log.clone();
-            Box::pin(async move { log_to(&api, &t.endpoint, q).await.map(|_| ()) })
+            Box::pin(async move {
+                let w = log_to(&api, &t.endpoint, q).await?;
+                if t.station == 0 {
+                    return Ok(format!("sent to {}", t.endpoint));
+                }
+                Ok(what_wavelog_did(&api, &w.id).await)
+            })
         }),
         worked: std::sync::Arc::new(move |t, call, mode| {
             let (api, radio) = (worked.clone(), radio.clone());

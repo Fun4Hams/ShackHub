@@ -10,7 +10,7 @@
 
 use crate::config::Station;
 use crate::ft8::{is_grid, plausible, Heard};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// So often a CQ goes out without an answer.
 pub const CQ_CALLS: u32 = 10;
@@ -68,7 +68,7 @@ fn report(snr: i32) -> i32 {
 }
 
 /// A contact that both sides confirmed.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Contact {
     pub call: String,
     pub grid: String,
@@ -191,6 +191,15 @@ impl Qso {
         let first = !c.call.is_empty();
         c.call.clear();
         first.then_some(new)
+    }
+
+    /// Both have their report, but the RR73 did not go out completely.
+    pub fn almost(&mut self, at: i64) -> Option<Contact> {
+        if self.step != Step::RogerBye {
+            return None;
+        }
+        self.complete(at);
+        self.take_contact()
     }
 
     /// What was heard in the period after ours, as text and strength; `at`

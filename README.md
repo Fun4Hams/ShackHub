@@ -803,7 +803,9 @@ level must not make the radio's ALC act.
    `radio.<name>.ft8.halt`; in the panel editor it is **Halt FT8**.
 4. When a QSO is complete, press **Log**. It goes to the station location you chose in
    [Log QSO](#log-a-qso), else to the active one in Wavelog, and to the other
-   programs there. With **Auto log** you don't have to press it.
+   programs there. With **Auto log**, which is on at first, you don't have to press it.
+   The panel says when Wavelog has it, or why not. QSOs that are not logged yet are
+   kept when ShackHub restarts.
 
 - **It gives up** after 10 CQs or 6 messages without an answer, and when the
   station answers someone else.

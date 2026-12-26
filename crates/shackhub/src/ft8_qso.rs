@@ -22,6 +22,7 @@ use shackhub_core::ft8_qso::{callers, Contact, Qso};
 use shackhub_core::qso::NewQso;
 use shackhub_core::state::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
@@ -37,6 +38,7 @@ const PRESENT: Duration = Duration::from_secs(7);
 const WATCHDOG_MS: f64 = 30.0 * 60_000.0;
 /// A station that did not answer is left alone for so long.
 const REST_MS: f64 = 10.0 * 60_000.0;
+const NO_LOG: &str = "no logbook is set up for this radio, see Devices";
 /// Of full scale, for all signals together.
 const LEVEL: f32 = 0.5;
 /// PTT stays on after the last tone, for sound still on its way.
@@ -135,7 +137,7 @@ pub struct Shown {
     pub of: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Done {
     pub id: u64,
     #[serde(flatten)]
@@ -144,15 +146,55 @@ pub struct Done {
     pub freq: u64,
     /// Endpoints that have it already.
     pub has: Vec<String>,
-    /// Why it could not be logged.
+    /// Why it is not logged.
     pub why: String,
+    /// On its way to the logbook now.
+    #[serde(skip_deserializing)]
+    pub busy: bool,
 }
 
-type Logged = BoxFuture<'static, Result<(), String>>;
+/// What became of it, such as "logged in Wavelog".
+type Logged = BoxFuture<'static, Result<String, String>>;
+
+/// Contacts that are not logged yet, by radio, in a file next to the
+/// profile: a restart must not lose them.
+fn keep(file: &Path, radio: &str, done: Vec<Done>) -> Result<(), String> {
+    static BUSY: Mutex<()> = Mutex::new(());
+    let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = kept(file)?;
+    if done.is_empty() {
+        all.remove(radio);
+    } else {
+        all.insert(radio.into(), done);
+    }
+    let write = || {
+        if all.is_empty() {
+            return match std::fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        let new = file.with_extension("json.new");
+        std::fs::write(&new, serde_json::to_string_pretty(&all)?)?;
+        std::fs::rename(&new, file)
+    };
+    write().map_err(|e: std::io::Error| format!("cannot write {}: {e}", file.display()))
+}
+
+fn kept(file: &Path) -> Result<BTreeMap<String, Vec<Done>>, String> {
+    let shown = file.display();
+    match std::fs::read_to_string(file) {
+        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{shown} is damaged: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(format!("cannot read {shown}: {e}")),
+    }
+}
 
 /// What it needs from the rest of ShackHub.
 #[derive(Clone)]
 pub struct Env {
+    /// Where contacts wait until they are logged.
+    pub file: PathBuf,
     pub events: UnboundedSender<Event>,
     pub halts: broadcast::Sender<String>,
     /// Unix time in ms.
@@ -183,14 +225,20 @@ impl Operators {
     pub fn of(&self, radio: &str, env: impl FnOnce() -> Env) -> Arc<Operator> {
         let mut all = self.0.lock().unwrap();
         let new = || {
+            let env = env();
+            let mut status = Status::default();
+            match kept(&env.file) {
+                Ok(mut all) => status.done = all.remove(radio).unwrap_or_default(),
+                Err(why) => status.says = why,
+            }
             Arc::new(Operator {
                 radio: radio.to_string(),
-                env: env(),
-                status: watch::channel(Status::default()).0,
+                env,
+                last_id: Mutex::new(status.done.iter().map(|d| d.id).max().unwrap_or(0)),
+                status: watch::channel(status).0,
                 seen: Mutex::default(),
                 commands: Mutex::default(),
                 worked: Mutex::default(),
-                last_id: Mutex::default(),
             })
         };
         all.entry(radio.to_string()).or_insert_with(new).clone()
@@ -230,6 +278,16 @@ impl Operator {
         self.status.send_modify(f);
     }
 
+    /// Change the contacts that are not logged yet.
+    fn change_done(&self, f: impl FnOnce(&mut Vec<Done>)) {
+        self.change(|s| f(&mut s.done));
+        let done = self.status.borrow().done.clone();
+        if let Err(why) = keep(&self.env.file, &self.radio, done) {
+            let _ = self.env.events.send(Event::Log(format!("FT8: {why}")));
+            self.says(why);
+        }
+    }
+
     fn says(&self, s: impl Into<String>) {
         let s = s.into();
         self.change(|st| st.says = s);
@@ -242,7 +300,7 @@ impl Operator {
         let c = match c {
             Command::Log { id, to } => return self.log(id, to).await,
             Command::Forget { id } => {
-                return self.change(|s| s.done.retain(|d| d.id != id));
+                return self.change_done(|l| l.retain(|d| d.id != id));
             }
             c => c,
         };
@@ -299,21 +357,29 @@ impl Operator {
     }
 
     async fn log(&self, id: u64, to: Vec<Target>) {
-        let find = |s: &Status| s.done.iter().find(|d| d.id == id).cloned();
-        let Some(d) = find(&self.status.borrow()) else {
-            return;
-        };
+        // Pressed twice, it must not be logged twice.
+        let mut found = None;
+        self.change(|s| {
+            let d = s.done.iter_mut().find(|d| d.id == id && !d.busy);
+            found = d.map(|d| {
+                d.busy = true;
+                d.clone()
+            });
+        });
+        let Some(d) = found else { return };
         let tell = |why: String| {
-            self.change(|s| {
-                if let Some(d) = s.done.iter_mut().find(|d| d.id == id) {
+            self.change_done(|l| {
+                if let Some(d) = l.iter_mut().find(|d| d.id == id) {
                     d.why = why;
+                    d.busy = false;
                 }
             })
         };
         if to.is_empty() {
-            return tell("Choose where to log it".into());
+            return tell(NO_LOG.into());
         }
         let c = &d.contact;
+        let mut says = Vec::new();
         for t in to {
             if d.has.contains(&t.endpoint) {
                 continue;
@@ -334,20 +400,18 @@ impl Operator {
                 ..Default::default()
             };
             let endpoint = t.endpoint.clone();
-            if let Err(why) = (self.env.log)(t, q).await {
-                return tell(format!("{endpoint}: {why}"));
+            match (self.env.log)(t, q).await {
+                Err(why) => return tell(format!("{endpoint}: {why}")),
+                Ok(what) => says.push(what),
             }
-            self.change(|s| {
-                if let Some(d) = s.done.iter_mut().find(|d| d.id == id) {
+            self.change_done(|l| {
+                if let Some(d) = l.iter_mut().find(|d| d.id == id) {
                     d.has.push(endpoint);
                 }
             });
         }
-        let call = c.call.clone();
-        self.change(|s| {
-            s.done.retain(|d| d.id != id);
-            s.says = format!("{call} logged");
-        });
+        self.change_done(|l| l.retain(|d| d.id != id));
+        self.says(format!("{}: {}", c.call, says.join(", ")));
     }
 }
 
@@ -457,7 +521,13 @@ impl Run {
             let radio = self.op.radio.clone();
             let _ = self.op.env.events.send(Event::StopPlay(radio));
         }
-        self.qsos.clear();
+        let now = (self.now)() as i64;
+        for mut a in std::mem::take(&mut self.qsos) {
+            if let Some(c) = a.qso.almost(now) {
+                let why = "stopped before the RR73 was sent completely";
+                self.complete(c, a.hz, why);
+            }
+        }
         self.set.auto_cq = false;
         self.set.auto_call = false;
     }
@@ -692,11 +762,12 @@ impl Run {
             self.op.says(why);
         }
         for (c, hz) in done {
-            self.complete(c, hz);
+            self.complete(c, hz, "");
         }
     }
 
-    fn complete(&mut self, c: Contact, hz: f32) {
+    /// `why` it is for the operator to decide whether it counts.
+    fn complete(&mut self, c: Contact, hz: f32, why: &str) {
         let dial = self.dial.unwrap_or(0.0);
         let key = (c.call.clone(), band_of(dial).to_string(), self.mode);
         self.op.worked.lock().unwrap().insert(key);
@@ -720,10 +791,11 @@ impl Run {
             mode: self.mode,
             freq: (dial + hz as f64).round() as u64,
             has: Vec::new(),
-            why: String::new(),
+            why: why.into(),
+            busy: false,
         };
-        self.op.change(|s| s.done.push(done));
-        if self.set.auto_log {
+        self.op.change_done(|l| l.push(done));
+        if self.set.auto_log && why.is_empty() {
             let (op, to) = (self.op.clone(), self.set.to.clone());
             tokio::spawn(async move { op.log(id, to).await });
         }
@@ -1023,7 +1095,11 @@ mod tests {
         let (halts, _) = broadcast::channel(4);
         let log = Arc::<Mutex<Vec<NewQso>>>::default();
         let worked = Arc::<Mutex<Vec<String>>>::default();
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = format!("shackhub-ft8-{}-{n}.json", std::process::id());
         let env = Env {
+            file: std::env::temp_dir().join(file),
             events,
             halts: halts.clone(),
             clock: Arc::new(clock),
@@ -1033,7 +1109,7 @@ mod tests {
                     let log = log.clone();
                     Box::pin(async move {
                         log.lock().unwrap().push(q);
-                        Ok(())
+                        Ok("logged".into())
                     })
                 })
             },
@@ -1376,6 +1452,39 @@ mod tests {
         w.at(125 * 15_000).await;
         assert!(w.says().contains("30 minutes"), "{}", w.says());
         assert!(!w.op.status.borrow().active);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn contacts_survive_a_restart_and_a_halt() {
+        let w = world();
+        w.at(14_700).await;
+        w.command(answer("DL1ABC K1XYZ FN42", 0), settings()).await;
+        assert_eq!(w.on_air(1).await, ["K1XYZ DL1ABC -05"]);
+        w.period(2, &["DL1ABC K1XYZ R-12"]).await;
+        assert_eq!(w.on_air(3).await, ["K1XYZ DL1ABC RR73"]);
+        w.command(Command::Halt, settings()).await;
+        w.at(54_000).await;
+        let done = w.op.status.borrow().done.clone();
+        assert_eq!(done.len(), 1);
+        assert!(done[0].why.contains("RR73"));
+        // ShackHub starts again.
+        let again = Operators::default().of("sdr", || w.op.env.clone());
+        assert_eq!(again.status.borrow().done[0].contact, done[0].contact);
+        again.log(done[0].id, Vec::new()).await;
+        assert_eq!(again.status.borrow().done[0].why, NO_LOG);
+        let to = Target {
+            endpoint: "log".into(),
+            account: "".into(),
+            station: 0,
+        };
+        // Pressed twice.
+        tokio::join!(
+            again.log(done[0].id, vec![to.clone()]),
+            again.log(done[0].id, vec![to])
+        );
+        assert_eq!(w.log.lock().unwrap().len(), 1);
+        assert_eq!(again.status.borrow().says, "K1XYZ: logged");
+        assert!(!w.op.env.file.exists());
     }
 
     #[test]

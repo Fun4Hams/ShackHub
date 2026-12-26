@@ -1178,7 +1178,7 @@ const panels = (() => {
     ]) {
       const l = el("label", "", text), b = boxes[k] = el("input");
       b.type = "checkbox";
-      b.checked = !!kept[k] && !(k in auto);
+      b.checked = !(k in auto) && (kept[k] ?? true);
       l.title = title;
       l.prepend(b);
       b.addEventListener("change", () => {
@@ -1192,7 +1192,7 @@ const panels = (() => {
       kept.hz = Math.min(2900, Math.max(200, Math.round(+hz.value) || 1500));
       kept.most = +most.value;
       ft8Kept.set(key, kept);
-      tell({ t: "set", set: { hz: kept.hz, most: kept.most, ...auto, auto_log: !!kept.auto_log, to: logTargets(rx()?.[1] ?? "") } });
+      tell({ t: "set", set: { hz: kept.hz, most: kept.most, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(rx()?.[1] ?? "") } });
     }
     hz.addEventListener("change", () => { settings(); hz.value = kept.hz; });
     most.addEventListener("change", settings);
@@ -1230,12 +1230,22 @@ const panels = (() => {
       if (q?.says) now.append(el("p", "", q.says));
       logs.replaceChildren(...(q?.done || []).map((x) => {
         const row = el("div"), n = (v) => (v < 0 ? "−" : "+") + String(Math.abs(v)).padStart(2, "0");
-        row.append(el("b", "", x.call), el("span", x.why ? "bad" : "", [x.grid, `sent ${n(x.sent)}, received ${n(x.rcvd)}`, x.why && `not logged: ${x.why}`].filter(Boolean).join(" · ")));
-        if (can) row.append(
+        row.append(el("b", "", x.call), el("span", x.why ? "bad" : "", [x.grid, `sent ${n(x.sent)}, received ${n(x.rcvd)}`, x.busy ? "logging…" : x.why ? `not logged: ${x.why}` : "not logged yet"].filter(Boolean).join(" · ")));
+        if (can && !x.busy) row.append(
           btn("Log", "Log this QSO", () => tell({ t: "log", id: x.id, to: logTargets(rx()?.[1] ?? "") })),
           btn("×", "Do not log it", () => tell({ t: "forget", id: x.id })));
         return row;
       }));
+      if (can) {
+        const r = rx()[1], late = logbooks(r).reduce((sum, n) => sum + (Number(app.state.get(`radio.${n}.qso.waiting`)) || 0), 0);
+        if (!logTargets(r).length) now.append(el("p", "bad", logbooks(r).length ? "QSOs can't be logged: no station location from Wavelog yet"
+          : `QSOs can't be logged: “${r}” does not report to a logbook. Choose it under Devices`));
+        if (late) {
+          const row = el("div");
+          row.append(el("span", "bad", `${late} QSO${late > 1 ? "s are" : " is"} not in Wavelog yet`), btn("Show", "Why, and try again", waitingQsos));
+          now.append(row);
+        }
+      }
       now.classList.toggle("hidden", !now.childElementCount);
       logs.classList.toggle("hidden", !logs.childElementCount);
     }
@@ -1365,7 +1375,7 @@ const panels = (() => {
       },
       changed: draw,
       show() { decoders.get(id)?.check(); draw(); },
-      watches: (k) => k.startsWith("var.") || /\.rx\d\.(mode|vfo\.a\.freq)$/.test(k),
+      watches: (k) => k.startsWith("var.") || /\.rx\d\.(mode|vfo\.a\.freq)$|\.qso\.waiting$/.test(k),
       again() { decoders.get(id)?.check(); draw(); },
     };
   }
@@ -1771,6 +1781,8 @@ const panels = (() => {
   };
   // Where the QSOs of a radio go: as chosen in a Log QSO form, else the active
   // station location.
+  const logbooks = (radio) => Object.entries(app.profile?.endpoints || {})
+    .filter(([n, x]) => x.kind === "wavelog" && x.radios?.[radio] && !(app.profile.disabled || []).includes(n)).map(([n]) => n);
   function logTargets(radio) {
     const eps = Object.entries(app.profile?.endpoints || {}).filter(([n]) => !(app.profile.disabled || []).includes(n));
     const all = eps.filter(([, x]) => x.kind === "wavelog" && x.radios?.[radio])
