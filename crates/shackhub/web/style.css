@@ -469,6 +469,16 @@ dialog.qsos .pc-qso { min-height: 330px; margin-bottom: 12px; }
 .pc-keyer.on .danger { background: #d92d2d; border-color: #d92d2d; color: #fff; }
 .cw-messages { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
 .cw-messages button { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; white-space: nowrap; overflow: hidden; }
+.pc-keyer { position: relative; }
+.cw-past { display: none; min-height: 0; overflow-y: auto; border-radius: 6px; background: #0b0d10; }
+.pc-keyer.roomy .cw-past:not(:empty) { display: block; flex: 1 1 0; }
+.pc-keyer.roomy .pc-says { flex: none; min-height: 18px; }
+.pc-keyer.past .cw-past { display: block; position: absolute; inset: 34px 12px auto; max-height: calc(100% - 100px); z-index: 2; border: 1px solid var(--border, #30363d); box-shadow: 0 6px 18px #000a; }
+.pc-keyer .cw-more.hidden, .pc-keyer.roomy .cw-more { display: none; }
+.pc-keyer .cw-past button { display: block; width: 100%; padding: 4px 8px; border: 0; border-radius: 0; background: none; text-align: left; font: 13px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-keyer .cw-past button:not(:disabled):hover { background: #21262d; }
+.cw-past small { margin-right: 1ch; color: var(--muted); font-size: 12px; }
+.pc-keyer .cw-past .cw-forget { color: var(--muted); font: 12px inherit; }
 .cw-messages small { color: var(--muted); font-size: 11px; }
 @container (max-width: 420px) {
   .q-rows .q-call { grid-column: span 6; }

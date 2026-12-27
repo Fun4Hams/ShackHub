@@ -820,6 +820,10 @@ version 2.10.3.13, and with the Yaesu FTX-1.
   `CQ = CQ CQ DE {mycall} {mycall} K`. `{mycall}` is your callsign from the profile, `{call}`
   and `{rst}` are what is typed in the panel. While something in the control has the focus,
   F1 to F12 send the first twelve.
+- **What you sent** is listed, the last 20 texts with the time in UTC: below the rest if the
+  control is high enough, else behind **History**. A click copies one
+  into the text field, where you can change it; nothing is sent until you press **Send**. The
+  arrow keys up and down in the text field go through them too. The list is kept in this browser.
 - **A click in the CW skimmer** on the same panel fills in the callsign, here and in **Log
   QSO**. **Log QSO…** opens the log form with callsign and report.
 - **It is transmitting:** it needs the right to transmit, and antenna lock, interlock and PTT
