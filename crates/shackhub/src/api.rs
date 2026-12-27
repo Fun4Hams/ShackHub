@@ -64,8 +64,8 @@ use axum::routing::{get, post};
 use axum::Extension;
 use axum::{Json, Router};
 use shackhub_core::config::{
-    Endpoint, Feedback, LogFormat, Mapping, Memory, Profile, PskReporter, Qrz, Role, Station,
-    Surface, User,
+    Endpoint, Feedback, LogFormat, Mapping, Memory, Profile, PskReporter, Qrz, Role, Safety,
+    Station, Surface, User,
 };
 use shackhub_core::cw_keyer;
 use shackhub_core::dxcluster::NewSpot;
@@ -175,6 +175,10 @@ pub async fn serve(
             get(|| async { static_file("text/javascript", PANEL_EDITOR_JS) }),
         )
         .route(
+            "/rules.js",
+            get(|| async { static_file("text/javascript", RULES_JS) }),
+        )
+        .route(
             "/style.css",
             get(|| async { static_file("text/css", STYLE_CSS) }),
         )
@@ -208,6 +212,9 @@ pub async fn serve(
         .route("/api/host", get(host_address))
         .route("/api/server", get(get_server).put(put_server))
         .route("/api/region", axum::routing::put(put_region))
+        .route("/api/safety", axum::routing::put(put_safety))
+        .route("/api/rules/{section}", get(get_rules).post(add_rule))
+        .route("/api/rules/{section}/{index}", axum::routing::put(put_rule))
         .route("/api/station", axum::routing::put(put_station))
         .route("/api/psk_reporter", axum::routing::put(put_psk_reporter))
         .route("/api/qrz", axum::routing::put(put_qrz))
@@ -383,6 +390,7 @@ async fn put_server(State(api): State<Api>, Json(body): Json<ServerBody>) -> imp
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const PANELS_JS: &str = include_str!("../web/panels.js");
+const RULES_JS: &str = include_str!("../web/rules.js");
 const PANEL_EDITOR_JS: &str = include_str!("../web/panel-editor.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
 /// Command reference, built by tools/build_catalog.py.
@@ -761,6 +769,60 @@ async fn delete_antenna_port(
 async fn put_region(State(api): State<Api>, Json(region): Json<u8>) -> impl IntoResponse {
     let r = async {
         let new = profile_edit::set_iaru_region(&api.read_profile()?, region)?;
+        api.save_and_reload(&new).await
+    };
+    outcome(r.await)
+}
+
+/// Transmit limits; `{}` removes them.
+async fn put_safety(State(api): State<Api>, Json(s): Json<Safety>) -> impl IntoResponse {
+    let r = async {
+        not_transmitting(&api).await?;
+        let new = profile_edit::set_safety(&api.read_profile()?, &s)?;
+        api.save_and_reload(&new).await
+    };
+    outcome(r.await)
+}
+
+/// The rules in `feedback`, `automations` or `sync`, as they are in the file.
+async fn get_rules(State(api): State<Api>, Path(section): Path<String>) -> impl IntoResponse {
+    match api
+        .read_profile()
+        .and_then(|t| profile_edit::rules(&t, &section))
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => outcome(Err(e)).into_response(),
+    }
+}
+
+async fn add_rule(
+    State(api): State<Api>,
+    Path(section): Path<String>,
+    Json(rule): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let r = async {
+        let new = profile_edit::insert_rule(&api.read_profile()?, &section, rule)?;
+        api.save_and_reload(&new).await
+    };
+    outcome(r.await)
+}
+
+#[derive(serde::Deserialize)]
+struct PutRule {
+    /// What the page started from.
+    was: serde_json::Value,
+    /// Without a rule it is removed.
+    rule: Option<serde_json::Value>,
+}
+
+async fn put_rule(
+    State(api): State<Api>,
+    Path((section, index)): Path<(String, usize)>,
+    Json(body): Json<PutRule>,
+) -> impl IntoResponse {
+    let r = async {
+        let text = api.read_profile()?;
+        let new = profile_edit::replace_rule(&text, &section, index, &body.was, body.rule)?;
         api.save_and_reload(&new).await
     };
     outcome(r.await)

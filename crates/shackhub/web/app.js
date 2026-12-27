@@ -6,6 +6,8 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+rules.start();
+
 const app = {
   state: new Map(),
   status: {},
@@ -27,6 +29,7 @@ function showTab(name) {
   if (name === "profile") loadPorts();
   if (name === "state") renderState();
   if (name === "commands") renderCommands();
+  if (name === "mappings" || name === "rules") rules.changed();
   if (name === "devices") loadDevicePorts();
   if (name === "settings") { loadServer(); loadUsers(); fromProfile(); }
   panels.shown(name === "panels");
@@ -149,6 +152,7 @@ function onEvent(ev) {
     case "midi":
       if (ev.dir === "in") {
         monitorAdd("midi-in", ev.surface, ev.text);
+        rules.midi(ev);
         if (app.learning) learnMidi(ev);
         flashMapping(ev);
       } else {
@@ -185,7 +189,7 @@ function onEvent(ev) {
 
 async function refreshProfile() {
   const r = await api("GET", "/api/profile");
-  if (r.ok) { app.profile = r.data; renderMappings(); updateKeyList(); fillEndpoints(); renderRadio(); }
+  if (r.ok) { app.profile = r.data; renderMappings(); rules.changed(); updateKeyList(); fillEndpoints(); renderRadio(); }
   const s = await api("GET", "/api/status");
   if (s.ok) { app.status = s.data; renderStatus(); }
   renderDevices();
@@ -850,7 +854,9 @@ function updateForm() {
   const kind = f.kind.value, act = f.action.value;
   $$("[data-for]", form).forEach((el) => {
     const w = el.dataset.for;
-    el.classList.toggle("hidden", w === "inc_dec" ? !(kind === "relative" && f.encoding.value === "inc_dec") : w !== kind);
+    el.classList.toggle("hidden", w === "inc_dec" ? !(kind === "relative" && f.encoding.value === "inc_dec")
+      : w === "held" ? !(kind === "button" && ["short", "long"].includes(f.on.value))
+      : w === "log" ? !(kind === "absolute" && f.curve.value === "log") : w !== kind);
   });
   $$("[data-act]", form).forEach((el) => el.classList.toggle("hidden", !el.dataset.act.split(" ").includes(act)));
   const g = app.learning?.guess;
@@ -874,10 +880,16 @@ function buildMapping() {
   if (f.match_channel.checked) input.channel = g.channel; else delete input.channel;
   if (input.pitch_bend && !f.match_channel.checked) input.channel = g.channel; // faders are told apart by channel
   let control;
-  if (f.kind.value === "button") control = { kind: "button", mode: f.mode.value };
+  if (f.kind.value === "button") {
+    control = { kind: "button", mode: f.mode.value };
+    if (f.on.value !== "press") control.on = f.on.value;
+    if (["short", "long"].includes(f.on.value)) control.long_ms = num(f.long_ms.value) ?? 500;
+  }
   else if (f.kind.value === "absolute") {
     control = { kind: "absolute" };
-    if (f.curve.value === "log") control.curve = { log: { range_db: 60 } };
+    if (f.curve.value === "log") control.curve = { log: { range_db: num(f.range_db.value) || 60 } };
+    if (f.invert.checked) control.invert = true;
+    if (f.pickup.checked) control.takeover = "pickup";
     const lo = num(f.range_min.value), hi = num(f.range_max.value);
     if (lo !== undefined || hi !== undefined) control.range = [lo ?? 0, hi ?? 1];
   } else {
@@ -916,9 +928,9 @@ function buildMapping() {
     case "select": action = { select: { name: f.selector.value || "radio", to: f.select_to.value || "next" } }; break;
   }
   const mapping = { name: f.name.value.trim(), input, control, action };
+  if (f.when.value.trim()) mapping.when = f.when.value.trim();
   let feedback = null;
   if (app.learning?.editing) {
-    if (app.learning.when) mapping.when = app.learning.when;
     return { mapping, feedback };
   }
   const fbLed = !$("[data-fb=led]", form).classList.contains("hidden") && f.fb_led.checked;
@@ -941,10 +953,11 @@ function buildMapping() {
     if (v && !v.startsWith("{") && !v.startsWith("=")) led.on_when = `${key} == ${v}`;
     feedback = { key, output: { surface: g.input.surface, led } };
     if (input.channel) feedback.output.channel = input.channel;
-  } else if (fbFader) {
+  } else if (fbFader && !(control.invert && control.curve)) { // no such curve for the motor
     const fader = {};
     if (control.curve) fader.curve = control.curve;
     if (control.range) fader.range = control.range;
+    if (control.invert) fader.range = [...(control.range || [0, 1])].reverse();
     feedback = { key, output: { surface: g.input.surface, channel: g.channel, fader } };
   }
   return { mapping, feedback };
@@ -997,11 +1010,9 @@ function toggleHttp(list) {
 function formable(m) {
   const c = m.control || {}, a = m.action || {};
   if (m.input?.control) return false; // web panel
-  if (c.kind === "button" && ((c.on && c.on !== "press") || (c.long_ms && c.long_ms !== 500))) return false;
   if (c.kind === "absolute") {
-    if (c.invert || (c.takeover && c.takeover !== "jump")) return false;
     const cv = c.curve || "linear";
-    if (cv !== "linear" && !(cv.log && cv.log.range_db === 60)) return false;
+    if (cv !== "linear" && !cv.log) return false;
   }
   if (c.kind === "relative" && typeof c.encoding === "object" && !c.encoding.inc_dec && !c.encoding.absolute_delta) return false;
   const [k, v] = Object.entries(a)[0] || [];
@@ -1025,7 +1036,7 @@ function editMapping(name) {
   for (const k of Object.keys(g.input)) {
     if (g.input[k] === null || g.input[k] === false) delete g.input[k];
   }
-  app.learning = { first: null, events: [], timer: null, guess: g, editing: name, keepForm: false, when: m.when };
+  app.learning = { first: null, events: [], timer: null, guess: g, editing: name, keepForm: false };
   $("#learn").classList.remove("hidden");
   $("#learn-wait").classList.add("hidden");
   form.classList.remove("hidden");
@@ -1050,9 +1061,13 @@ function editMapping(name) {
   f.name.value = m.name;
   f.match_channel.checked = !!i.channel;
   f.kind.value = c.kind;
-  if (c.kind === "button") f.mode.value = c.mode || "momentary";
+  f.when.value = m.when || "";
+  if (c.kind === "button") { f.mode.value = c.mode || "momentary"; f.on.value = c.on || "press"; f.long_ms.value = c.long_ms || 500; }
   if (c.kind === "absolute") {
     f.curve.value = c.curve && c.curve.log ? "log" : "linear";
+    f.range_db.value = c.curve?.log?.range_db || 60;
+    f.invert.checked = !!c.invert;
+    f.pickup.checked = c.takeover === "pickup";
     if (c.range) { f.range_min.value = c.range[0]; f.range_max.value = c.range[1]; }
   }
   if (c.kind === "relative") {
@@ -1519,6 +1534,20 @@ function openRadioForm(name, cfg) {
       <label data-t="mqtt">Topics to read (optional, one per line)
         <textarea name="mtopics" rows="3" spellcheck="false" placeholder="shack/antenna/state&#10;shack/rotor/#">${esc(c.kind === "mqtt" ? (c.subscribe || []).join("\n") : "")}</textarea></label>
       <p class="note" data-t="mqtt">Each topic becomes a key: <code>shack/antenna/state</code> on the broker <code>home</code> is <code>mqtt.home.shack.antenna.state</code>, for displays, lights and conditions. It appears in the <b>State</b> tab with its first message. A JSON message gives one key per field. <code>+</code> and <code>#</code> are wildcards. Buttons send with the action <b>Publish MQTT</b>.</p>
+      <details data-t="mqtt" class="wl-adv" ${c.bridge ? "open" : ""}>
+        <summary>Send ShackHub's values to the broker, e.g. for Home Assistant or Node-RED</summary>
+        <div class="wl-adv-grid">
+        <label class="check"><input type="checkbox" name="br_on" ${c.bridge ? "checked" : ""}> Send values</label>
+        <label>Base topic <input name="br_topic" value="${esc(c.bridge?.topic || "shackhub")}" spellcheck="false"></label>
+        <label>Keys to send, comma separated <input name="br_publish" value="${esc((c.bridge?.publish || ["radio.*"]).join(", "))}" spellcheck="false"></label>
+        <label>Keys that may be set from there (optional) <input name="br_commands" value="${esc((c.bridge?.commands || []).join(", "))}" placeholder="radio.sdr.rx1.vfo.a.freq" spellcheck="false"></label>
+        <label>At most one message per key every (ms) <input name="br_interval" type="number" min="0" max="60000" value="${esc(c.bridge?.interval_ms ?? 200)}"></label>
+        <label class="check"><input type="checkbox" name="br_retain" ${c.bridge && c.bridge.retain === false ? "" : "checked"}> Retained: the broker keeps the last value</label>
+        <p class="note"><code>radio.sdr.rx1.mode</code> goes to <code>shackhub/radio/sdr/rx1/mode</code>. To set a key listed above, send to <code>shackhub/set/radio/sdr/…</code>. <code>*</code> stands for anything. A key such as <code>radio.sdr.tx.ptt</code> lets everyone on the broker transmit.</p>
+        </div>
+      </details>
+      <label data-t="rotctld">Azimuth limits (optional) <span class="pair"><input name="min_az" type="number" step="any" placeholder="the rotator's own" value="${esc(c.min_az ?? "")}"> to <input name="max_az" type="number" step="any" value="${esc(c.max_az ?? "")}"></span></label>
+      <label data-t="rotctld">Elevation limits (optional) <span class="pair"><input name="min_el" type="number" step="any" placeholder="the rotator's own" value="${esc(c.min_el ?? "")}"> to <input name="max_el" type="number" step="any" value="${esc(c.max_el ?? "")}"></span></label>
       <label data-t="http">Base URL
         <input name="base_url" value="${esc(c.base_url || "http://127.0.0.1:8080")}"></label>
       <label data-t="http">User name (optional) <input name="husername" value="${esc(c.kind === "http" ? c.username || "" : "")}"></label>
@@ -1702,7 +1731,10 @@ function endpointFromForm(f) {
   switch (t) {
     case "tci": c.url = val("url"); break;
     case "rigctld": c.address = val("address"); break;
-    case "rotctld": c.address = val("address"); break;
+    case "rotctld":
+      c.address = val("address");
+      for (const k of ["min_az", "max_az", "min_el", "max_el"]) c[k] = val(k) === "" ? undefined : Number(val(k));
+      break;
     case "antenna_genius": c.address = val("address"); break;
     case "antenna_switch": {
       const some = (n) => val(n) || undefined;
@@ -1750,6 +1782,11 @@ function endpointFromForm(f) {
       break;
     case "mqtt": c.url = val("murl"); c.username = val("username") || null; c.password = f.password.value || null;
       c.subscribe = f.mtopics.value.split("\n").map((x) => x.trim()).filter(Boolean);
+      {
+        const list = (n) => val(n).split(/[\s,]+/).filter(Boolean);
+        c.bridge = f.br_on.checked ? { topic: val("br_topic") || "shackhub", publish: list("br_publish"), commands: list("br_commands"),
+          retain: f.br_retain.checked, interval_ms: Number(val("br_interval") || 200) } : undefined;
+      }
       break;
     case "http": {
       c.base_url = val("base_url"); c.username = val("husername") || null; c.password = f.hpassword.value || null;
@@ -2186,8 +2223,25 @@ function fromProfile() {
   if (!s.contains(document.activeElement)) for (const k of ["call", "grid"]) s[k].value = app.profile?.station?.[k] || "";
   const k = $("#psk-form"), psk = app.profile?.psk_reporter;
   if (!k.contains(document.activeElement)) { k.enabled.checked = !!psk?.enabled; k.antenna.value = psk?.antenna || ""; }
+  const t = $("#safety-form"), limits = app.profile?.safety || {};
+  if (!t.contains(document.activeElement)) {
+    for (const k of SAFETY) t[k].value = limits[k] ?? "";
+    t.interlock.checked = !!limits.interlock;
+  }
   drawPorts();
 }
+const SAFETY = ["max_drive", "ptt_timeout_s", "antenna_settle_ms"];
+$("#safety-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, body = { interlock: f.interlock.checked };
+  for (const k of SAFETY) if (f[k].value !== "") body[k] = Number(f[k].value);
+  const r = await api("PUT", "/api/safety", body);
+  const ok = r.ok && r.data.ok;
+  setMsg($("#safety-msg"), ok, ok ? "Saved" : r.data?.message || r.data || "No answer from ShackHub");
+  if (!ok) return;
+  document.activeElement?.blur();
+  await refreshProfile();
+});
 // Antenna switch ports and their radios: those of the profile, and those on
 // panels, which are changed there.
 function drawPorts() {

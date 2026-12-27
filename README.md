@@ -586,9 +586,14 @@ While `shackhub run` is running, open <http://127.0.0.1:8737/>.
   *Learn new mapping* waits for a control on your controller (turn knobs
   and wheels clockwise), guesses the control type and encoding, and adds
   the mapping, plus an LED or motor fader feedback, to your profile file.
+  *Lights and displays* below it sets what your controllers show.
+- **Automations:** what happens by itself when a value changes, and which
+  values two radios keep the same.
 - **Monitor:** MIDI in and out, state changes, protocol traffic, messages.
 - **State:** all values; click one to change it.
 - **Profile:** edit the YAML file, check it and apply it without a restart.
+- **Settings:** access and accounts, your station, transmit limits (highest
+  drive, PTT timeout, one radio at a time), antenna ports.
 - **Commands:** a searchable list of every ShackHub key and the raw TCI,
   Thetis/Kenwood CAT, Yaesu CAT, Icom CI-V and rigctld commands; click a row to copy it.
 

@@ -661,3 +661,10 @@ dialog.ft8-ask { position: fixed; inset: auto 16px 16px auto; margin: 0; z-index
 .ft8-ask .form-grid input { width: 100%; box-sizing: border-box; }
 .ft8-ask p { margin: 8px 0; }
 .ft8-ask .bad { color: var(--bad); }
+
+/* Lights, automations and sync (rules.js) */
+#tab-rules .card, #tab-mappings > .card[data-rules] { margin-top: 16px; }
+.rule-form form { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.steps { grid-column: 1 / -1; display: grid; gap: 10px; }
+.steps .step { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0; }
+.form-grid textarea { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: 13px var(--mono); resize: vertical; }

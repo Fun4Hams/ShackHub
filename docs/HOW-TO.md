@@ -1,7 +1,8 @@
 # How do I …?
 
-Short answers with examples. Copy one into the **Profile** tab and change the
-names: `sdr` is the radio, `x1` the controller, `shack` the MQTT broker. If your
+Short answers with examples. Most of it can be clicked together in the web UI, and
+the answer says where. The same as text goes into the **Profile** tab; change the
+names there: `sdr` is the radio, `x1` the controller, `shack` the MQTT broker. If your
 profile already has a section such as `mappings:`, add only the lines below it.
 Every setting is explained in [PROFILE.md](PROFILE.md).
 
@@ -14,6 +15,7 @@ Every setting is explained in [PROFILE.md](PROFILE.md).
 - [Stop a fader from jumping, or turn it round](#stop-a-fader-from-jumping-or-turn-it-round)
 - [Limit the power and the transmit time](#limit-the-power-and-the-transmit-time)
 - [Switch the antenna with the band](#switch-the-antenna-with-the-band)
+- [Let two radios follow each other](#let-two-radios-follow-each-other)
 - [Turn the antenna with a button](#turn-the-antenna-with-a-button)
 - [Make a light blink when the SWR is high](#make-a-light-blink-when-the-swr-is-high)
 - [Work a panel with the keyboard](#work-a-panel-with-the-keyboard)
@@ -27,7 +29,10 @@ Every setting is explained in [PROFILE.md](PROFILE.md).
    `mqtt.shack.shack.antenna.state`: `mqtt`, the name of the broker, the topic.
 3. In the panel editor, add a **Display**, **LED** or **Bar meter** and enter the key.
 
-On a controller, a light that is on while antenna 1 is in use, and a display:
+On a controller: **Mappings → Lights and displays → Add light or display**. Press
+the button whose light you want after **Press it**, enter the key under **Value**,
+and choose when it is lit. As text, a light that is on while antenna 1 is in use,
+and a display:
 
 ```yaml
 feedback:
@@ -64,6 +69,8 @@ mappings:
 
 ## Show the radio in Home Assistant or Node-RED
 
+**Devices → your MQTT broker → Edit → Send ShackHub's values to the broker.** As text:
+
 ```yaml
 endpoints:
   shack:
@@ -94,7 +101,8 @@ The key is `http.amp.temperature`. For an answer such as
 
 ## Use one button for two things
 
-A short press for one, holding it for the other:
+Make two mappings for the same button, one with **Acts on: Short press**, one with
+**Long press**:
 
 ```yaml
 mappings:
@@ -111,6 +119,9 @@ mappings:
 `long_ms` is where a long press begins. Use the same in both; without it, it is 500.
 
 ## Give controls a second function with a Shift button
+
+One button sets `var.shift` while it is held. The other mappings have it under
+**Only while**: `!var.shift` for the first function, `var.shift` for the second.
 
 ```yaml
 mappings:
@@ -133,7 +144,8 @@ mappings:
 ## Stop a fader from jumping, or turn it round
 
 With `takeover: pickup` a fader or knob without a motor does nothing until it
-passes the present value. `invert: true` swaps its two ends.
+passes the present value. `invert: true` swaps its two ends. In the mapping form
+these are the two boxes next to **Curve**.
 
 ```yaml
 mappings:
@@ -145,6 +157,8 @@ mappings:
 
 ## Limit the power and the transmit time
 
+**Settings → Transmit limits.** As text:
+
 ```yaml
 safety:
   max_drive: 50          # percent, whoever asks for more
@@ -153,6 +167,8 @@ safety:
 ```
 
 ## Switch the antenna with the band
+
+**Automations → Add automation.** As text:
 
 ```yaml
 automations:
@@ -167,6 +183,20 @@ For a switch whose position ShackHub should also show and protect while you
 transmit, use **Antenna switch over MQTT or HTTP** under **Devices**, see
 [Antenna switches](../README.md#antenna-switches).
 
+## Let two radios follow each other
+
+**Automations → Keep values the same → Add**, **Both ways**, one key per line. As text:
+
+```yaml
+sync:
+  - keys: [radio.sdr.rx1.vfo.a.freq, radio.ftx1.rx1.vfo.a.freq]
+    when: var.sync
+  - keys: [radio.sdr.rx1.mode, radio.ftx1.rx1.mode]
+    when: var.sync
+```
+
+`when: var.sync` lets a button with `toggle: var.sync` switch it on and off.
+
 ## Turn the antenna with a button
 
 ```yaml
@@ -178,6 +208,8 @@ mappings:
 ```
 
 ## Make a light blink when the SWR is high
+
+**Mappings → Lights and displays**, field **Blinks while**. As text:
 
 ```yaml
 feedback:
