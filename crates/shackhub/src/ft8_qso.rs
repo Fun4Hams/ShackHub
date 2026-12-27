@@ -460,6 +460,7 @@ impl Operator {
                 age_s: ago(c.began),
                 ended_s: ago(c.ended),
                 freq: d.freq,
+                ..Default::default()
             };
             let endpoint = t.endpoint.clone();
             match (self.env.log)(t, q).await {

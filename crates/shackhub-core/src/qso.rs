@@ -29,6 +29,13 @@ pub struct NewQso {
     pub name: String,
     pub grid: String,
     pub comment: String,
+    /// ADIF's name of the contest, such as `ARRL-RTTY`.
+    pub contest: String,
+    /// What was exchanged besides the report: a number, an age, a state.
+    pub exch_sent: String,
+    pub exch_rcvd: String,
+    /// The one sent is a number that counts up.
+    pub serial: bool,
     /// Empty: the radio's.
     pub mode: String,
     /// How long ago it began, in seconds. (The page's clock may be wrong.)
@@ -217,6 +224,22 @@ fn utc(unix: u64) -> (String, String) {
     )
 }
 
+/// A received exchange. In CW, 9 is often sent as N and 0 as T: `2T` is 20,
+/// but `NT` alone is a part of Canada.
+fn exchange(text: &str) -> String {
+    let t = text.to_uppercase();
+    let cut = |w: &str| {
+        w.bytes().any(|b| b.is_ascii_digit())
+            && w.bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'N' | b'T'))
+    };
+    let words = t.split_whitespace().map(|w| match cut(w) {
+        true => w.replace('N', "9").replace('T', "0"),
+        false => w.into(),
+    });
+    words.collect::<Vec<String>>().join(" ")
+}
+
 /// Put a QSO together: what was typed, what the radio says (`mode` is its
 /// own name for it) and the time `now` (seconds since 1970).
 pub fn build(
@@ -300,6 +323,14 @@ pub fn build(
     put("SUBMODE", sub);
     put("RST_SENT", &plain(&q.rst_sent, 10));
     put("RST_RCVD", &plain(&q.rst_rcvd, 10));
+    put("CONTEST_ID", &plain(&q.contest, 40).to_uppercase());
+    let sent = plain(&q.exch_sent, 30).to_uppercase();
+    let rcvd = exchange(&plain(&q.exch_rcvd, 30));
+    // Logging programs keep running numbers apart from everything else.
+    let number = |v: &str| q.serial && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    for (v, count, text) in [(sent, "STX", "STX_STRING"), (rcvd, "SRX", "SRX_STRING")] {
+        put(if number(&v) { count } else { text }, &v);
+    }
     if let Some(p) = radio.power {
         put("TX_PWR", &((p * 10.0).round() / 10.0).to_string());
     }
@@ -629,6 +660,37 @@ mod tests {
         );
         assert_eq!((w.band.as_str(), w.mode.as_str()), ("20m", "SSB"));
         assert_eq!(w.time, "2026-12-26 17:49");
+    }
+
+    #[test]
+    fn contests() {
+        let adif = |serial: bool, sent: &str, rcvd: &str| {
+            let q = NewQso {
+                contest: "arrl-rtty".into(),
+                exch_sent: sent.into(),
+                exch_rcvd: rcvd.into(),
+                serial,
+                ..typed()
+            };
+            let w = build(&q, "1".into(), "wl", &on(7_045_000), "CWU", NOW).unwrap();
+            let from = w.adif.find("<CONTEST_ID").unwrap();
+            w.adif[from..w.adif.find(" <TX_PWR").unwrap()].to_string()
+        };
+        assert_eq!(
+            adif(true, "017", "ca"),
+            "<CONTEST_ID:9>ARRL-RTTY <STX:3>017 <SRX_STRING:2>CA"
+        );
+        assert_eq!(
+            adif(true, "018", "1n4"),
+            "<CONTEST_ID:9>ARRL-RTTY <STX:3>018 <SRX:3>194"
+        );
+        // An age is no number that counts up.
+        assert_eq!(
+            adif(false, "17", "2t"),
+            "<CONTEST_ID:9>ARRL-RTTY <STX_STRING:2>17 <SRX_STRING:2>20"
+        );
+        assert_eq!(exchange("nt"), "NT");
+        assert_eq!(exchange(" 14  tn "), "14 TN");
     }
 
     #[test]

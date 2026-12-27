@@ -452,6 +452,13 @@ dialog.voice p { min-height: 20px; margin: 14px 0; }
 .q-rows .q-grid input { text-transform: uppercase; }
 .q-rows .q-place { grid-column: span 5; }
 .q-rows .q-comment, .q-also { grid-column: 1 / -1; }
+.q-race { grid-column: 1 / -1; order: -1; display: flex; gap: 8px; align-items: end; }
+.q-race.hidden { display: none; }
+.q-race label { flex: 1 1 0; }
+.q-race .q-counts { flex: none; flex-direction: row; align-items: center; gap: 4px; padding-bottom: 7px; }
+.q-race .q-counts input { width: auto; }
+.q-race input:not([type=checkbox]) { text-transform: uppercase; }
+.pc-qso .pc-actions .on { border-color: var(--accent, #f0a030); color: var(--accent, #f0a030); }
 .q-also { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .q-also:empty { display: none; }
 .q-also label { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; min-height: 24px; }

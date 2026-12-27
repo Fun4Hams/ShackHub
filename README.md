@@ -506,6 +506,14 @@ log without Wavelog. Enter your login under **Settings → QRZ.com**, or as
 data only to accounts with an XML subscription. For a call such as
 `EA8/DL1ABC/P` only the name is filled in.
 
+**Contest** opens the fields for a contest: its name as in ADIF, such as `ARRL-RTTY`, and the exchange
+sent and received. With **Counts up** the one sent is a number that goes up with each logged QSO;
+without it, it stays, such as an age or a zone. Name and sent exchange are kept in this browser,
+and are the same in [CW sending](#cw-sending) and [RTTY sending](#rtty-sending), where `{nr}` in a
+message sends it. If a received number has the short N and T from CW, they are logged as 9 and
+0: `2T` becomes 20. ShackHub checks no duplicates and writes no Cabrillo file; Wavelog
+does that. So far it has only been tested with a simulated Wavelog.
+
 Other logging programs, such as N1MM Logger+ and Log4OM, can get the QSO too,
 see [Send QSOs to a logging program](#send-qsos-to-a-logging-program).
 
@@ -922,8 +930,9 @@ So far it has only been tested with a simulated radio, not on the air.
   a click in the **RTTY skimmer** for example. A click on a callsign fills it in, here and in
   **Log QSO**. **Clear** empties the text.
 - **Stop** ends it at once. So does Escape, and PTT off.
-- **Messages and what you sent** work as in [CW sending](#cw-sending). `{nr}` is the number in
-  **Nr**, for contests. It counts up when the QSO is logged.
+- **Messages and what you sent** work as in [CW sending](#cw-sending). `{nr}` is your
+  exchange in a contest, from **Exch**. A number counts up when the QSO is logged, see
+  [Log QSO](#log-a-qso).
 - **TX level** is kept for each radio and band, and is the same as for FT8.
 - **Speed, shift, tones and reversed** are for sending and for what is read at the top.
   Usually leave them at 45.45 baud, 170 Hz, 2125 Hz and not reversed: **Defaults** appears if
