@@ -25,7 +25,7 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
 > **Status:** 1.3, with [FT8 and FT4](#ft8-and-ft4), a [CW skimmer](#cw-skimmer)
 > and [CW sending](#cw-sending) in web panels. ShackHub is tested with
 > Thetis, an FTX-1 and the Behringer X-Touch One and Universal; rotators,
-> antenna switches and the RTTY skimmer so far with simulated devices only.
+> antenna switches and RTTY so far with simulated devices only.
 > The profile format is
 > stable (`version: 1`); later releases update older profiles by themselves.
 > New here? Start with [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md).
@@ -57,7 +57,7 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
   band map, memories, rotator, antenna switch, QSO logging and DX cluster
   spots.
 - **FT8, FT4, CW and RTTY:** work FT8 and FT4 from the first call to the log, send CW
-  text, and see who sends CW or RTTY on the band. No other program is needed.
+  and RTTY text, and see who sends CW or RTTY on the band. No other program is needed.
 - **Web UI:** devices with connection state, MIDI-learn, live monitor,
   state view, profile editor, command reference, accounts with roles.
 - **Runs** on macOS, Windows, Linux and Raspberry Pi, with autostart.
@@ -739,6 +739,7 @@ changes until you press **Save**.
 - **CW skimmer:** who sends CW on the band, see [CW skimmer](#cw-skimmer).
 - **RTTY skimmer:** the same for RTTY, see [RTTY skimmer](#rtty-skimmer).
 - **CW sending:** text and stored messages in CW, see [CW sending](#cw-sending).
+- **RTTY sending:** the same in RTTY, see [RTTY sending](#rtty-sending).
 - **FT8 decodes:** what stations send in FT8 and FT4, see [FT8 and FT4](#ft8-and-ft4).
 - **Microphone:** talk through the browser, see
   [Transmit audio](#transmit-audio).
@@ -881,9 +882,44 @@ So far it has only been tested with simulated stations, not on a real band.
 - **A click** tunes the radio so that you hear the upper tone at 2125 Hz, as programs for
   RTTY expect it, and sets DIGL unless the radio is in LSB or DIGL already. Radios with a
   mode for RTTY are tuned to the upper tone itself.
+- **Radios without IQ data**, such as an FTX-1 over USB: it reads what the receive filter lets
+  through, as for [CW](#cw-from-a-radios-sound). The radio has to be in LSB, USB, a data
+  mode or its own RTTY mode.
 - **It covers** the parts of the bands from 160 m to 70 cm where RTTY is sent in contests.
 
 To try it without a radio, start `cargo run --release --example cw_band rtty`, as above.
+
+### RTTY sending
+
+Read the tuned station and answer it, with text and stored messages. ShackHub makes the
+tones itself (AFSK, 2125 and 2295 Hz) and sends them as transmit audio, as for
+[FT8](#ft8-and-ft4). So the radio needs transmit audio in ShackHub: over TCI, or with a
+sound device chosen for it under **Devices**.
+So far it has only been tested with a simulated radio, not on the air.
+
+1. Add **RTTY sending** to a panel: **Panels → Edit**, it is in the list.
+2. Set the radio to DIGL or LSB (DATA-L with Yaesu), without speech processor.
+3. Set **TX level** so that the radio reaches its power with little or no ALC. RTTY is sent at
+   full power without pauses, so stay below what your radio allows for that.
+4. Click a message, or type a text and press Enter.
+
+![RTTY: the received text, messages and what was sent](docs/images/panel-rtty-sending.png)
+
+- **What the tuned station sends** is at the top: tune so that its upper tone is at 2125 Hz, by
+  a click in the **RTTY skimmer** for example. A click on a callsign fills it in, here and in
+  **Log QSO**.
+- **Stop** ends it at once. So does Escape, and PTT off.
+- **Messages and what you sent** work as in [CW sending](#cw-sending). `{nr}` is the number in
+  **Nr**, for contests. It counts up when the QSO is logged.
+- **TX level** is kept for each radio and band, and is the same as for FT8.
+- **It is transmitting:** it needs the right to transmit, and antenna lock, interlock and PTT
+  timeout hold for it as they do for PTT. A text has at most 200 characters, about 35 seconds.
+
+To try it without transmitting, start `cargo run --release --example rtty_radio` and add a TCI
+radio with the address `ws://127.0.0.1:50994`. A station there calls CQ and answers you.
+
+A button on a controller sends a message with `radio.sdr.rtty.send`, and stops it with
+`radio.sdr.rtty.halt`.
 
 ### FT8 and FT4
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Reads the CW or RTTY stations in a radio's signal stream while a page shows them.
-//! CW also works with the receive sound of a radio (USB): then it is what the
-//! receive filter lets through.
+//! Reads the CW or RTTY stations in a radio's signal stream while a page shows
+//! them, or in its receive sound (USB): then it is what the receive filter lets
+//! through.
 
 use crate::api::ApiRequest;
 use crate::audio_stream::{self, Packet, Source};
@@ -9,9 +9,10 @@ use crate::live_stream::{self, Feed, Watching};
 use crate::runtime::Event;
 use crate::spectrum_stream::{iq, IqUse, Tuned};
 use serde::Serialize;
-use shackhub_core::cw_skimmer::{CwSkimmer, Place};
+use shackhub_core::cw_skimmer::CwSkimmer;
+use shackhub_core::rtty;
 use shackhub_core::rtty_skimmer::RttySkimmer;
-use shackhub_core::skimmer::{Reading, Skimmer, Station};
+use shackhub_core::skimmer::{Place, Reading, Skimmer, Station};
 use shackhub_core::spectrum::{Complex32, IqFrame};
 use shackhub_core::state::Value;
 use std::collections::BTreeMap;
@@ -37,7 +38,7 @@ pub struct Heard {
     pub stations: Vec<Station>,
     /// How many signals are read now, also those without a callsign yet.
     pub signals: usize,
-    /// What the tuned station sends, only from receive sound in CW.
+    /// What the tuned station sends, only from receive sound.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reading: Option<Reading>,
 }
@@ -49,6 +50,13 @@ impl Kind {
         match self {
             Self::Cw => Box::new(CwSkimmer::new(rate, mirror)),
             Self::Rtty => Box::new(RttySkimmer::new(rate, mirror)),
+        }
+    }
+
+    fn sound(self, rate: u32) -> Box<dyn Skimmer> {
+        match self {
+            Self::Cw => Box::new(CwSkimmer::sound(rate)),
+            Self::Rtty => Box::new(RttySkimmer::sound(rate)),
         }
     }
 
@@ -169,9 +177,10 @@ pub fn watch_sound(
     source: &Source,
     radio: &str,
     receiver: u32,
+    kind: Kind,
     events: UnboundedSender<Event>,
 ) -> Watching<Arc<Heard>> {
-    let wanted = (format!("sound of {radio}"), receiver, Kind::Cw, false);
+    let wanted = (format!("sound of {radio}"), receiver, kind, false);
     streams.watch(wanted, 2, |feed| {
         let receiver = format!("radio.{radio}.rx{}", receiver + 1);
         let radio = format!("radio.{radio}");
@@ -180,6 +189,7 @@ pub fn watch_sound(
             sounds.watch(source),
             radio,
             receiver,
+            kind,
             events,
         ));
     })
@@ -188,10 +198,12 @@ pub fn watch_sound(
 /// Tone of a tuned station if the radio does not tell it.
 const PITCH: f64 = 700.0;
 const NO_CW: &str = "To hear CW stations, switch the radio to CW, USB or LSB";
+const NO_RTTY: &str = "To hear RTTY stations, switch the radio to DIGL or LSB";
 const NO_DIAL: &str = "The radio has not reported its frequency yet";
 
 /// Where the sound belongs to. None while the radio transmits.
 fn place(
+    kind: Kind,
     state: &BTreeMap<String, Value>,
     radio: &str,
     receiver: &str,
@@ -206,17 +218,28 @@ fn place(
     let mode = get(format!("{receiver}.mode")).map(|m| m.to_string().to_ascii_uppercase());
     let mode = mode.unwrap_or_default();
     let pitch = get(format!("{radio}.cw.pitch")).and_then(Value::as_f64);
-    let cw = mode.starts_with("CW");
     let lower = match mode.as_str() {
         "CW" | "CWU" | "CW-U" | "USB" | "DIGU" | "DATA-U" | "USB-D" | "PKTUSB" => false,
         "CWL" | "CW-L" | "CWR" | "CW-R" | "LSB" | "DIGL" | "DATA-L" | "LSB-D" | "PKTLSB" => true,
-        _ => return Err(NO_CW),
+        "RTTYL" if kind == Kind::Rtty => true,
+        "RTTYU" if kind == Kind::Rtty => false,
+        _ => {
+            return Err(match kind {
+                Kind::Cw => NO_CW,
+                Kind::Rtty => NO_RTTY,
+            })
+        }
     };
-    Ok(Some(Place {
-        dial,
-        pitch: cw.then(|| pitch.unwrap_or(PITCH)),
-        lower,
-    }))
+    // In CW and RTTY the radio shows where the tuned station sends.
+    let pitch = match &mode[..2] {
+        "CW" => Some(pitch.unwrap_or(PITCH)),
+        "RT" => Some(rtty::MARK),
+        _ => None,
+    };
+    if kind == Kind::Rtty && mode.starts_with("CW") {
+        return Err(NO_RTTY);
+    }
+    Ok(Some(Place { dial, pitch, lower }))
 }
 
 async fn read_sound(
@@ -224,6 +247,7 @@ async fn read_sound(
     mut sound: Watching<Packet>,
     radio: String,
     receiver: String,
+    kind: Kind,
     events: UnboundedSender<Event>,
 ) {
     // Reading takes a few ms a second, but not in one of the threads that
@@ -232,7 +256,7 @@ async fn read_sound(
     let out = Arc::new(feed);
     let to = out.clone();
     std::thread::spawn(move || {
-        let mut skimmer: Option<CwSkimmer> = None;
+        let mut skimmer: Option<Box<dyn Skimmer>> = None;
         for (packet, place) in from {
             let Some((head, data)) = packet.split_at_checked(4) else {
                 continue;
@@ -243,15 +267,15 @@ async fn read_sound(
             }
             let k = match &mut skimmer {
                 Some(k) if k.rate() == rate => k,
-                s => s.insert(CwSkimmer::sound(rate)),
+                s => s.insert(kind.sound(rate)),
             };
             let samples = data.as_chunks::<2>().0.iter();
-            let samples = samples.map(|b| i16::from_le_bytes(*b) as f32 / 32_768.0);
-            if k.push_sound(samples, place) {
+            let mut samples = samples.map(|b| i16::from_le_bytes(*b) as f32 / 32_768.0);
+            if k.push_sound(&mut samples, place) {
                 to.send(Arc::new(Heard {
                     stations: k.stations(),
                     signals: k.signals(),
-                    reading: place.pitch.map(|_| k.reading().clone()),
+                    reading: k.reading().cloned(),
                 }));
             }
         }
@@ -276,7 +300,7 @@ async fn read_sound(
                 let (tx, rx) = oneshot::channel();
                 let _ = events.send(Event::Api(ApiRequest::GetState(tx)));
                 let Ok(state) = rx.await else { return };
-                now = place(&state, &radio, &receiver);
+                now = place(kind, &state, &radio, &receiver);
                 let why = sound.says.borrow().clone();
                 match now {
                     Err(why) => out.say(why),
@@ -296,7 +320,7 @@ mod tests {
         let mut state = BTreeMap::new();
         let mut at = |k: &str, v: Value| {
             state.insert(format!("radio.x.{k}"), v);
-            place(&state, "radio.x", "radio.x.rx1")
+            place(Kind::Cw, &state, "radio.x", "radio.x.rx1")
         };
         assert_eq!(at("rx1.mode", Value::Text("CWU".into())), Err(NO_DIAL));
         let cw = Place {
@@ -317,6 +341,16 @@ mod tests {
         assert_eq!(at("rx1.mode", Value::Text("USB".into())), Ok(Some(usb)));
         assert_eq!(at("rx1.mode", Value::Text("FM".into())), Err(NO_CW));
         assert_eq!(at("tx.ptt", Value::Bool(true)), Ok(None));
+        at("tx.ptt", Value::Bool(false)).unwrap_err();
+        let mut rtty = |mode: &str| {
+            state.insert("radio.x.rx1.mode".into(), Value::Text(mode.into()));
+            place(Kind::Rtty, &state, "radio.x", "radio.x.rx1")
+        };
+        let digl = Place { lower: true, ..usb };
+        assert_eq!(rtty("DIGL"), Ok(Some(digl)));
+        let pitch = Some(2125.0);
+        assert_eq!(rtty("RTTYL"), Ok(Some(Place { pitch, ..digl })));
+        assert_eq!(rtty("CWU"), Err(NO_RTTY));
     }
 
     /// A second of noise.

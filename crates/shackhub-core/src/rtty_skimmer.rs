@@ -2,8 +2,8 @@
 //! Finds the RTTY stations in a radio's signal stream (TCI IQ) and who they
 //! are. `rtty.rs` reads the characters of each one.
 
-use crate::rtty::{self, Reader, BAUD, FRAMES, SHIFT};
-use crate::skimmer::{Band, Cut, Heard, Skimmer, Station, Talk};
+use crate::rtty::{self, Reader, BAUD, FRAMES, MARK, SHIFT};
+use crate::skimmer::{end, Band, Cut, Heard, Place, Reading, Skimmer, Station, Talk};
 use rustfft::num_complex::Complex32;
 
 /// So many slices are between the two tones.
@@ -17,6 +17,13 @@ const TRACKS: usize = 120;
 const WORTH: f32 = 0.6;
 /// Characters less sure than this are not taken.
 const SURE: f32 = 1.0;
+/// Seconds of a new signal that are read at once.
+const NEW_S: f32 = 2.8;
+/// So much text is kept of a station in a list, and in receive sound.
+const SHOWN: usize = 80;
+const ALONG: usize = 400;
+/// A tuned station is at most so far off, in Hz.
+const NEAR: f64 = 70.0;
 
 /// Where RTTY is sent, in kHz, in contests too, all IARU regions together.
 const PARTS: &[(f64, f64)] = &[
@@ -58,23 +65,57 @@ pub struct RttySkimmer {
     band: Band,
     tracks: Vec<Track>,
     heard: Heard,
+    /// Only for receive sound.
+    place: Option<Place>,
+    reading: Reading,
 }
 
 impl RttySkimmer {
     /// `mirror`: the radio sends the frequencies the wrong way round.
     pub fn new(rate: u32, mirror: bool) -> Self {
-        let cut = Cut {
+        Self::of(Band::new(Self::cut(), rate, mirror))
+    }
+
+    /// For the receive sound of a radio, see `push_sound`.
+    pub fn sound(rate: u32) -> Self {
+        Self::of(Band::audio(Self::cut(), rate))
+    }
+
+    fn cut() -> Cut {
+        Cut {
             frames: FRAMES,
             window: WINDOW,
             shape: |x| 0.5 - 0.5 * x.cos(),
             slice: SHIFT / APART as f64,
             keep: 2.5,
+            quiet: (8, 0.25),
+            skirt: 1e-4,
             parts: PARTS,
-        };
+        }
+    }
+
+    fn of(band: Band) -> Self {
         RttySkimmer {
-            band: Band::new(cut, rate, mirror),
+            band,
             tracks: Vec::new(),
             heard: Heard::default(),
+            place: None,
+            reading: Reading::default(),
+        }
+    }
+
+    /// The strongest signal close to the usual tones.
+    fn read_along(&mut self) {
+        let near = |t: &&Track| {
+            t.swapped.is_some() && (t.hz - MARK).abs() < NEAR && !t.talk.text.trim().is_empty()
+        };
+        let best = self.tracks.iter().filter(near);
+        if let Some(t) = best.max_by(|a, b| a.snr.total_cmp(&b.snr)) {
+            self.reading = Reading {
+                text: t.talk.text.clone(),
+                wpm: None,
+                snr: t.db(),
+            };
         }
     }
 
@@ -83,13 +124,16 @@ impl RttySkimmer {
             self.find();
         }
         let now = self.band.now();
+        // Receive sound has few signals: each is read every second.
+        let (place, along) = (self.place, self.place.is_some());
         for (i, t) in self.tracks.iter_mut().enumerate() {
             // Not all in the same second.
-            if !(second + i as u64).is_multiple_of(2) || !t.read() {
+            if !(along || (second + i as u64).is_multiple_of(2)) || !t.read() {
                 continue;
             }
-            let hz = t.mark();
-            let snr = (10.0 * (t.snr * NOISE_WIDTH / 500.0).max(1e-3).log10()).round() as i32;
+            t.talk.shorten(if along { ALONG } else { SHOWN });
+            let hz = place.map_or(t.mark(), |p| p.hz(t.mark()));
+            let snr = t.db();
             for (call, cq) in t.talk.senders() {
                 // A strong station can be read a little beside it too.
                 let beside = self.heard.get(call).is_some_and(|(s, at)| {
@@ -103,11 +147,14 @@ impl RttySkimmer {
                         snr,
                         cq,
                         age: 0,
-                        text: t.talk.text.clone(),
+                        text: end(&t.talk.text, SHOWN).to_string(),
                     };
                     self.heard.add(s, now);
                 }
             }
+        }
+        if along {
+            self.read_along();
         }
         self.heard.forget(now);
     }
@@ -164,15 +211,22 @@ impl RttySkimmer {
                 break;
             }
             let of = |i: usize| self.band.rows.iter().map(|r| r[i] / noise[i]).collect();
+            let hz = self.band.exact(&pair, p);
+            let mut talk = Talk::default();
+            // On the tuned frequency it goes on after what was read there.
+            if self.place.is_some() && (hz - MARK).abs() < NEAR {
+                talk.text = self.reading.text.clone();
+                talk.space();
+            }
             self.tracks.push(Track {
                 slice: p,
-                hz: self.band.exact(&pair, p),
+                hz,
                 power: [of(p), of(p + APART)],
                 gone: 0,
                 swapped: None,
                 bad: 0,
                 reader: Reader::default(),
-                talk: Talk::default(),
+                talk,
                 snr: 0.0,
             });
         }
@@ -216,9 +270,27 @@ impl Skimmer for RttySkimmer {
     fn stations(&self) -> Vec<Station> {
         self.heard.list(self.band.now())
     }
+
+    fn push_sound(&mut self, samples: &mut dyn Iterator<Item = f32>, place: Place) -> bool {
+        if self.place != Some(place) {
+            self.place = Some(place);
+            self.reading = Reading::default();
+            self.band.retune();
+        }
+        self.push(samples.map(|s| Complex32::new(s, 0.0)).collect(), 0.0)
+    }
+
+    fn reading(&self) -> Option<&Reading> {
+        self.place.map(|_| &self.reading)
+    }
 }
 
 impl Track {
+    /// Above the noise in 500 Hz.
+    fn db(&self) -> i32 {
+        (10.0 * (self.snr * NOISE_WIDTH / 500.0).max(1e-3).log10()).round() as i32
+    }
+
     /// The frequency of the tone that is on between characters, which is what
     /// RTTY frequencies are about.
     fn mark(&self) -> f64 {
@@ -234,7 +306,9 @@ impl Track {
     fn read(&mut self) -> bool {
         let [low, high] = &self.power;
         let n = low.len();
-        if n < (1.5 * FRAMES) as usize {
+        // To know whether it is RTTY at all takes a few characters more.
+        let enough = if self.swapped.is_some() { 1.5 } else { NEW_S };
+        if n < (enough * FRAMES) as usize {
             return false;
         }
         let right = |swapped: bool| match swapped {
@@ -287,7 +361,6 @@ impl Track {
                     None => {}
                 }
             }
-            self.talk.shorten(80);
         } else {
             self.bad += 1;
             self.talk.pause();
@@ -295,7 +368,11 @@ impl Track {
         if self.bad > 4 {
             self.swapped = None;
         }
-        let cut = codes.last().map_or(limit - long, |c| c.start + long - 2);
+        let mut cut = codes.last().map_or(limit - long, |c| c.start + long - 2);
+        if !ok && self.swapped.is_none() {
+            // It may just have begun.
+            cut = n.saturating_sub((NEW_S * 0.7 * FRAMES) as usize);
+        }
         for p in &mut self.power {
             p.drain(..cut);
         }
@@ -446,5 +523,94 @@ mod tests {
         println!("{} of {} signals", k.signals(), k.tracks.len());
         assert!(k.stations().is_empty(), "{:?}", k.stations());
         assert!(k.signals() <= 2);
+    }
+
+    fn hear(place: Place, sound: &[f32]) -> RttySkimmer {
+        let mut k = RttySkimmer::sound(24_000);
+        for c in sound.chunks(600) {
+            k.push_sound(&mut c.iter().copied(), place);
+        }
+        for t in &k.tracks {
+            println!("{:.0} {:?} {} dB {}", t.hz, t.swapped, t.db(), t.talk.text);
+        }
+        k
+    }
+
+    const LSB: Place = Place {
+        dial: 14_085_000.0,
+        pitch: None,
+        lower: true,
+    };
+
+    #[test]
+    fn reads_the_sound_of_a_radio() {
+        // In LSB the mark is the lower tone.
+        let heard = |text: &str, mark: f64, snr: f32| Sender {
+            swapped: true,
+            ..sender(text, mark, snr)
+        };
+        let all = [
+            heard("CQ TEST DL1ABC DL1ABC CQ ", 2125.0, 20.0),
+            heard("CQ CQ DE K1XYZ K1XYZ K1XYZ K ", 1200.0, 8.0),
+            heard("CQ TEST G4XYZ G4XYZ CQ ", 2500.0, 25.0),
+        ];
+        let through = |low, high, seconds, all: &[Sender]| {
+            crate::skimmer::filtered(low, high, 24_000, band(24_000, 0.0, seconds, all))
+        };
+        let k = hear(LSB, &through(200.0, 3200.0, 40, &all));
+        let found: Vec<(String, i64)> = k
+            .stations()
+            .iter()
+            .map(|s| (s.call.clone(), (s.hz / 20.0).round() as i64 * 20))
+            .collect();
+        let right = [
+            ("G4XYZ".to_string(), 14_082_500),
+            ("DL1ABC".to_string(), 14_082_880),
+            ("K1XYZ".to_string(), 14_083_800),
+        ];
+        assert_eq!(found, right);
+        assert!(k.reading().unwrap().text.contains("CQ TEST DL1ABC"));
+        // A narrow filter, a weak station, and a text without a callsign.
+        let one = [heard("UR 599 599 NAME PETER HW ", 2135.0, 7.0)];
+        let mut k = hear(LSB, &through(1950.0, 2470.0, 30, &one));
+        assert!(k.reading().unwrap().text.contains("NAME PETER HW"));
+        assert!(k.stations().is_empty());
+        // Tuned away: that text belongs to nobody any more.
+        k.push_sound(
+            &mut std::iter::repeat_n(0.0, 600),
+            Place { dial: 1.0, ..LSB },
+        );
+        assert_eq!(k.reading().unwrap().text, "");
+        // Noise alone.
+        for (low, high) in [(1950.0, 2470.0), (200.0, 3200.0)] {
+            let k = hear(LSB, &through(low, high, 60, &[]));
+            assert!(k.stations().is_empty());
+            let text = &k.reading().unwrap().text;
+            assert!(text.len() < 12, "{text}");
+        }
+    }
+
+    /// What ShackHub sends can be read, and stands on the frequency that the
+    /// station was tuned to.
+    #[test]
+    fn reads_what_is_sent() {
+        let text = "K1XYZ DE DL1ABC DL1ABC UR 599 001 001, 73 DE DL1ABC DL1ABC K";
+        let mut sound = vec![0.0; 72_000];
+        sound.extend(rtty::sound(text, 24_000).iter().map(|s| s * 0.3));
+        // Again after a long pause, and a short text after another one.
+        for (pause, text) in [(9, text), (12, "DE K1XYZ 599 123 123 K")] {
+            sound.resize(sound.len() + 24_000 * pause, 0.0);
+            sound.extend(rtty::sound(text, 24_000).iter().map(|s| s * 0.3));
+        }
+        sound.resize(sound.len() + 72_000, 0.0);
+        let mut seed = 5;
+        sound
+            .iter_mut()
+            .for_each(|s| *s += noise(&mut seed) * 0.001);
+        let k = hear(LSB, &sound);
+        let got = &k.reading().unwrap().text;
+        assert_eq!(got.matches(text).count(), 2, "{got}");
+        assert!(got.contains("DE K1XYZ 599 123 123 K"), "{got}");
+        assert!((k.stations()[0].hz - 14_082_875.0).abs() < 12.0);
     }
 }

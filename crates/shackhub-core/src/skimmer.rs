@@ -25,6 +25,31 @@ pub trait Skimmer: Send {
     fn signals(&self) -> usize;
     /// Who was heard, by frequency.
     fn stations(&self) -> Vec<Station>;
+    /// Like `push`, with the sound of a receiver at `place`, for a skimmer
+    /// made for that.
+    fn push_sound(&mut self, samples: &mut dyn Iterator<Item = f32>, place: Place) -> bool;
+    /// What the station sends that the radio is tuned to; only from sound.
+    fn reading(&self) -> Option<&Reading>;
+}
+
+/// How the sound of a receiver belongs to frequencies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    /// What the radio shows.
+    pub dial: f64,
+    /// The tone of a station on the frequency the radio shows; None in SSB.
+    pub pitch: Option<f64>,
+    /// Higher frequencies are lower tones.
+    pub lower: bool,
+}
+
+impl Place {
+    /// In CW the dial is where the station sends, in SSB where the carrier
+    /// would be.
+    pub(crate) fn hz(&self, tone: f64) -> f64 {
+        let off = tone - self.pitch.unwrap_or(0.0);
+        self.dial + if self.lower { -off } else { off }
+    }
 }
 
 /// The signal a radio is tuned to, read along.
@@ -68,6 +93,12 @@ pub(crate) struct Cut {
     pub slice: f64,
     /// Seconds that are kept to notice new signals.
     pub keep: f32,
+    /// In receive sound: so many slices around each one on both sides tell
+    /// its noise, and which of them from the quietest to the loudest.
+    pub quiet: (usize, f32),
+    /// In receive sound: what is weaker than a signal nearby by this factor
+    /// is part of it.
+    pub skirt: f32,
     /// Where the mode is used, in kHz.
     pub parts: &'static [(f64, f64)],
 }
@@ -229,7 +260,7 @@ impl Band {
             *m = (*m / self.rows.len() as f32).max(f32::MIN_POSITIVE);
         }
         if self.audio {
-            self.measure_audio();
+            self.measure_audio(&mean);
             return mean;
         }
         // The noise is what most slices around have, even on a busy band.
@@ -254,8 +285,9 @@ impl Band {
     }
 
     /// A receive filter lets only some slices through, so each one is
-    /// measured by itself: between dits and dahs there is only noise.
-    fn measure_audio(&mut self) {
+    /// measured by itself: between dits and dahs there is only noise. A tone
+    /// of RTTY is hardly ever off, but there is noise right beside it.
+    fn measure_audio(&mut self, mean: &[f32]) {
         let n = self.slices.len();
         let quiet: Vec<f32> = (0..n)
             .map(|i| {
@@ -266,8 +298,9 @@ impl Band {
             })
             .collect();
         let around = |i: usize| {
-            let mut part = quiet[i.saturating_sub(3)..(i + 4).min(n)].to_vec();
-            let k = part.len() / 2;
+            let (side, which) = self.cut.quiet;
+            let mut part = quiet[i.saturating_sub(side)..(i + side + 1).min(n)].to_vec();
+            let k = (part.len() as f32 * which) as usize;
             *part.select_nth_unstable_by(k, f32::total_cmp).1
         };
         let new: Vec<f32> = (0..n).map(around).collect();
@@ -275,8 +308,10 @@ impl Band {
         let mut sorted = new.clone();
         sorted.sort_by(f32::total_cmp);
         let least = sorted[n * 9 / 10] * 0.03;
-        for (x, new) in self.noise.iter_mut().zip(new) {
-            let new = new.max(least).max(1e-12);
+        for (i, (x, new)) in self.noise.iter_mut().zip(new).enumerate() {
+            let near = &mean[i.saturating_sub(24)..(i + 25).min(n)];
+            let loud = near.iter().fold(0.0f32, |a, m| a.max(*m));
+            let new = new.max(least).max(loud * self.cut.skirt).max(1e-12);
             *x = if *x == 0.0 { new } else { *x * 0.8 + new * 0.2 };
         }
     }
@@ -291,6 +326,12 @@ impl Band {
         let off = 0.5 * (a - c) / (a - 2.0 * b + c).min(-1e-9);
         self.slices[i].0 + off.clamp(-0.5, 0.5) * self.rate as f64 / self.fft.len() as f64
     }
+}
+
+/// The last characters.
+pub(crate) fn end(text: &str, count: usize) -> &str {
+    let from = text.char_indices().rev().nth(count - 1);
+    from.map_or(text, |(i, _)| &text[i..])
 }
 
 /// Who was heard, and when.
@@ -496,6 +537,36 @@ pub(crate) fn noise(seed: &mut u64) -> f32 {
     };
     let (a, b) = (u().max(1e-9), u());
     (-2.0 * a.ln()).sqrt() * (std::f32::consts::TAU * b).cos()
+}
+
+/// What a radio with a filter from `low` to `high` lets one hear, with
+/// AGC, a little distortion, and 16 bit.
+#[cfg(test)]
+pub(crate) fn filtered(low: f64, high: f64, rate: u32, s: Vec<Complex32>) -> Vec<f32> {
+    let n = s.len().next_power_of_two();
+    let mut planner = rustfft::FftPlanner::new();
+    let mut x = s;
+    let len = x.len();
+    x.resize(n, Complex32::default());
+    planner.plan_fft_forward(n).process(&mut x);
+    for (i, v) in x.iter_mut().enumerate() {
+        let hz = i as f64 * rate as f64 / n as f64;
+        if !(low..=high).contains(&hz) {
+            *v = Complex32::default();
+        }
+    }
+    planner.plan_fft_inverse(n).process(&mut x);
+    let mut level = 0.0f32;
+    x[..len]
+        .iter()
+        .map(|v| {
+            let v = v.re / n as f32;
+            level = (level * 0.99995).max(v.abs()).max(1e-4);
+            let v = v / level * 0.3;
+            let v = v + 0.01 * v * v;
+            (v * 32_767.0).round() / 32_768.0
+        })
+        .collect()
 }
 
 #[cfg(test)]

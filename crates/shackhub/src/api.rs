@@ -52,6 +52,7 @@ use crate::pskreporter_client::{Reporter, Setup};
 use crate::runtime::{Event, PanelMessage};
 use crate::skimmer_stream::Kind;
 use crate::spectrum_stream::Tuned;
+use crate::tx_level::Book;
 use crate::wavelog_client::{Answer, Ask};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
@@ -129,6 +130,7 @@ struct Api {
     ft8: crate::ft8_stream::Streams,
     ft8_tx: Operators,
     skimmers: crate::skimmer_stream::Streams,
+    levels: Book,
     qrz: crate::qrz_client::Client,
     psk: Reporter,
 }
@@ -152,6 +154,7 @@ pub async fn serve(
     events: UnboundedSender<Event>,
     hub: Hub,
     path: PathBuf,
+    levels: Book,
 ) {
     let (listen_tx, mut listen_rx) = watch::channel(listen);
     let app = Router::new()
@@ -275,6 +278,7 @@ pub async fn serve(
         ft8: Default::default(),
         ft8_tx: Default::default(),
         skimmers: Default::default(),
+        levels,
         qrz: Default::default(),
         psk,
         path,
@@ -1744,6 +1748,7 @@ async fn ft8_session(
     if let Some(q) = &mut qso {
         q.mark_changed();
     }
+    let mut levels = api.levels.changes();
     let mut psk = api.psk.status();
     psk.mark_changed();
     // As on panels: without accounts there is no telling who transmits.
@@ -1762,7 +1767,11 @@ async fn ft8_session(
     loop {
         let changed = async {
             match &mut qso {
-                Some(q) => q.changed().await,
+                Some(q) => tokio::select! {
+                    r = q.changed() => r,
+                    // Also set in the RTTY control.
+                    r = levels.changed() => r,
+                },
                 None => std::future::pending().await,
             }
         };
@@ -1794,7 +1803,9 @@ async fn ft8_session(
             }
             Ok(()) = changed => {
                 let s = qso.as_mut().expect("it changed").borrow_and_update().clone();
-                Message::Text(serde_json::json!({ "qso": s }).to_string().into())
+                let mut m = serde_json::json!({ "qso": s });
+                m["qso"]["levels"] = serde_json::json!(api.levels.of(&endpoint));
+                Message::Text(m.to_string().into())
             }
             Ok(()) = psk.changed() => {
                 let s = psk.borrow_and_update().clone();
@@ -1911,6 +1922,7 @@ fn ft8_env(api: &Api, radio: &str) -> Env {
     let (log, worked, radio) = (api.clone(), api.clone(), radio.to_string());
     Env {
         file: api.path.with_extension("ft8.json"),
+        levels: api.levels.clone(),
         events: api.events.clone(),
         halts: api.hub.halts(),
         clock: std::sync::Arc::new(crate::ft8_stream::unix_ms),
@@ -2015,6 +2027,9 @@ async fn spectrum_session(
 struct SkimmerQuery {
     #[serde(default)]
     mirror: bool,
+    /// From the receive sound, also if there is a signal stream.
+    #[serde(default)]
+    sound: bool,
 }
 
 /// The CW stations around a receiver, about once a second, see
@@ -2026,7 +2041,7 @@ async fn cw(
     headers: axum::http::HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    skimmer(api, Kind::Cw, endpoint, rx, q.mirror, headers, upgrade)
+    skimmer(api, Kind::Cw, endpoint, rx, q, headers, upgrade)
 }
 
 /// The same for RTTY.
@@ -2037,7 +2052,7 @@ async fn rtty(
     headers: axum::http::HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    skimmer(api, Kind::Rtty, endpoint, rx, q.mirror, headers, upgrade)
+    skimmer(api, Kind::Rtty, endpoint, rx, q, headers, upgrade)
 }
 
 fn skimmer(
@@ -2045,7 +2060,7 @@ fn skimmer(
     kind: Kind,
     endpoint: String,
     rx: u32,
-    mirror: bool,
+    q: SkimmerQuery,
     headers: axum::http::HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
@@ -2053,9 +2068,16 @@ fn skimmer(
         return Err(StatusCode::NOT_FOUND);
     }
     let token = auth::token_of(&headers);
-    Ok(upgrade.max_message_size(1024).on_upgrade(move |socket| {
-        skimmer_session(api, socket, token, endpoint, rx - 1, kind, mirror)
-    }))
+    Ok(upgrade
+        .max_message_size(1024)
+        .on_upgrade(move |socket| skimmer_session(api, socket, token, endpoint, rx - 1, kind, q)))
+}
+
+/// How loud the sound for the radio is on a band, also while sending.
+#[derive(serde::Deserialize)]
+struct SetLevel {
+    band: String,
+    db: f32,
 }
 
 async fn skimmer_session(
@@ -2065,10 +2087,10 @@ async fn skimmer_session(
     endpoint: String,
     receiver: u32,
     kind: Kind,
-    mirror: bool,
+    q: SkimmerQuery,
 ) {
     let says = |s: &str| Message::Text(serde_json::json!({ "says": s }).to_string().into());
-    let source = match skimmer_source(&api, &endpoint, receiver, kind).await {
+    let source = match audio_source(&api, &endpoint, receiver).await {
         Ok(s) => s,
         Err(why) => {
             let _ = socket.send(says(&why)).await;
@@ -2076,20 +2098,23 @@ async fn skimmer_session(
         }
     };
     let mut watching = match &source {
-        Source::Tci((url, _)) => {
+        Source::Tci((url, _)) if !q.sound => {
             let tuned = Tuned::new(&api.hub, &endpoint, receiver);
-            crate::skimmer_stream::watch(&api.skimmers, url, receiver, kind, mirror, tuned)
+            crate::skimmer_stream::watch(&api.skimmers, url, receiver, kind, q.mirror, tuned)
         }
-        Source::Device(_) => crate::skimmer_stream::watch_sound(
+        _ => crate::skimmer_stream::watch_sound(
             &api.skimmers,
             &api.sounds,
             &source,
             &endpoint,
             receiver,
+            kind,
             api.events.clone(),
         ),
     };
     watching.says.mark_changed();
+    let mut levels = api.levels.changes();
+    levels.mark_changed();
     let mut check = tokio::time::interval(std::time::Duration::from_secs(2));
     loop {
         let message = tokio::select! {
@@ -2102,16 +2127,33 @@ async fn skimmer_session(
                 let s = watching.says.borrow_and_update().to_string();
                 says(&s)
             }
+            // How loud RTTY is sent.
+            Ok(()) = levels.changed(), if q.sound => {
+                let l = api.levels.of(&endpoint);
+                Message::Text(serde_json::json!({ "levels": l }).to_string().into())
+            }
             // The login may have ended, or the radio have another address.
             _ = check.tick() => {
                 if api.auth.who(token.as_deref()).is_none()
-                    || skimmer_source(&api, &endpoint, receiver, kind).await.as_ref() != Ok(&source)
+                    || audio_source(&api, &endpoint, receiver).await.as_ref()
+                        != Ok(&source)
                 {
                     return;
                 }
                 continue;
             }
             msg = socket.recv() => match msg {
+                Some(Ok(Message::Text(t))) => {
+                    let who = api.auth.who(token.as_deref());
+                    let may = who.is_some_and(|w| w.role >= Role::Operator && w.tx);
+                    if let (true, Ok(l)) = (may, serde_json::from_str::<SetLevel>(&t)) {
+                        if let Err(e) = api.levels.set(&endpoint, &l.band, l.db) {
+                            let text = format!("cannot keep the transmit level: {e}");
+                            let _ = api.events.send(Event::Log(text));
+                        }
+                    }
+                    continue;
+                }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
                 _ => continue,
             },
@@ -2119,20 +2161,6 @@ async fn skimmer_session(
         if socket.send(message).await.is_err() {
             return;
         }
-    }
-}
-
-/// The signal data of a TCI radio, else its receive sound. RTTY needs the
-/// first.
-async fn skimmer_source(
-    api: &Api,
-    endpoint: &str,
-    receiver: u32,
-    kind: Kind,
-) -> Result<Source, String> {
-    match kind {
-        Kind::Cw => audio_source(api, endpoint, receiver).await,
-        Kind::Rtty => Ok(Source::Tci((tci_url(api, endpoint).await?, receiver))),
     }
 }
 
@@ -2159,7 +2187,7 @@ async fn set_state(
 ) -> Result<Response, StatusCode> {
     let value = match &body {
         // As it is: a serial number keeps its zeros.
-        serde_json::Value::String(s) if cw_keyer::sender(&key).is_some() => Value::Text(s.clone()),
+        serde_json::Value::String(s) if cw_keyer::takes_text(&key) => Value::Text(s.clone()),
         _ => json_to_value(&body).ok_or(StatusCode::BAD_REQUEST)?,
     };
     // Letting go of PTT is always allowed; keying needs the TX right.

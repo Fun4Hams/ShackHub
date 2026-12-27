@@ -15,6 +15,11 @@ pub const BAUD: f32 = 1000.0 / 22.0;
 pub const FRAMES: f32 = BAUD * BIT as f32;
 /// How far the tones are apart, in Hz.
 pub const SHIFT: f64 = 170.0;
+/// The tones in the sound of a radio in LSB: there the lower one is the
+/// upper one on air (mark), which is on between characters.
+pub const MARK: f64 = 2125.0;
+/// Longest text that is sent at once.
+pub const LONGEST: usize = 200;
 
 const LETTERS: &[u8; 32] = b"\0E\nA SIU\rDRJNFCKTZLWHYPQOBG\0MXV\0";
 const FIGURES: &[u8; 32] = b"\x003\n- \x0787\r$4',!:(5\")2#6019?&\0./;\0";
@@ -174,17 +179,35 @@ impl Reader {
     }
 }
 
-/// The bits of a text, each as long as half a bit: true is the upper tone.
-/// It begins with a few idle characters.
-pub fn keyed(text: &str) -> Vec<bool> {
-    let mut codes = vec![TO_LETTERS; 6];
+/// The text with only what can be sent: capital letters, single spaces.
+pub fn clean(text: &str) -> String {
+    let known: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .map(|c| c.to_ascii_uppercase())
+        .filter(|c| *c == ' ' || (c.is_ascii_graphic() && code(*c as u8).is_some()))
+        .collect();
+    let words: Vec<&str> = known.split(' ').filter(|w| !w.is_empty()).collect();
+    words.join(" ")
+}
+
+/// The code of a character among the letters, and among the figures.
+fn code(c: u8) -> Option<(Option<u8>, Option<u8>)> {
+    let find = |set: &[u8; 32]| set.iter().position(|x| *x == c).map(|i| i as u8);
+    let both = (find(LETTERS), find(FIGURES));
+    (both != (None, None)).then_some(both)
+}
+
+/// The codes of a text, after some idle characters. Figures are announced
+/// again after each space, as many programs go back to letters there.
+fn codes(text: &str, idle: usize) -> Vec<u8> {
+    let mut codes = vec![TO_LETTERS; idle];
     let mut figures = false;
     for c in text.bytes() {
-        let find = |set: &[u8; 32]| set.iter().position(|x| *x == c).map(|i| i as u8);
-        let (code, other) = match (find(LETTERS), find(FIGURES)) {
-            (Some(l), Some(_)) => (l, figures),
-            (Some(l), None) => (l, false),
-            (None, Some(f)) => (f, true),
+        let (code, other) = match code(c) {
+            Some((Some(l), Some(_))) => (l, figures),
+            Some((Some(l), None)) => (l, false),
+            Some((None, Some(f))) => (f, true),
             _ => continue,
         };
         if other != figures {
@@ -194,6 +217,17 @@ pub fn keyed(text: &str) -> Vec<bool> {
         codes.push(code);
         figures &= code != SPACE;
     }
+    codes
+}
+
+/// The bits of a text, each as long as half a bit: true is the upper tone.
+/// It begins with a few idle characters.
+pub fn keyed(text: &str) -> Vec<bool> {
+    halves(&codes(text, 6))
+}
+
+/// With one and a half stop bits.
+fn halves(codes: &[u8]) -> Vec<bool> {
     let mut out = Vec::new();
     for c in codes {
         out.extend([false; 2]);
@@ -203,9 +237,80 @@ pub fn keyed(text: &str) -> Vec<bool> {
     out
 }
 
+/// The sound of a text for a radio in LSB. The upper tone alone comes first
+/// and last, so that nothing is lost while the radio switches.
+pub fn sound(text: &str, rate: u32) -> Vec<f32> {
+    const BEFORE_S: f64 = 0.3;
+    const AFTER_S: f64 = 0.4;
+    /// The tones change over this long, to need less bandwidth.
+    const GLIDE_S: f64 = 0.004;
+    const FADE_S: f64 = 0.005;
+    // On a line of its own, and with a space before what comes next.
+    let bits = halves(&codes(&format!("\r\n{text} "), 2));
+    let rate = rate as f64;
+    let half = 0.5 / BAUD as f64;
+    let long = BEFORE_S + bits.len() as f64 * half + AFTER_S;
+    let n = (long * rate) as usize;
+    let mark = |t: f64| {
+        let at = (t - BEFORE_S) / half;
+        at < 0.0 || bits.get(at as usize).is_none_or(|b| *b)
+    };
+    // 0 is mark, 1 is space.
+    let (mut tone, mut phase) = (0.0f64, 0.0f64);
+    let step = 1.0 / (GLIDE_S * rate);
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / rate;
+            let to = if mark(t) { 0.0 } else { 1.0 };
+            tone += (to - tone).clamp(-step, step);
+            let soft = 0.5 - 0.5 * (std::f64::consts::PI * tone).cos();
+            phase = (phase + (MARK + SHIFT * soft) / rate).fract();
+            let edge = (t.min(long - t) / FADE_S).clamp(0.0, 1.0);
+            (edge * (std::f64::consts::TAU * phase).sin()) as f32
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_can_be_sent() {
+        assert_eq!(clean(" cq  cq de dl1abc/p\nk "), "CQ CQ DE DL1ABC/P K");
+        assert_eq!(clean("Tnx 599; ö*<73>"), "TNX 599; 73");
+        assert_eq!(clean("\u{7}*"), "");
+    }
+
+    #[test]
+    fn sound_stays_in_its_place() {
+        let rate = 48_000;
+        let s = sound("CQ TEST DL1ABC", rate);
+        // 2 idle ones, a new line, 14 characters, 2 shifts and a space.
+        let long = 0.7 + (2 + 2 + 14 + 2 + 1) as f64 * 7.5 / BAUD as f64;
+        assert!((s.len() as f64 / rate as f64 - long).abs() < 0.01);
+        assert!(s.iter().all(|x| x.abs() <= 1.0));
+        // Power around a frequency, over the whole text.
+        let power = |hz: f64| {
+            let turn = std::f64::consts::TAU * hz / rate as f64;
+            let part = 4800;
+            let one = |c: &[f32]| {
+                let (mut a, mut b) = (0.0, 0.0);
+                for (i, x) in c.iter().enumerate() {
+                    let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / part as f64).cos();
+                    a += *x as f64 * w * (turn * i as f64).cos();
+                    b += *x as f64 * w * (turn * i as f64).sin();
+                }
+                a * a + b * b
+            };
+            s.chunks_exact(part).map(one).sum::<f64>()
+        };
+        let mark = power(MARK);
+        assert!(power(MARK + SHIFT) > mark * 0.05);
+        for hz in [1600.0, 1800.0, 2620.0, 2820.0] {
+            assert!(power(hz) < mark * 1e-4, "{hz}: {}", power(hz) / mark);
+        }
+    }
 
     #[test]
     fn a_text_comes_back() {

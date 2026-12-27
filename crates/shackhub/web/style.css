@@ -475,7 +475,13 @@ dialog.qsos .pc-qso { min-height: 330px; margin-bottom: 12px; }
 .pc-keyer .cw-call input, .pc-keyer .cw-text input { font-family: var(--mono); text-transform: uppercase; }
 .pc-keyer .cw-call { flex: 1 1 110px; max-width: 200px; }
 .pc-keyer .cw-call input { font-weight: 700; font-size: 16px; }
-.pc-keyer .cw-rst, .pc-keyer .cw-wpm { width: 64px; }
+.pc-keyer .cw-rst, .pc-keyer .cw-wpm, .pc-keyer .cw-nr { width: 64px; }
+.pc-teletype { overflow-y: auto; }
+.pc-teletype .cw-along { flex: 1 1 68px; min-height: 56px; max-height: none; }
+.pc-teletype .cw-along b { font-weight: 700; cursor: pointer; }
+.pc-teletype .cw-along b:hover { text-decoration: underline; }
+.pc-teletype .ft8-level { flex: none; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; }
+.pc-teletype .ft8-level input { width: auto; padding: 0; }
 .pc-keyer .cw-text { flex: 1 1 160px; }
 .pc-keyer button { padding: 6px 12px; font-size: 14px; }
 .pc-keyer .danger { margin-left: auto; min-width: 84px; }

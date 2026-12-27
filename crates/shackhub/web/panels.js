@@ -1884,8 +1884,9 @@ const panels = (() => {
   // A station was clicked: its callsign goes into the other controls.
   const callChosen = (call, radio) => { for (const v of views.values()) v.take?.(call, radio); };
 
-  // ---------------------------------------------------------- CW sending
-  // The radio makes the code. ShackHub checks that it may transmit.
+  // ---------------------------------------------------------- CW and RTTY
+  // CW: the radio makes the code. RTTY: ShackHub makes the sound, and shows
+  // what the tuned station sends. ShackHub checks that it may transmit.
   const cwMessages = [
     { name: "CQ", text: "CQ CQ DE {mycall} {mycall} K" },
     { name: "My call", text: "{mycall}" },
@@ -1894,10 +1895,20 @@ const panels = (() => {
     { name: "Again?", text: "AGN?" },
     { name: "Call?", text: "{call}?" },
   ];
+  const rttyMessages = [
+    { name: "CQ", text: "CQ CQ DE {mycall} {mycall} {mycall} K" },
+    { name: "CQ test", text: "CQ TEST {mycall} {mycall} CQ" },
+    { name: "My call", text: "{mycall} {mycall}" },
+    { name: "Report", text: "{call} DE {mycall} UR {rst} {rst} BK" },
+    { name: "Rst + nr", text: "{call} {rst} {nr} {nr} {call}" },
+    { name: "TU 73", text: "{call} TU 73 DE {mycall}" },
+    { name: "TU CQ", text: "{call} TU {mycall} CQ" },
+    { name: "Again?", text: "AGN AGN" },
+  ];
   const cwKept = new Map(); // what was typed, for when the panel is drawn anew
   function cwKeyer(id, c, ctx) {
-    const key = `${name}/${id}`, d = cwKept.get(key) || cwKept.set(key, { call: "", rst: "599", text: "" }).get(key);
-    const e = el("form", "pc pc-qso pc-keyer"), head = el("div", "pc-head"), dial = el("span", "pc-value"), air = el("b", "cw-air", "Sending");
+    const key = `${name}/${id}`, d = cwKept.get(key) || cwKept.set(key, { call: "", rst: "599", nr: "001", text: "" }).get(key), rtty = c.type === "rtty_keyer";
+    const e = el("form", "pc pc-qso pc-keyer" + (rtty ? " pc-teletype" : "")), head = el("div", "pc-head"), dial = el("span", "pc-value"), air = el("b", "cw-air", "Sending");
     const row = el("div", "cw-row1"), tools = el("div", "cw-messages"), line = el("div", "cw-line"), says = el("p", "pc-says");
     const box = (k, title, max) => {
       const l = el("label", "cw-" + k, title), i = el("input");
@@ -1907,14 +1918,15 @@ const panels = (() => {
       l.append(i);
       return [l, i];
     };
-    const [callBox, call] = box("call", "Call", 20), [rstBox, rst] = box("rst", "RST", 6), [textBox, text] = box("text", "Text", 200);
+    const [callBox, call] = box("call", "Call", 20), [rstBox, rst] = box("rst", "RST", 6), [nrBox, nr] = box("nr", "Nr", 5), [textBox, text] = box("text", "Text", 200);
     const wpmBox = el("label", "cw-wpm", "WPM"), wpm = el("input"), stop = el("button", "danger", "Stop"), send = el("button", "primary", "Send"), log = el("button", "", "Log QSO…");
     Object.assign(wpm, { type: "number", min: 5, max: 50, step: 1, disabled: !ctx.enabled });
     wpmBox.append(wpm);
     stop.type = log.type = "button";
     stop.title = "Escape does the same";
     send.disabled = stop.disabled = log.disabled = !ctx.enabled;
-    row.append(callBox, rstBox, wpmBox, log, stop);
+    nr.title = "Your next number for a contest, {nr} in a message. It goes up with each logged QSO";
+    row.append(callBox, rstBox, rtty ? nrBox : wpmBox, log, stop);
     line.append(textBox, send);
     const past = el("div", "cw-past");
     past.setAttribute("aria-label", "Sent before");
@@ -1938,6 +1950,59 @@ const panels = (() => {
     const speed = () => (kind()?.kind === "tci" ? "cw.macro_speed" : "cw.speed");
     const tell = (t, bad = false) => { says.textContent = t; says.classList.toggle("bad", bad); };
     const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${radio()}.${k}`), v).catch(() => null);
+    // The received text, and how loud RTTY is sent.
+    function teletype() {
+      const box = el("div", "cw-along"), info = el("span"), words = el("bdo"), level = el("label", "ft8-level", "TX level");
+      const loud = el("input"), loudText = el("span"), meters = el("span", "ft8-meters");
+      words.dir = "ltr";
+      box.append(words, info);
+      Object.assign(loud, { type: "range", min: -40, max: 0, step: 1, disabled: !ctx.enabled, title: "How loud the sound for the radio is, kept for each radio and band, together with FT8. Turn it down until the ALC stays near 0" });
+      level.append(loud, loudText, meters);
+      let held = 0, waiting = 0;
+      const band = () => state("rx1.band") ?? "", say = () => { loudText.textContent = `${String(loud.value).replace("-", "−")} dB`; };
+      const sendLevel = () => { clearTimeout(waiting); waiting = 0; decoders.get(id)?.send({ band: band(), db: +loud.value }); };
+      loud.addEventListener("input", () => { held = Date.now(); say(); if (!waiting) waiting = setTimeout(sendLevel, 150); });
+      loud.addEventListener("change", () => { held = Date.now(); say(); sendLevel(); });
+      const source = () => (radio() ? `api/rtty/${encodeURIComponent(radio())}/1?sound=true` : "");
+      function got(m) {
+        if (m.levels) d.levels = m.levels; else d.heard = m.reading;
+        views.get(id)?.changed?.();
+      }
+      let shown = null;
+      function show() {
+        const x = decoders.get(id), now = d.heard, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", says = x?.says || "Received text appears here. Tune a station so that its tones are at 2125 and 2295 Hz";
+        const low = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+        // Drawn anew only if it changed: it can be selected.
+        if (shown !== (text || says) && !(shown && String(getSelection()) && box.contains(getSelection().anchorNode))) {
+          shown = text || says;
+          words.replaceChildren(...(text ? text.split(" ").flatMap((w) => {
+            const call = w.replace(/[^A-Z0-9/]/g, "");
+            // At least a letter and a digit with a letter after it.
+            if (!ctx.enabled || !/^(?=.*[A-Z])[A-Z0-9]+\d[A-Z]+(\/[A-Z0-9]+)?$|^[A-Z0-9]+\/[A-Z0-9]*\d[A-Z]+$/.test(call) || call.length < 3) return [w + " "];
+            const b = el("b", "", w);
+            b.title = `Take ${call} as the callsign`;
+            b.addEventListener("click", () => { if (!editor) callChosen(call, radio()); });
+            return [b, " "];
+          }) : [says]));
+          if (low) box.scrollTop = box.scrollHeight;
+        }
+        box.classList.toggle("empty", !text);
+        info.textContent = text ? `${now.snr} dB` : "";
+        if (levels && Date.now() - held > 1000) { loud.value = levels[band()] ?? levels[""] ?? -6; say(); }
+        const at = (k) => state("tx.meter." + k), parts = [], alc = at("alc"), w = at("power"), swr = at("swr");
+        if (state("tx.ptt") === true) {
+          if (w !== undefined) parts.push(`${(+w).toFixed(w < 10 ? 1 : 0)} W`);
+          if (alc !== undefined) parts.push(`ALC ${Math.round(alc)} %`);
+          if (swr !== undefined) parts.push(`SWR ${(+swr).toFixed(1)}`);
+        }
+        meters.textContent = parts.join(" · ");
+        meters.classList.toggle("bad", alc > 30);
+      }
+      if (!editor && !decoders.has(id)) ft8Decoder(id, source, got, () => views.get(id)?.changed?.(), () => {});
+      return { el: box, level, show };
+    }
+    const heard = rtty && teletype();
+    if (heard) { head.after(heard.el); tools.after(heard.level); }
     const why = (r) => (r?.status === 403 ? "Your account may not transmit" : r?.data?.message || "No answer from ShackHub");
     const his = () => call.value.trim().toUpperCase();
 
@@ -1984,20 +2049,20 @@ const panels = (() => {
     async function out(what) {
       if (editor || !ctx.enabled || !radio()) return false;
       if (/\{call\}/.test(what) && !his()) { tell("Type a callsign first", true); call.focus(); return false; }
-      const t = what.replaceAll("{call}", his()).replaceAll("{rst}", rst.value.trim());
-      const r = await set("cw.send", t);
+      const t = what.replaceAll("{call}", his()).replaceAll("{rst}", rst.value.trim()).replaceAll("{nr}", nr.value.trim());
+      const r = await set(rtty ? "rtty.send" : "cw.send", t);
       if (!r?.ok) { tell("Not sent: " + why(r), true); return false; }
       const all = t.replaceAll("{mycall}", app.profile?.station?.call ?? "").trim().toUpperCase();
-      tell("Sent to the radio: " + all);
+      tell(rtty ? "" : "Sent to the radio: " + all);
       keep([{ text: all, at: Date.now() }, ...sent.filter((s) => s.text !== all)].slice(0, 20));
       return true;
     }
     async function halt() {
       if (editor || !ctx.enabled) return;
-      const r = await set("tx.cw", false);
+      const r = await (rtty ? set("rtty.halt", true) : set("tx.cw", false));
       tell(r?.ok ? "Stopped" : "Not stopped: " + why(r), !r?.ok);
     }
-    const list = c.messages?.length ? c.messages : cwMessages;
+    const list = c.messages?.length ? c.messages : rtty ? rttyMessages : cwMessages;
     tools.append(...list.map((m, i) => {
       const b = el("button", "", m.name);
       b.type = "button";
@@ -2032,27 +2097,34 @@ const panels = (() => {
       if (editor) return;
       if (!his()) { tell("Type a callsign first", true); return call.focus(); }
       const r = rst.value.trim().toUpperCase().replaceAll("N", "9");
-      logDialog(radio(), { call: his(), rst_sent: r }, d.began, () => { call.value = d.call = ""; d.began = undefined; });
+      logDialog(radio(), { call: his(), rst_sent: r, ...(rtty && { mode: "RTTY" }) }, d.began, () => {
+        call.value = d.call = "";
+        d.began = undefined;
+        const n = nr.value.trim();
+        if (/^\d+$/.test(n)) nr.value = d.nr = String(+n + 1).padStart(n.length, "0");
+      });
     });
     let noted = "";
     function draw() {
-      const hz = state("rx1.vfo.a.freq"), mode = state("rx1.mode"), x = kind(), on = String(state("tx.cw") ?? "") === "true" || state("tx.cw") === true;
+      const hz = state("rx1.vfo.a.freq"), mode = state("rx1.mode"), x = kind(), out = state("rtty.sending") || "", on = rtty ? !!out : String(state("tx.cw") ?? "") === "true" || state("tx.cw") === true;
       dial.textContent = [hz && fmtFreq(hz), mode].filter(Boolean).join(" ");
       e.classList.toggle("on", on);
       if (document.activeElement !== wpm) wpm.value = state(speed()) ?? "";
-      const can = x?.kind === "tci" || (x?.kind === "kenwood" && x.dialect === "yaesu");
-      const note = state("cw.note") || "";
-      if (note !== noted) { if (note || says.textContent === noted) tell(note, !!note); noted = note; }
-      if (radio() && !can) tell("ShackHub cannot send CW text with this radio", true);
+      const can = x?.kind === "tci" || (rtty ? !!x?.audio_out : x?.kind === "kenwood" && x.dialect === "yaesu");
+      const note = rtty ? out || state("rtty.note") || "" : state("cw.note") || "";
+      if (note !== noted) { if (note || says.textContent === noted) tell(note, !!note && !out); noted = note; }
+      if (radio() && !can) tell(rtty ? "This radio has no sound device for transmit audio yet. Choose one under Devices" : "ShackHub cannot send CW text with this radio", true);
+      heard?.show();
     }
     draw();
     showPast();
     return {
       el: e,
-      show: draw,
+      show() { if (rtty) decoders.get(id)?.check(); draw(); },
+      changed: draw,
       take(s, r) { if (r !== radio()) return; call.value = d.call = s; d.began = performance.now(); },
-      watches: (k) => k.startsWith("var.") || /\.(tx\.cw|cw\.(note|(macro_)?speed)|rx1\.(mode|vfo\.a\.freq))$/.test(k),
-      again: draw,
+      watches: (k) => k.startsWith("var.") || /\.(tx\.(cw|ptt|meter\.\w+)|rtty\.\w+|cw\.(note|(macro_)?speed)|rx1\.(mode|band|vfo\.a\.freq))$/.test(k),
+      again() { if (rtty) decoders.get(id)?.check(); draw(); },
     };
   }
   // The form for a QSO, filled in as far as known.
@@ -3138,7 +3210,7 @@ const panels = (() => {
     };
   }
 
-  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: skimmer, rtty_skimmer: skimmer, cw_keyer: cwKeyer, memories, rotator, antenna_switch: antennaSwitch, display, led };
+  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: skimmer, rtty_skimmer: skimmer, cw_keyer: cwKeyer, rtty_keyer: cwKeyer, memories, rotator, antenna_switch: antennaSwitch, display, led };
 
   // ---------------------------------------------------------- the keyboard
   // Controls can have keys of their own (`hotkey`, `key_up`, `key_down`).
@@ -3171,7 +3243,7 @@ const panels = (() => {
   // ---------------------------------------------------------- drawing
   function rights(maps, type) {
     const me = app.me || {};
-    const tx = ["microphone", "cw_keyer"].includes(type) || transmits(maps);
+    const tx = ["microphone", "cw_keyer", "rtty_keyer"].includes(type) || transmits(maps);
     if (!me.auth) return { tx, enabled: false, why: "Panels need a login" };
     if (me.role !== "operator" && me.role !== "admin") return { tx, enabled: false, why: "Your account may only watch" };
     if (tx && !me.tx) return { tx, enabled: false, why: "Your account may not transmit" };
@@ -3299,7 +3371,7 @@ const panels = (() => {
       const [x, y] = place.at, [w, h] = place.size || [1, 1];
       v.el.style.gridArea = `${y + 1} / ${x + 1} / span ${h} / span ${w}`;
       v.el.dataset.control = id;
-      if (!ctx.enabled && ["button", "switch", "knob", "fader", "selector", "band_map", "spectrum", "memories", "rotator", "antenna_switch", "microphone", "cw_keyer", "log_qso", "send_spot"].includes(c.type)) {
+      if (!ctx.enabled && ["button", "switch", "knob", "fader", "selector", "band_map", "spectrum", "memories", "rotator", "antenna_switch", "microphone", "cw_keyer", "rtty_keyer", "log_qso", "send_spot"].includes(c.type)) {
         v.el.classList.add("locked");
         v.el.title = ctx.why;
         if (c.type === "microphone") v.el.querySelectorAll("button, input").forEach((x) => { x.disabled = true; });
@@ -3326,6 +3398,7 @@ const panels = (() => {
     },
     spots,
     cwMessages,
+    rttyMessages,
     mic(m) {
       if (!mic || m.radio !== mic.radio) return;
       if (!m.on) return mic.stop(m.message);
