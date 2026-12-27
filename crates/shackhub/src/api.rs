@@ -2027,6 +2027,9 @@ async fn spectrum_session(
 struct SkimmerQuery {
     #[serde(default)]
     mirror: bool,
+    /// RTTY: look for unusual speeds and shifts too.
+    #[serde(default)]
+    others: bool,
     /// From the receive sound, also if there is a signal stream.
     #[serde(default)]
     sound: bool,
@@ -2052,7 +2055,8 @@ async fn rtty(
     headers: axum::http::HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    skimmer(api, Kind::Rtty, endpoint, rx, q, headers, upgrade)
+    let kind = Kind::Rtty { others: q.others };
+    skimmer(api, kind, endpoint, rx, q, headers, upgrade)
 }
 
 fn skimmer(

@@ -1762,7 +1762,7 @@ const panels = (() => {
     const rtty = c.type === "rtty_skimmer";
     const key = `${name}/${id}`, kept = { ...ft8Kept.get(key) }, seen = ft8Lists.get(key) || ft8Lists.set(key, { rows: [], signals: 0 }).get(key);
     const e = el("div", "pc pc-ft8 pc-cw" + (rtty ? " pc-rtty" : "")), head = el("div", "pc-head"), dial = el("span", "pc-value"), tools = el("div", "ft8-tools");
-    const run = el("button"), only = el("input"), just = el("label", "", "CQ only"), order = el("select"), count = el("span", "muted"), clear = el("button", "", "Clear");
+    const run = el("button"), only = el("input"), just = el("label", "", "CQ only"), order = el("select"), others = el("input"), more = el("label", "", "Other speeds"), count = el("span", "muted"), clear = el("button", "", "Clear");
     const list = el("div", "ft8-list"), says = el("p", "pc-says");
     run.type = clear.type = "button";
     only.type = "checkbox";
@@ -1772,7 +1772,11 @@ const panels = (() => {
     for (const [v, t] of [["hz", "By frequency"], ["new", "Newest first"], ["snr", "Strongest first"]]) order.append(new Option(t, v));
     order.value = kept.order || "hz";
     head.append(el("span", "pc-label", c.label ?? id), dial);
-    tools.append(run, order, just, count, clear);
+    others.type = "checkbox";
+    others.checked = !!kept.others;
+    more.title = "Also look for 50 and 75 baud, and for 425 and 850 Hz between the tones. Takes about three times the computing power. Hardly anyone sends like that";
+    more.prepend(others);
+    tools.append(run, order, just, ...(rtty ? [more] : []), count, clear);
     // What the tuned station sends, from a radio's receive sound.
     const along = el("div", "cw-along hidden"), alongText = el("bdo"), alongInfo = el("span");
     alongText.dir = "ltr";
@@ -1780,12 +1784,14 @@ const panels = (() => {
     e.append(head, tools, along, list, says);
     const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
     const state = (k) => { const r = rx(); return r && app.state.get(`radio.${r[1]}.rx${r[2]}.${k}`); };
-    const source = () => { const r = rx(); return r ? `api/${rtty ? "rtty" : "cw"}/${encodeURIComponent(r[1])}/${r[2]}?mirror=${!!c.mirror}` : ""; };
+    const source = () => { const r = rx(); return r ? `api/${rtty ? "rtty" : "cw"}/${encodeURIComponent(r[1])}/${r[2]}?mirror=${!!c.mirror}${rtty && kept.others ? "&others=true" : ""}` : ""; };
     // Radios with a mode for RTTY show the upper tone. In LSB it has to be
     // heard at 2125 Hz, as programs for RTTY expect it.
     const lsb = () => /^LSB|DIGL|DATA-L/i.test(state("mode") ?? ""), own = () => (rtty ? /RTTY|FSK/i : /^CW/i).test(state("mode") ?? "");
     // With reversed tones the other one is the upper tone on air.
     const place = (s, low) => Math.round((s.hz + (rtty && low ? (s.rtty?.reverse ? s.rtty.shift : 0) + rttySetup(rx()?.[1]).tone : 0)) / 10) * 10;
+    // Heard with a second radio, or while sending.
+    const mine = (s) => s.call === app.profile?.station?.call?.toUpperCase();
     async function tune(s) {
       const r = rx();
       if (editor || !ctx.enabled || !r || String(getSelection())) return;
@@ -1807,7 +1813,7 @@ const panels = (() => {
       list.replaceChildren(...rows.map((s) => {
         const d = el("div", "cw-row" + (s.cq ? " cq" : "") + (Math.abs(place(s, lsb()) - hz) < 100 ? " on" : ""));
         d.style.opacity = 1 - Math.min(0.55, s.age / 180);
-        const how = rtty ? rttyName(s.rtty) : "";
+        const how = [mine(s) && "you", rtty && rttyName(s.rtty)].filter(Boolean).join(", ");
         d.title = `${s.call}${how && `, ${how}`}, last heard ${s.age} s ago: ${s.text.trim()}`;
         // The end of what was sent is the news.
         const text = el("i"), last = el("bdo", "", s.text.trim());
@@ -1815,7 +1821,7 @@ const panels = (() => {
         text.append(last);
         d.append(el("span", "", (s.hz / 1000).toFixed(2)), el("b", "", s.call), ...(rtty ? [] : [el("span", "", `${s.wpm}`)]), el("span", "", `${s.snr}`), text);
         if (how) d.append(el("em", "", how));
-        d.addEventListener("click", () => tune(s));
+        if (mine(s)) d.classList.add("mine"); else d.addEventListener("click", () => tune(s));
         return d;
       }));
       if (rows.length) list.prepend(titles);
@@ -1826,12 +1832,12 @@ const panels = (() => {
     titles.append(el("span", "", "kHz"), el("b", "", "Call"), ...(rtty ? [] : [el("span", "", "WPM")]), el("span", "", "dB"), el("i", "", "Heard"));
     list.classList.toggle("can", ctx.enabled);
     function got(p) {
-      const mine = app.profile?.station?.call, now = Date.now();
+      const now = Date.now();
       // After "Clear" only those that were heard since. Ages are whole seconds.
-      seen.rows = p.stations.filter((s) => s.call !== mine && now - s.age * 1000 > (seen.cleared ?? 0) + 1000);
+      seen.rows = p.stations.filter((s) => now - s.age * 1000 > (seen.cleared ?? 0) + 1000);
       seen.signals = p.signals;
       seen.reading = p.reading;
-      for (const s of seen.rows) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? `RTTY ${rttyName(s.rtty)}`.trim() : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
+      for (const s of seen.rows) if (!mine(s)) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? `RTTY ${rttyName(s.rtty)}`.trim() : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
       dxNews++;
       views.get(id)?.fresh?.();
     }
@@ -1864,6 +1870,7 @@ const panels = (() => {
       fill();
     });
     only.addEventListener("change", () => { kept.cq = only.checked; ft8Kept.set(key, kept); fill(); });
+    others.addEventListener("change", () => { kept.others = others.checked; ft8Kept.set(key, kept); if (!editor) decoders.get(id)?.check(); });
     order.addEventListener("change", () => { kept.order = order.value; ft8Kept.set(key, kept); fill(); });
     clear.addEventListener("click", () => {
       if (editor) return;
@@ -2011,9 +2018,24 @@ const panels = (() => {
         if (m.levels) d.levels = m.levels; else d.heard = m.reading;
         views.get(id)?.changed?.();
       }
+      // ShackHub sends the last 400 characters again and again. After "Clear"
+      // only what came since is shown; a word that is still going on stays.
+      const clear = el("button", "rtty-clear", "Clear");
+      Object.assign(clear, { type: "button", title: "Clears the received text" });
+      clear.addEventListener("click", () => {
+        if (editor || !d.heard) return;
+        d.cleared = d.heard.text.replace(/\S+$/, "");
+        views.get(id)?.changed?.();
+      });
+      function since(text) {
+        const old = d.cleared ?? "";
+        for (let k = Math.min(old.length, text.length); k > 0 && k >= Math.min(12, old.length); k--) if (text.startsWith(old.slice(-k))) return text.slice(k);
+        d.cleared = ""; // all of it is new
+        return text;
+      }
       let shown = null;
       function show() {
-        const x = decoders.get(id), now = d.heard, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz`;
+        const x = decoders.get(id), now = d.heard && { ...d.heard, text: since(d.heard.text) }, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz`;
         const low = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
         // The last word may still be going on: half a callsign is no callsign.
         const whole = /\s$/.test(now?.text ?? ""), look = text ? text + (whole ? " " : "") : says;
@@ -2055,10 +2077,10 @@ const panels = (() => {
         meters.classList.toggle("bad", alc > 30);
       }
       if (!editor && !decoders.has(id)) ft8Decoder(id, source, got, () => views.get(id)?.changed?.(), () => {});
-      return { el: box, level, setup, show };
+      return { el: box, clear, level, setup, show };
     }
     const heard = rtty ? teletype() : null;
-    if (heard) { head.after(heard.el); tools.after(heard.level, heard.setup); }
+    if (heard) { dial.before(heard.clear); head.after(heard.el); tools.after(heard.level, heard.setup); }
     const why = (r) => (r?.status === 403 ? "Your account may not transmit" : r?.data?.message || "No answer from ShackHub");
     const his = () => call.value.trim().toUpperCase();
 

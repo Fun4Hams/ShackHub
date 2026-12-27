@@ -798,6 +798,7 @@ same page too.
   That takes 10 to 30 seconds, and keeps most wrong ones out. A callsign can still be
   wrong, so listen before you call. It goes away after three minutes of silence. **Clear**
   empties the list, and whoever still sends comes back.
+- **Your own callsign** is marked with "you", if you hear yourself with a second radio.
 - **It covers** the CW parts of the bands from 160 m to 70 cm, as far as the radio sends
   them: with 192 kHz that is all of it on most bands.
 - **It runs** only while a page has it on, in one thread. If the computer is too slow, the
@@ -879,8 +880,9 @@ So far it has only been tested with simulated stations, not on a real band.
 
 - **The frequency** is that of the upper tone (mark), as in DX clusters. Stations that send
   the tones the wrong way round are read as well.
-- **Other ways to send** are noticed: 50 and 75 baud, 425 and 850 Hz shift, and reversed
-  tones. They are written at the end of the line.
+- **Reversed tones** are noticed, and written at the end of the line. With **Other speeds**
+  on, so are 50 and 75 baud and 425 and 850 Hz shift. That takes about three times the
+  computing power, and hardly anyone sends like that, so it is off at first.
 - **A click** tunes the radio so that you hear the upper tone at 2125 Hz, as programs for
   RTTY expect it, and sets DIGL unless the radio is in LSB or DIGL already. Radios with a
   mode for RTTY are tuned to the upper tone itself. The way the station sends is set in
@@ -910,7 +912,7 @@ So far it has only been tested with a simulated radio, not on the air.
 
 - **What the tuned station sends** is at the top: tune so that its upper tone is at 2125 Hz, by
   a click in the **RTTY skimmer** for example. A click on a callsign fills it in, here and in
-  **Log QSO**.
+  **Log QSO**. **Clear** empties the text.
 - **Stop** ends it at once. So does Escape, and PTT off.
 - **Messages and what you sent** work as in [CW sending](#cw-sending). `{nr}` is the number in
   **Nr**, for contests. It counts up when the QSO is logged.

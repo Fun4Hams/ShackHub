@@ -25,7 +25,10 @@ use tokio::sync::oneshot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Cw,
-    Rtty,
+    /// Whether to look for unusual speeds and shifts too.
+    Rtty {
+        others: bool,
+    },
 }
 
 /// The address, the receiver, what to read, and whether left and right are swapped.
@@ -49,21 +52,21 @@ impl Kind {
     fn skimmer(self, rate: u32, mirror: bool) -> Box<dyn Skimmer> {
         match self {
             Self::Cw => Box::new(CwSkimmer::new(rate, mirror)),
-            Self::Rtty => Box::new(RttySkimmer::new(rate, mirror)),
+            Self::Rtty { others } => Box::new(RttySkimmer::new(rate, mirror, others)),
         }
     }
 
     fn sound(self, rate: u32) -> Box<dyn Skimmer> {
         match self {
             Self::Cw => Box::new(CwSkimmer::sound(rate)),
-            Self::Rtty => Box::new(RttySkimmer::sound(rate)),
+            Self::Rtty { others } => Box::new(RttySkimmer::sound(rate, others)),
         }
     }
 
     fn no_band(self) -> &'static str {
         match self {
             Self::Cw => "There is no CW band where the radio is tuned",
-            Self::Rtty => "There is no RTTY band where the radio is tuned",
+            Self::Rtty { .. } => "There is no RTTY band where the radio is tuned",
         }
     }
 }
@@ -221,12 +224,12 @@ fn place(
     let lower = match mode.as_str() {
         "CW" | "CWU" | "CW-U" | "USB" | "DIGU" | "DATA-U" | "USB-D" | "PKTUSB" => false,
         "CWL" | "CW-L" | "CWR" | "CW-R" | "LSB" | "DIGL" | "DATA-L" | "LSB-D" | "PKTLSB" => true,
-        "RTTYL" if kind == Kind::Rtty => true,
-        "RTTYU" if kind == Kind::Rtty => false,
+        "RTTYL" if kind != Kind::Cw => true,
+        "RTTYU" if kind != Kind::Cw => false,
         _ => {
             return Err(match kind {
                 Kind::Cw => NO_CW,
-                Kind::Rtty => NO_RTTY,
+                Kind::Rtty { .. } => NO_RTTY,
             })
         }
     };
@@ -236,7 +239,7 @@ fn place(
         "RT" => Some(rtty::MARK),
         _ => None,
     };
-    if kind == Kind::Rtty && mode.starts_with("CW") {
+    if kind != Kind::Cw && mode.starts_with("CW") {
         return Err(NO_RTTY);
     }
     Ok(Some(Place { dial, pitch, lower }))
@@ -347,7 +350,12 @@ mod tests {
         at("tx.ptt", Value::Bool(false)).unwrap_err();
         let mut rtty = |mode: &str| {
             state.insert("radio.x.rx1.mode".into(), Value::Text(mode.into()));
-            place(Kind::Rtty, &state, "radio.x", "radio.x.rx1")
+            place(
+                Kind::Rtty { others: false },
+                &state,
+                "radio.x",
+                "radio.x.rx1",
+            )
         };
         let digl = Place { lower: true, ..usb };
         assert_eq!(rtty("DIGL"), Ok(Some(digl)));
@@ -382,7 +390,7 @@ mod tests {
     fn says_when_there_is_no_band() {
         for (kind, there, not) in [
             (Kind::Cw, 7_005_000.0, 7_150_000.0),
-            (Kind::Rtty, 7_080_000.0, 7_190_000.0),
+            (Kind::Rtty { others: false }, 7_080_000.0, 7_190_000.0),
         ] {
             assert_eq!(listen(kind, there), (0, ""));
             assert_eq!(listen(kind, not), (0, kind.no_band()));

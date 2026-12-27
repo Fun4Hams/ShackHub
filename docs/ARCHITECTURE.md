@@ -421,8 +421,8 @@ ends `tx.cw` when the radio stops transmitting, or after the expected time.
 TCI gets `cw_macros` and `cw_macros_stop`, the FTX-1 `KM5…;KY05;` and `KY00;`.
 
 An `rtty_skimmer` control does for RTTY what `cw_skimmer` does for CW, with `GET /api/rtty/{endpoint}/{receiver}`,
-without `wpm`. `rtty_skimmer.rs` looks for two tones 170, 425 or 850 Hz apart, once for each of
-45.45, 50 and 75 baud, and `rtty.rs` finds the most likely characters. If several read the same
+without `wpm`. `rtty_skimmer.rs` looks for two tones 170 Hz apart with 45.45 baud, with
+`?others=true` for 170, 425 and 850 Hz at each of 45.45, 50 and 75 baud, and `rtty.rs` finds the most likely characters. If several read the same
 signal, the one that is most sure counts; each station has the result in `rtty`. `skimmer.rs` has what both share: cutting the band into slices, measuring
 the noise, and telling from the text who is sending. With `?sound=true`, and for radios without
 IQ data, it reads the receive audio instead and also sends the text of the tuned station.

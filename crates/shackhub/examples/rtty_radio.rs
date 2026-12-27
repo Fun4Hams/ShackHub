@@ -54,7 +54,7 @@ fn frame(kind: u32, length: usize, samples: &[f32]) -> Message {
 
 /// What was transmitted, as text.
 fn read(sound: &[f32]) -> String {
-    let mut k = RttySkimmer::sound(RATE);
+    let mut k = RttySkimmer::sound(RATE, false);
     k.set_up(setup());
     let place = Place {
         dial: 14_085_000.0,

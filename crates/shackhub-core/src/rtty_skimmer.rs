@@ -107,22 +107,28 @@ pub struct RttySkimmer {
 
 impl RttySkimmer {
     /// `mirror`: the radio sends the frequencies the wrong way round.
-    pub fn new(rate: u32, mirror: bool) -> Self {
-        Self::of(|cut| Band::new(cut, rate, mirror))
+    /// `others`: also look for unusual speeds and shifts, which takes about
+    /// three times as long.
+    pub fn new(rate: u32, mirror: bool, others: bool) -> Self {
+        Self::of(others, |cut| Band::new(cut, rate, mirror))
     }
 
     /// For the receive sound of a radio, see `push_sound`.
-    pub fn sound(rate: u32) -> Self {
-        let mut s = Self::of(|cut| Band::audio(cut, rate));
+    pub fn sound(rate: u32, others: bool) -> Self {
+        let mut s = Self::of(others, |cut| Band::audio(cut, rate));
         s.tune_along();
         s
     }
 
-    fn of(make: impl Fn(Cut) -> Band) -> Self {
+    fn of(others: bool, make: impl Fn(Cut) -> Band) -> Self {
         let setup = Setup::default();
-        let reads = |baud| Reads::new(&Setup { baud, ..setup }, &NOTICED, &make);
+        let kinds = if others { NOTICED.len() } else { 1 };
+        let reads = |baud: &f64| {
+            let baud = *baud;
+            Reads::new(&Setup { baud, ..setup }, &NOTICED[..kinds], &make)
+        };
         RttySkimmer {
-            all: SPEEDS.map(reads).into(),
+            all: SPEEDS[..kinds].iter().map(reads).collect(),
             along: None,
             setup,
             heard: Heard::default(),
@@ -148,6 +154,8 @@ impl RttySkimmer {
             .filter(|(_, t)| t.swapped.is_some())
             .map(|(k, t)| (k, t.hz, t.shift, t.good))
             .collect();
+        // In doubt it is what nearly everyone uses.
+        let favor = |k: usize| if k == 0 { 1.15 } else { 1.0 };
         // With 50 baud a strong signal of 45 can be read as well. So it counts
         // only if the usual speed was tried, and is worse.
         let usual = self.all[0].tracks.iter();
@@ -165,7 +173,7 @@ impl RttySkimmer {
                     || known.iter().any(|(other, hz, shift, good)| {
                         let on = |x: f64| (x - hz).abs() < 40.0 || (x - hz - shift).abs() < 40.0;
                         (*other, *shift) != (k, t.shift)
-                            && *good > t.good
+                            && good * favor(*other) > t.good * favor(k)
                             && (on(t.hz) || on(t.hz + t.shift))
                     });
             }
@@ -537,7 +545,12 @@ impl Track {
             self.swapped = Some(swapped);
             // Much noise is no reason to be sure of anything.
             let sure: f32 = codes.iter().map(|c| c.sure.clamp(-5.0, 20.0)).sum();
-            self.good = 0.6 * self.good + 0.4 * sure / done as f32;
+            let sure = sure / done as f32;
+            self.good = if self.good == 0.0 {
+                sure
+            } else {
+                0.85 * self.good + 0.15 * sure
+            };
             if good >= 6 {
                 let mut both: Vec<f32> = low.iter().zip(high).map(|(a, b)| a.max(*b)).collect();
                 let k = both.len() * 3 / 4;
@@ -641,8 +654,18 @@ mod tests {
     }
 
     fn listen(rate: u32, center: f64, seconds: usize, all: &[Sender]) -> RttySkimmer {
+        listen_for(true, rate, center, seconds, all)
+    }
+
+    fn listen_for(
+        others: bool,
+        rate: u32,
+        center: f64,
+        seconds: usize,
+        all: &[Sender],
+    ) -> RttySkimmer {
         let s = band(rate, center, seconds, all);
-        let mut k = RttySkimmer::new(rate, false);
+        let mut k = RttySkimmer::new(rate, false, others);
         let began = std::time::Instant::now();
         for c in s.chunks(2048) {
             k.push(c.to_vec(), center);
@@ -744,7 +767,7 @@ mod tests {
     }
 
     fn hear(place: Place, sound: &[f32]) -> RttySkimmer {
-        let mut k = RttySkimmer::sound(24_000);
+        let mut k = RttySkimmer::sound(24_000, true);
         for c in sound.chunks(600) {
             k.push_sound(&mut c.iter().copied(), place);
         }
@@ -916,6 +939,11 @@ mod tests {
             assert!((x.hz - y.hz).abs() < 15.0, "{x:?}");
         }
         assert!(k.signals() >= all.len());
+        // Without the others, shift and speed are not told apart.
+        let k = listen_for(false, 96_000, 14_090_000.0, 45, &all);
+        let usual = |x: &Station| x.rtty.is_some_and(|s| (s.baud, s.shift) == (45.45, 170.0));
+        assert!(k.stations().iter().any(|x| x.call == "PA3AAA"));
+        assert!(k.stations().iter().all(usual));
     }
 
     /// The tuned station is read as it was set, whatever that is.
@@ -933,7 +961,7 @@ mod tests {
                 sound.resize(sound.len() + 60_000, 0.0);
                 let mut seed = 5;
                 sound.iter_mut().for_each(|s| *s += noise(&mut seed) * 0.02);
-                let mut k = RttySkimmer::sound(24_000);
+                let mut k = RttySkimmer::sound(24_000, true);
                 k.set_up(how);
                 for c in sound.chunks(600) {
                     k.push_sound(&mut c.iter().copied(), LSB);
