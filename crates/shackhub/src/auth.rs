@@ -164,8 +164,8 @@ pub fn needed_role(method: &Method, path: &str) -> Role {
             | "host" | "me",
         ) if rest != "profile/yaml" => Role::Viewer,
         (false, "state") if *method == Method::PUT => Role::Operator,
-        // Storing a frequency is part of operating a radio.
-        (false, "memories") => Role::Operator,
+        // Storing a frequency or a direction is part of operating a radio.
+        (false, "memories" | "directions") => Role::Operator,
         // Logging QSOs too, and it uses the callbook accounts.
         (_, "qsos") | (true, "callbook") => Role::Operator,
         (_, "spots") => Role::Operator,
@@ -277,6 +277,8 @@ mod tests {
         assert_eq!(needed_role(&get, "/api/rtty/sdr/1"), Role::Viewer);
         assert_eq!(needed_role(&get, "/api/sound-devices"), Role::Admin);
         let store = needed_role(&Method::PUT, "/api/memories/FT8");
+        assert_eq!(store, Role::Operator);
+        let store = needed_role(&Method::DELETE, "/api/directions/Japan");
         assert_eq!(store, Role::Operator);
         assert_eq!(needed_role(&Method::PUT, "/api/region"), Role::Admin);
         assert_eq!(needed_role(&get, "/api/profile"), Role::Viewer);

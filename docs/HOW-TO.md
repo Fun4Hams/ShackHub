@@ -199,6 +199,10 @@ sync:
 
 ## Turn the antenna with a button
 
+On a panel, the **Rotator** compass has favorites: **+ Save** keeps the current
+heading under a name, and a click turns there. The panel editor offers the compass
+once a rotator is set up under **Devices**. A button on a controller:
+
 ```yaml
 mappings:
   - name: Beam to Japan

@@ -3183,7 +3183,72 @@ const panels = (() => {
     stop.disabled = !(ctx.enabled && ctx.maps.length);
     stop.addEventListener("click", () => { cancel(); input(id, { choose: "stop" }); });
     foot.append(says, stop);
-    e.append(head, svg, foot);
+    const deg = (v) => `${Math.round(v) % 360}°`;
+    // Favorite directions: a click turns there; while changing, it opens one.
+    const works = ctx.enabled && ctx.maps.length > 0, chips = el("div", "pc-chips"), form = el("form", "hidden"), marks = [];
+    const stored = Object.entries(app.profile?.directions || {}).sort(([a, x], [b, y]) => x - y || a.localeCompare(b));
+    let changing = false;
+    const small = (text, run, cls = "") => {
+      const b = el("button", "small " + cls, text);
+      b.type = "button";
+      b.addEventListener("click", run);
+      return b;
+    };
+    const close = () => { form.classList.add("hidden"); for (const n of [svg, foot, chips]) n.classList.remove("hidden"); };
+    function ask(name) { // no name: store a new one
+      const old = name !== undefined, title = el("input"), to = el("input"), bad = el("small", "bad"), line = el("div", "pc-actions");
+      Object.assign(title, { maxLength: 40, value: name ?? "", placeholder: "Name, such as Japan", autocomplete: "off" });
+      title.setAttribute("aria-label", "Name of the direction");
+      Object.assign(to, { type: "number", min: 0, max: 360, step: 1, value: old ? app.profile.directions[name] : heading === undefined ? "" : Math.round(heading) % 360 });
+      to.setAttribute("aria-label", "Heading in degrees");
+      const act = async (method, n, body) => {
+        const r = await api(method, "/api/directions/" + encodeURIComponent(n), body);
+        if (r.ok && r.data?.ok) { close(); refreshProfile(); } else bad.textContent = r.data?.message || "It could not be saved.";
+      };
+      form.onsubmit = (ev) => {
+        ev.preventDefault();
+        const n = title.value.trim();
+        if (!n) { bad.textContent = "Give it a name."; return; }
+        if (to.value === "") { bad.textContent = "Type a heading."; return; }
+        act("PUT", n, { heading: Number(to.value), ...(old ? { was: name } : {}) });
+      };
+      line.append(el("button", "small primary", "Save"));
+      if (old) line.append(small("Delete", () => act("DELETE", name), "danger"));
+      line.append(small("Cancel", close));
+      const pair = el("label", "", "Heading in degrees");
+      pair.append(to);
+      form.replaceChildren(title, pair, line, bad);
+      form.classList.remove("hidden");
+      for (const n of [svg, foot, chips]) n.classList.add("hidden");
+      title.focus();
+      title.select();
+    }
+    for (const [name, h] of stored) {
+      const b = small(name, () => {
+        if (changing) return ask(name);
+        if (reaches(h)) input(id, { choose: String(h) }); else problem(`The rotator can't point to ${deg(h)}.`);
+      });
+      b.title = deg(h);
+      b.disabled = !works;
+      chips.append(b);
+      marks.push([b, h]);
+    }
+    if (works) {
+      const add = small("+ Save", () => ask(), "quiet");
+      add.title = "Save the current heading as a favorite";
+      chips.append(add);
+      if (stored.length) {
+        const change = small("Change", () => {
+          changing = !changing;
+          change.textContent = changing ? "Done" : "Change";
+          chips.classList.toggle("changing", changing);
+          paint();
+        }, "quiet");
+        change.title = "Rename a favorite, change its heading or delete it";
+        chips.append(change);
+      }
+    }
+    e.append(head, svg, foot, ...(chips.childElementCount ? [chips] : []), form);
 
     // The rotator this control turns, e.g. radio.rotor.rot
     const base = () => (ctx.maps[0]?.action?.set?.key ?? "")
@@ -3192,7 +3257,6 @@ const panels = (() => {
       const v = app.state.get(`${base()}.${k}`);
       return v === undefined || v === "" || !Number.isFinite(+v) ? undefined : +v;
     };
-    const deg = (v) => `${Math.round(v) % 360}°`;
     const NAMES = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
     const turn = (n, v) => {
       n.classList.toggle("hidden", v === undefined);
@@ -3211,7 +3275,8 @@ const panels = (() => {
       turn(target, off > 2 ? to : undefined);
       turn(aim, aimed ?? undefined);
       value.textContent = heading === undefined ? "–" : `${deg(heading)} ${NAMES[Math.round(heading / 45) % 8]}`;
-      says.textContent = aimed !== null ? (reaches(aimed) ? `Turn to ${deg(aimed)}` : `Can't reach ${deg(aimed)}`)
+      for (const [b, h] of marks) b.classList.toggle("on", !changing && to !== undefined && Math.abs(((to - h + 540) % 360) - 180) < 1);
+      says.textContent = changing ? "Click a favorite to change it" : aimed !== null ? (reaches(aimed) ? `Turn to ${deg(aimed)}` : `Can't reach ${deg(aimed)}`)
         : moving && off > 2 ? `Turning to ${deg(to)}` : moving ? "Turning" : up && Math.round(up) ? `Elevation ${Math.round(up)}°` : "";
       stop.classList.toggle("danger", moving);
       const lo = now("min_az"), hi = now("max_az");
@@ -3454,7 +3519,7 @@ const panels = (() => {
     const names = Object.keys(list);
     if (!list[name] && !(only && names.length)) { letGo(); silence(); name = names[0] ?? null; }
     const me = app.me || {}, kind = screenKind();
-    const key = JSON.stringify([name, kind, list[name]?.surface, list[name]?.mappings, list[name]?.feedback, app.profile?.memories, app.profile?.iaru_region, names, me.auth, me.role, me.tx]);
+    const key = JSON.stringify([name, kind, list[name]?.surface, list[name]?.mappings, list[name]?.feedback, app.profile?.memories, app.profile?.directions, app.profile?.iaru_region, names, me.auth, me.role, me.tx]);
     if (key === drawn) { for (const id of views.keys()) apply(id); return; }
     letGo();
     drawn = key;

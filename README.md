@@ -772,7 +772,9 @@ changes until you press **Save**.
 - **Memories:** stores frequency, mode and filter under a name and recalls
   them on any of your radios.
 - **Rotator:** a compass for a rotctld rotator. Click or drag to a direction
-  and let go to turn there; **Stop** stops.
+  and let go to turn there; **Stop** stops. **+ Save** keeps the current heading
+  as a favorite, and a click on a favorite turns there. **Change** renames or
+  deletes one. All rotators share the favorites.
 - **Antenna switch:** radios against antennas, for any number of both; a click
   connects. An antenna goes to one radio at a time. Add the switch under
   **Devices** first, see [Antenna switches](#antenna-switches).

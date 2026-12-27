@@ -82,6 +82,9 @@ pub struct Profile {
     /// radio: `radio.x.rx1.memory` is the one in use, setting it recalls one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub memories: BTreeMap<String, Memory>,
+    /// Favorite directions of the rotator compass: name → heading in degrees.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub directions: BTreeMap<String, f64>,
     /// Web UI accounts. None: the web UI is open to everyone who can reach
     /// it. Never serialized, so password hashes do not reach the page.
     #[serde(default, skip_serializing)]
@@ -162,17 +165,7 @@ pub struct Memory {
 impl Memory {
     /// What is wrong with a memory, if anything.
     pub fn check(&self, name: &str) -> Result<(), String> {
-        // Names travel through `{value}` templates.
-        if name.trim() != name
-            || name.is_empty()
-            || name.chars().count() > 40
-            || name.starts_with('=')
-            || name.chars().any(|c| c.is_control() || "{}$".contains(c))
-        {
-            return Err(format!(
-                "memory '{name}': a name has 1 to 40 characters, without {{ }} and $"
-            ));
-        }
+        check_name("memory", name)?;
         if !(self.freq.is_finite() && self.freq > 0.0) {
             return Err(format!("memory '{name}': freq must be a frequency in Hz"));
         }
@@ -181,6 +174,33 @@ impl Memory {
         }
         Ok(())
     }
+}
+
+/// Whether people can give this name to a memory or a direction.
+fn check_name(what: &str, name: &str) -> Result<(), String> {
+    // Names travel through `{value}` templates.
+    if name.trim() != name
+        || name.is_empty()
+        || name.chars().count() > 40
+        || name.starts_with('=')
+        || name.chars().any(|c| c.is_control() || "{}$".contains(c))
+    {
+        return Err(format!(
+            "{what} '{name}': a name has 1 to 40 characters, without {{ }} and $"
+        ));
+    }
+    Ok(())
+}
+
+/// What is wrong with a favorite direction, if anything.
+pub fn check_direction(name: &str, heading: f64) -> Result<(), String> {
+    check_name("direction", name)?;
+    if !(0.0..=360.0).contains(&heading) {
+        return Err(format!(
+            "direction '{name}': the heading must be 0 to 360 degrees"
+        ));
+    }
+    Ok(())
 }
 
 /// A web UI account: `deti: { password: "$argon2id$…", role: admin, tx: true }`.
@@ -1923,6 +1943,8 @@ impl Profile {
         }
         self.check_antenna_ports(&mut errors);
         errors.extend(self.memories.iter().filter_map(|(n, m)| m.check(n).err()));
+        let directions = self.directions.iter();
+        errors.extend(directions.filter_map(|(n, h)| check_direction(n, *h).err()));
         for (i, m) in self.mappings.iter().enumerate() {
             let label = m
                 .name
