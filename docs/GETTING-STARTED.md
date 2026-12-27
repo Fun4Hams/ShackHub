@@ -121,6 +121,8 @@ it.
 - [README](../README.md): several radios, sync, formulas, band
   automations, loggers, Wavelog, HTTP and smart-home switches, accounts,
   remote access with HTTPS.
+- [HOW-TO.md](HOW-TO.md): "How do I …?", with examples to copy.
+- [PROFILE.md](PROFILE.md): every setting of the profile file, with examples.
 - [COMMANDS.md](COMMANDS.md): every key, and how to add your own commands.
 - [CONTROLLERS.md](CONTROLLERS.md): controllers and their profiles.
 - [examples/](../examples): complete profiles to start from.

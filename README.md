@@ -29,6 +29,8 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
 > The profile format is
 > stable (`version: 1`); later releases update older profiles by themselves.
 > New here? Start with [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md).
+> Short answers with examples to copy are in [docs/HOW-TO.md](docs/HOW-TO.md),
+> every setting is in [docs/PROFILE.md](docs/PROFILE.md).
 
 ## What it does
 
