@@ -787,7 +787,8 @@ same page too.
 
 - **A callsign appears** when it was read twice and came after DE, CQ, TEST or the like.
   That takes 10 to 30 seconds, and keeps most wrong ones out. A callsign can still be
-  wrong, so listen before you call. It goes away after three minutes of silence.
+  wrong, so listen before you call. It goes away after three minutes of silence. **Clear**
+  empties the list, and whoever still sends comes back.
 - **It covers** the CW parts of the bands from 160 m to 70 cm, as far as the radio sends
   them: with 192 kHz that is all of it on most bands.
 - **It runs** only while a page has it on, in one thread. If the computer is too slow, the

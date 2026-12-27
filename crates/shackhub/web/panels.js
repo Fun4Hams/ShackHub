@@ -1559,9 +1559,9 @@ const panels = (() => {
     const rtty = c.type === "rtty_skimmer";
     const key = `${name}/${id}`, kept = { ...ft8Kept.get(key) }, seen = ft8Lists.get(key) || ft8Lists.set(key, { rows: [], signals: 0 }).get(key);
     const e = el("div", "pc pc-ft8 pc-cw" + (rtty ? " pc-rtty" : "")), head = el("div", "pc-head"), dial = el("span", "pc-value"), tools = el("div", "ft8-tools");
-    const run = el("button"), only = el("input"), just = el("label", "", "CQ only"), order = el("select"), count = el("span", "muted");
+    const run = el("button"), only = el("input"), just = el("label", "", "CQ only"), order = el("select"), count = el("span", "muted"), clear = el("button", "", "Clear");
     const list = el("div", "ft8-list"), says = el("p", "pc-says");
-    run.type = "button";
+    run.type = clear.type = "button";
     only.type = "checkbox";
     only.checked = !!kept.cq;
     just.prepend(only);
@@ -1569,7 +1569,7 @@ const panels = (() => {
     for (const [v, t] of [["hz", "By frequency"], ["new", "Newest first"], ["snr", "Strongest first"]]) order.append(new Option(t, v));
     order.value = kept.order || "hz";
     head.append(el("span", "pc-label", c.label ?? id), dial);
-    tools.append(run, order, just, count);
+    tools.append(run, order, just, count, clear);
     e.append(head, tools, list, says);
     const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
     const state = (k) => { const r = rx(); return r && app.state.get(`radio.${r[1]}.rx${r[2]}.${k}`); };
@@ -1614,7 +1614,8 @@ const panels = (() => {
     list.classList.toggle("can", ctx.enabled);
     function got(p) {
       const mine = app.profile?.station?.call, now = Date.now();
-      seen.rows = p.stations.filter((s) => s.call !== mine);
+      // After "Clear" only those that were heard since. Ages are whole seconds.
+      seen.rows = p.stations.filter((s) => s.call !== mine && now - s.age * 1000 > (seen.cleared ?? 0) + 1000);
       seen.signals = p.signals;
       for (const s of seen.rows) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? "RTTY" : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
       dxNews++;
@@ -1642,6 +1643,15 @@ const panels = (() => {
     });
     only.addEventListener("change", () => { kept.cq = only.checked; ft8Kept.set(key, kept); fill(); });
     order.addEventListener("change", () => { kept.order = order.value; ft8Kept.set(key, kept); fill(); });
+    clear.addEventListener("click", () => {
+      if (editor) return;
+      for (const s of seen.rows) near.delete(s.call);
+      seen.rows = [];
+      seen.cleared = Date.now();
+      dxNews++;
+      fill();
+      draw();
+    });
     if (kept.on && !editor && !decoders.has(id)) start();
     fill();
     draw();
