@@ -235,6 +235,46 @@ Band names come from `band list`. The ports are read every `poll_ms` (500 ms)
 and after each change. Raw commands are sent without the `C<n>|` prefix, e.g.
 `raw: { endpoint: ag, command: "output set 1 state=1" }`.
 
+## MQTT broker (`kind: mqtt`)
+
+```yaml
+shack:
+  kind: mqtt
+  url: "mqtt://192.168.1.10:1883"
+  # username: … / password: …
+  subscribe: ["shack/antenna/state", "shack/rotor/#"]   # + and # are wildcards
+```
+
+In the web UI the topics are under **Devices → Edit → Topics to read**, one
+per line.
+
+| Message | Key and value |
+|---|---|
+| `shack/antenna/state` `2` | `mqtt.shack.shack.antenna.state` = 2 |
+| `shack/amp/power` `ON` | `mqtt.shack.shack.amp.power` = true (`ON`, `OFF`, `true` and `false` are switches) |
+| `shack/rotor` `{"az": 270, "moving": false}` | `mqtt.shack.shack.rotor.az` = 270, `mqtt.shack.shack.rotor.moving` = false |
+
+The key is `mqtt.`, the name of the endpoint, and the topic with `.` for `/`.
+It exists from the first message on; the **State** tab lists it. A value is
+there right after the start only if the sender retains it.
+
+Use such a key like any other: enter it at a **Display**, **LED** or meter of a
+panel, or in the feedback of a controller:
+
+```yaml
+feedback:
+  - key: "mqtt.shack.shack.antenna.state"        # light while antenna 1 is on
+    output: { surface: xtouch1, led: { cc: 20, on_when: "mqtt.shack.shack.antenna.state == 1" } }
+  - text: "ANT {mqtt.shack.shack.antenna.state:int}"
+    output: { surface: xtouch1, display: lcd }
+```
+
+To send, use the action **Publish MQTT**
+(`mqtt_publish: { endpoint: shack, topic: "shack/antenna/set", payload: "1" }`).
+Setting a key `mqtt.shack.…` publishes the value too, to the topic of that key.
+To mirror the radio to MQTT and take commands from there, see the
+[bridge](ARCHITECTURE.md#37-mqtt-bridge-state--mqtt).
+
 ## Antenna switch over MQTT or HTTP (`kind: antenna_switch`)
 
 Any switch, any number of radio ports and antennas:

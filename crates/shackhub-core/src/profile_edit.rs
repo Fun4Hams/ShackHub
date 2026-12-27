@@ -2,7 +2,10 @@
 //! Text edits of a profile file that keep the user's comments and layout:
 //! add a mapping (e.g. from MIDI-learn) or remove one by name.
 
-use crate::config::{Action, Feedback, Mapping, Memory, Profile, PskReporter, Qrz, Station};
+use crate::config::{
+    Action, Automation, Feedback, Mapping, Memory, Profile, PskReporter, Qrz, Safety, Station,
+    SyncRule,
+};
 use serde_json::Value as Json;
 
 /// One mapping as a YAML list item in compact flow style:
@@ -661,9 +664,178 @@ fn replace_feedback(text: &str, index: usize, f: &Feedback) -> Result<String, St
     Ok(s)
 }
 
+/// The lists of rules the web UI edits: `feedback`, `automations`, `sync`.
+/// They have no names, so a rule is found by its number, and by what it was.
+fn rule_order(section: &str) -> Result<&'static [&'static str], String> {
+    match section {
+        "feedback" => Ok(&["key", "text", "when", "output"]),
+        "automations" => Ok(&["name", "on", "is", "when", "do"]),
+        "sync" => Ok(&["from", "to", "keys", "when", "map", "formula"]),
+        _ => Err(format!("no rules in '{section}'")),
+    }
+}
+
+/// The rules of a section, as they are in the file.
+pub fn rules(text: &str, section: &str) -> Result<Vec<Json>, String> {
+    rule_order(section)?;
+    let p = Profile::from_yaml(text).map_err(|e| e.to_string())?;
+    let list = match section {
+        "feedback" => serde_json::to_value(&p.feedback),
+        "automations" => serde_json::to_value(&p.automations),
+        _ => serde_json::to_value(&p.sync),
+    };
+    match clean(list.map_err(|e| e.to_string())?) {
+        Json::Array(list) => Ok(list),
+        _ => Ok(vec![]),
+    }
+}
+
+/// A rule from a page: checked for its type, and in the usual form.
+fn checked_rule(section: &str, rule: Json) -> Result<Json, String> {
+    let v = match section {
+        "feedback" => serde_json::from_value::<Feedback>(rule).map(serde_json::to_value),
+        "automations" => serde_json::from_value::<Automation>(rule).map(serde_json::to_value),
+        _ => serde_json::from_value::<SyncRule>(rule).map(serde_json::to_value),
+    };
+    let v = v.map_err(|e| e.to_string())?;
+    Ok(clean(v.map_err(|e| e.to_string())?))
+}
+
+pub fn insert_rule(text: &str, section: &str, rule: Json) -> Result<String, String> {
+    let order = rule_order(section)?;
+    let rule = checked_rule(section, rule)?;
+    insert_item(text, section, |indent| item_yaml(&rule, order, indent))
+}
+
+/// Replace rule number `index` by `rule`, or remove it. `was` is the rule the
+/// page had: if the file has changed since, nothing is done.
+pub fn replace_rule(
+    text: &str,
+    section: &str,
+    index: usize,
+    was: &Json,
+    rule: Option<Json>,
+) -> Result<String, String> {
+    let order = rule_order(section)?;
+    let mut want = rules(text, section)?;
+    if want.get(index) != Some(was) {
+        return Err("the profile has changed in the meantime; reload the page".into());
+    }
+    let by_hand = || format!("`{section}:` is not a block list; change the entry by hand");
+    let lines: Vec<&str> = text.lines().collect();
+    let (items, indent) = section_items(&lines, section).ok_or_else(by_hand)?;
+    if items.len() != want.len() {
+        return Err(by_hand());
+    }
+    let (first, last) = items[index];
+    let mut out: Vec<String> = lines[..first].iter().map(|s| s.to_string()).collect();
+    match rule {
+        Some(rule) => {
+            let rule = checked_rule(section, rule)?;
+            let item = item_yaml(&rule, order, &" ".repeat(indent));
+            out.extend(item.lines().map(String::from));
+            want[index] = rule;
+        }
+        None => {
+            want.remove(index);
+            // An empty section would not be a list any more.
+            if want.is_empty() {
+                if let Some(key) = out
+                    .iter_mut()
+                    .rev()
+                    .find(|l| l.trim_end() == format!("{section}:"))
+                {
+                    *key = format!("{section}: []");
+                }
+            }
+        }
+    }
+    out.extend(lines[last..].iter().map(|s| s.to_string()));
+    let s = finish(out)?;
+    if rules(&s, section)? != want {
+        return Err(by_hand());
+    }
+    Ok(s)
+}
+
+/// Set `safety: {…}`; without any limit it is removed.
+pub fn set_safety(text: &str, safety: &Safety) -> Result<String, String> {
+    let v = clean(serde_json::to_value(safety).unwrap_or(Json::Null));
+    let line = (*safety != Safety::default()).then(|| format!("safety: {}", flow(&v)));
+    set_top_line(text, "safety", line)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const RULES: &str = r#"
+surfaces:
+  x1: { kind: midi, port: X, profile: xtouch-one }
+endpoints:
+  sdr: { kind: tci, url: "ws://localhost:1" }
+  shack: { kind: mqtt, url: "mqtt://localhost" }
+feedback:
+  # the first one
+  - key: radio.sdr.tx.ptt
+    output: { surface: x1, led: { cc: 1 } }
+
+  # the second one
+  - text: "{radio.sdr.rx1.mode}"   # a remark
+    output:
+      surface: x1
+      display: lcd
+safety: { max_drive: 50 }   # mine
+"#;
+
+    #[test]
+    fn rules_are_added_changed_and_removed() {
+        use serde_json::json;
+        let list = rules(RULES, "feedback").unwrap();
+        assert_eq!(list.len(), 2);
+        let led = json!({ "key": "mqtt.shack.a", "output": { "surface": "x1",
+            "led": { "cc": 2, "on_when": "mqtt.shack.a == 1" } } });
+        let s = insert_rule(RULES, "feedback", led.clone()).unwrap();
+        assert_eq!(rules(&s, "feedback").unwrap()[2], led);
+        let s = replace_rule(&s, "feedback", 1, &list[1], Some(led.clone())).unwrap();
+        assert!(s.contains("# the second one") && !s.contains("lcd"), "{s}");
+        // Somebody else changed it: nothing happens.
+        assert!(replace_rule(&s, "feedback", 1, &list[1], None).is_err());
+        let s = replace_rule(&s, "feedback", 0, &list[0], None).unwrap();
+        assert_eq!(rules(&s, "feedback").unwrap(), [led.clone(), led.clone()]);
+        let s = replace_rule(&s, "feedback", 0, &led, None).unwrap();
+        let s = replace_rule(&s, "feedback", 0, &led, None).unwrap();
+        assert!(rules(&s, "feedback").unwrap().is_empty(), "{s}");
+        let s = insert_rule(&s, "feedback", led.clone()).unwrap();
+        assert_eq!(rules(&s, "feedback").unwrap(), [led]);
+
+        let auto = json!({ "name": "Beam", "on": "radio.sdr.rx1.band", "is": ["20m", "15m"],
+            "do": [{ "mqtt_publish": { "endpoint": "shack", "topic": "a/b", "payload": "1" } }] });
+        let s = insert_rule(&s, "automations", auto.clone()).unwrap();
+        assert_eq!(rules(&s, "automations").unwrap(), [auto]);
+        let sync = json!({ "keys": ["radio.sdr.rx1.mode", "var.m"], "map": { "SAM": "AM" } });
+        let s = insert_rule(&s, "sync", sync.clone()).unwrap();
+        assert_eq!(rules(&s, "sync").unwrap(), [sync]);
+        // What may not be is refused.
+        let tx = json!({ "on": "var.a", "do": [{ "toggle": "radio.sdr.tx.ptt" }] });
+        assert!(insert_rule(&s, "automations", tx).is_err());
+        assert!(insert_rule(&s, "users", json!({})).is_err());
+    }
+
+    #[test]
+    fn safety_limits() {
+        let mut limits = Safety {
+            ptt_timeout_s: Some(180.0),
+            interlock: true,
+            ..Default::default()
+        };
+        let s = set_safety(RULES, &limits).unwrap();
+        assert_eq!(Profile::from_yaml(&s).unwrap().safety, limits);
+        limits.max_drive = Some(500.0);
+        assert!(set_safety(&s, &limits).is_err());
+        let s = set_safety(&s, &Safety::default()).unwrap();
+        assert!(!s.contains("safety"), "{s}");
+    }
 
     #[test]
     fn memories_are_stored_renamed_and_removed() {
