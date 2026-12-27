@@ -335,7 +335,17 @@ impl Track {
         // The end of a transmission may be a few characters only.
         let least = if self.swapped.is_some() { 1 } else { 6 };
         let ok = good >= least && good * 4 >= done * 3;
-        if ok {
+        // It ended: noise follows on its last characters, which go on right
+        // where those before them stopped.
+        let mut end = 0;
+        let sent = codes.iter().take_while(|c| {
+            let goes_on = c.sure >= SURE && c.start <= end + long / 2;
+            end = c.start + long;
+            goes_on
+        });
+        let sent = sent.count();
+        let ended = !ok && self.swapped.is_some() && self.bad == 0 && sent > 0;
+        if ok || ended {
             self.bad = if good >= 6 { 0 } else { self.bad + 1 };
             self.swapped = Some(swapped);
             if good >= 6 {
@@ -344,7 +354,7 @@ impl Track {
                 self.snr = *both.select_nth_unstable_by(k, f32::total_cmp).1;
             }
             let mut last = 0;
-            for c in codes {
+            for c in if ended { &codes[..sent] } else { codes } {
                 // It was away for a moment.
                 if c.start > last + 3 * long {
                     self.talk.pause();
@@ -361,7 +371,8 @@ impl Track {
                     None => {}
                 }
             }
-        } else {
+        }
+        if !ok {
             self.bad += 1;
             self.talk.pause();
         }
@@ -376,7 +387,7 @@ impl Track {
         for p in &mut self.power {
             p.drain(..cut);
         }
-        ok
+        ok || ended
     }
 }
 
@@ -612,5 +623,30 @@ mod tests {
         assert_eq!(got.matches(text).count(), 2, "{got}");
         assert!(got.contains("DE K1XYZ 599 123 123 K"), "{got}");
         assert!((k.stations()[0].hz - 14_082_875.0).abs() < 12.0);
+    }
+
+    /// Whenever a transmission ends, its last character is read, too.
+    #[test]
+    fn reads_the_last_character() {
+        let mut lost = Vec::new();
+        for i in 0..16 {
+            let mut seed = 5 + i as u64;
+            let mut sound = vec![0.0; 36_000 + i * 1_500];
+            sound.extend(
+                rtty::sound("CQ DE K1XYZ K1XYZ K", 24_000)
+                    .iter()
+                    .map(|s| s * 0.05),
+            );
+            sound.extend(vec![0.0; 4 * 24_000]);
+            sound
+                .iter_mut()
+                .for_each(|s| *s += noise(&mut seed) * 0.025);
+            let k = hear(LSB, &sound);
+            let got = k.reading().unwrap().text.trim().to_string();
+            if !got.contains("CQ DE K1XYZ K1XYZ K") {
+                lost.push(got);
+            }
+        }
+        assert!(lost.is_empty(), "{lost:#?}");
     }
 }
