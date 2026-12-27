@@ -801,6 +801,7 @@ with the address `ws://127.0.0.1:50992`.
 
 The same for RTTY: 45 baud with 170 Hz shift, which nearly everyone uses. Add **RTTY
 skimmer** to a panel, tune to a band and press **Listen**.
+So far it has only been tested with simulated stations, not on a real band.
 
 ![RTTY stations in a list and in the spectrum](docs/images/panel-rtty-skimmer.png)
 
