@@ -544,6 +544,14 @@ In the web UI: **Devices → Add radio or service → HTTP service** (URL, login
 headers such as `Authorization: Bearer …`, values to read), and in a mapping
 **Do: HTTP request** with **Switch first** set to e.g. `var.light1`.
 
+### Reading values over MQTT
+
+Enter the topics under **Devices → MQTT broker → Topics to read**, one per
+line. `shack/antenna/state` on a broker named `home` then becomes the key
+`mqtt.home.shack.antenna.state`, which a display, a light or a condition can
+use. The **State** tab shows it with the first message.
+[docs/COMMANDS.md](docs/COMMANDS.md#mqtt-broker-kind-mqtt) has examples.
+
 ## Web UI
 
 While `shackhub run` is running, open <http://127.0.0.1:8737/>.
