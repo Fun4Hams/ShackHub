@@ -496,28 +496,52 @@ pub fn set_memory(
     memory: &Memory,
 ) -> Result<String, String> {
     memory.check(name)?;
-    let taken = Profile::from_yaml(text)
-        .map_err(|e| e.to_string())?
-        .memories
-        .contains_key(name);
+    let value = serde_json::to_value(memory).unwrap_or(Json::Null);
+    let p = Profile::from_yaml(text).map_err(|e| e.to_string())?;
+    let taken = p.memories.contains_key(name);
+    set_named(text, ("memories", "memory"), was, name, value, taken)
+}
+
+/// Store a favorite direction, like a memory.
+pub fn set_direction(
+    text: &str,
+    was: Option<&str>,
+    name: &str,
+    heading: f64,
+) -> Result<String, String> {
+    crate::config::check_direction(name, heading)?;
+    let p = Profile::from_yaml(text).map_err(|e| e.to_string())?;
+    let taken = p.directions.contains_key(name);
+    let section = ("directions", "direction");
+    set_named(text, section, was, name, heading.into(), taken)
+}
+
+/// Put a named entry on a line of its own into a section: `(key of the
+/// section, what one entry is called)`.
+fn set_named(
+    text: &str,
+    (section, what): (&str, &str),
+    was: Option<&str>,
+    name: &str,
+    value: Json,
+    taken: bool,
+) -> Result<String, String> {
     if taken && was != Some(name) {
-        return Err(format!("there is already a memory '{name}'"));
+        return Err(format!("there is already a {what} '{name}'"));
     }
-    let line = |indent: &str| {
-        let v = clean(serde_json::to_value(memory).unwrap_or(Json::Null));
-        vec![format!("{indent}{}: {}", scalar(name), flow(&v))]
-    };
+    let value = flow(&clean(value));
+    let line = |indent: &str| vec![format!("{indent}{}: {value}", scalar(name))];
     let new = match was {
         // Replaced where it stands.
         Some(was) => {
             let lines: Vec<&str> = text.lines().collect();
-            let (first, last, indent) = map_entry_range(&lines, "memories", was)
-                .ok_or_else(|| format!("there is no memory '{was}' any more"))?;
+            let (first, last, indent) = map_entry_range(&lines, section, was)
+                .ok_or_else(|| format!("there is no {what} '{was}' any more"))?;
             let mut out: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
             out.splice(first..last, line(&" ".repeat(indent)));
             out.join("\n")
         }
-        None => put_map_entry(text, "memories", name, line)?,
+        None => put_map_entry(text, section, name, line)?,
     };
     finish(new.lines().map(String::from).collect())
 }
@@ -867,6 +891,27 @@ safety: { max_drive: 50 }   # mine
         }
         assert_eq!(names(&s), "");
         assert_eq!(names(&set_memory(&s, None, "x", &m(1e6)).unwrap()), "x");
+    }
+
+    #[test]
+    fn directions_are_stored_renamed_and_removed() {
+        let s = "name: t # mine\n\nmappings: []\n";
+        let s = set_direction(s, None, "Japan", 40.0).unwrap();
+        let s = set_direction(&s, None, "USA: East", 297.0).unwrap();
+        assert!(s.contains("  Japan: 40\n") && s.contains("# mine"), "{s}");
+        assert!(set_direction(&s, None, "Japan", 41.0).is_err());
+        assert!(set_direction(&s, None, "x", 361.0).is_err());
+        assert!(set_direction(&s, None, "x", f64::NAN).is_err());
+        assert!(set_direction(&s, None, "{x}", 1.0).is_err());
+        let s = set_direction(&s, Some("USA: East"), "USA", 300.0).unwrap();
+        let p = Profile::from_yaml(&s).unwrap();
+        let all: Vec<_> = p.directions.into_iter().collect();
+        assert_eq!(all, [("Japan".into(), 40.0), ("USA".into(), 300.0)]);
+        let s = remove_map_entry(&s, "directions", "Japan").unwrap();
+        assert_eq!(Profile::from_yaml(&s).unwrap().directions.len(), 1);
+        let bad = "name: t\ndirections: { x: 400 }\nmappings: []\n";
+        let p = Profile::from_yaml(bad);
+        assert!(p.and_then(|p| p.validate()).is_err());
     }
 
     #[test]

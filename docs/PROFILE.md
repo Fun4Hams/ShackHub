@@ -33,7 +33,7 @@ feedback:                                    # a controller shows something
 | `automations`, `sync` | what happens by itself | [below](#automations-and-sync) |
 | `selectors` | one set of controls for several radios | [below](#selectors) |
 | `safety`, `antenna_ports` | limits for transmitting | [below](#safety) |
-| `station`, `memories`, `psk_reporter`, `qrz`, `iaru_region`, `server`, `users` | your station and the web UI | [below](#station-memories-and-web-ui) |
+| `station`, `memories`, `directions`, `psk_reporter`, `qrz`, `iaru_region`, `server`, `users` | your station and the web UI | [below](#station-memories-and-web-ui) |
 
 **Keys** name every value ShackHub knows, such as `radio.sdr.rx1.mode`. The
 **State** tab shows those that have a value right now, [COMMANDS.md](COMMANDS.md)
@@ -443,6 +443,7 @@ qrz: { username: DL1ABC, password: "secret" }                 # callsign lookup
 iaru_region: 1                               # band plan: 1 (default), 2 or 3
 memories:
   FT8 20 m: { freq: 14074000, mode: DIGU, filter: 3000 }
+directions: { Japan: 40, USA East: 297 }     # favorites of the rotator compass, in degrees
 server: { listen: "127.0.0.1:8737" }         # 0.0.0.0:8737 for other computers too
 ```
 

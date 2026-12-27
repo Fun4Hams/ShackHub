@@ -886,7 +886,7 @@ const panelEditor = (() => {
   // other words people may use.
   const ALSO = {
     spectrum: "waterfall panorama dx cluster spots", band_map: "band plan", audio: "sound listen speaker receive", microphone: "mic transmit audio sound talk",
-    memories: "memory channels stored", rotator: "antenna compass azimuth", antenna_switch: "matrix", analog_meter: "needle s-meter swr power",
+    memories: "memory channels stored", rotator: "rotor antenna compass azimuth beam direction favorites", antenna_switch: "matrix", analog_meter: "needle s-meter swr power",
     meter: "bar s-meter swr power", frequency: "vfo tune dial mhz", selector: "choice list", knob: "dial encoder", fader: "slider", led: "light lamp", display: "text",
     cw_keyer: "morse telegraphy keyer macros transmit text", rtty_keyer: "fsk afsk teletype baudot macros transmit text contest", log_qso: "wavelog logbook n1mm contact", send_spot: "dx cluster", ft8: "ft4 digital decoder wsjt-x jtdx skimmer", cw_skimmer: "morse telegraphy decoder cq", rtty_skimmer: "fsk teletype baudot decoder digital cq",
   };
@@ -937,10 +937,13 @@ const panelEditor = (() => {
     Object.assign(search, { type: "search", placeholder: "Search controls", autocomplete: "off", spellcheck: false });
     search.setAttribute("aria-label", "Search controls");
     s.append(search, none);
-    const groups = [["Ready to use", ready], ["Empty, you choose what it does", plain]].filter(([, list]) => list.length).map(([title, list]) => {
+    // Not left out without a word: it needs a device first.
+    const later = endpointsOf("rotctld").length ? [] : [["Rotator", { type: "rotator" }]];
+    const groups = [["Ready to use", ready], ["Empty, you choose what it does", plain], ["Add a Hamlib rotctld rotator under Devices first", later]].filter(([, list]) => list.length).map(([title, list]) => {
       const head = el("p", "note", title), box = el("div", "pe-palette");
       const items = list.map((item) => {
         const b = button(item[0], () => insert(item));
+        b.disabled = list === later;
         box.append(b);
         return { b, item, words: wordsOf(item) };
       });
@@ -956,12 +959,12 @@ const panelEditor = (() => {
         for (const { b, item, words } of g.items) {
           const fits = parts.every((p) => words.includes(p));
           b.classList.toggle("hidden", !fits);
-          if (fits) { some = true; first ??= item; }
+          if (fits) { some = true; if (!b.disabled) first ??= item; }
         }
         g.head.classList.toggle("hidden", !some);
         g.box.classList.toggle("hidden", !some);
       }
-      none.classList.toggle("hidden", !!first);
+      none.classList.toggle("hidden", groups.some((g) => !g.head.classList.contains("hidden")));
     };
     search.addEventListener("input", filter);
     search.addEventListener("keydown", (ev) => {

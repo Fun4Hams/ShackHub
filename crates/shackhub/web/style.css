@@ -556,6 +556,15 @@ dialog.qsos { width: min(560px, calc(100vw - 24px)); }
 .pc-rotator .target { fill: none; stroke: var(--c); stroke-width: 2.2; }
 .pc-rotator .aim { fill: none; stroke: var(--text); stroke-width: 2; }
 .pc-rotator .pc-head { align-items: center; }
+.pc-chips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 40%; overflow-y: auto; flex: none; }
+.pc-chips button { padding: 5px 10px; }
+.pc-chips button.on { border-color: var(--c); color: var(--c); }
+.pc-chips button.quiet { color: var(--muted); }
+.pc-chips.changing button:not(.quiet) { border-style: dashed; }
+.pc-rotator form { display: flex; flex-direction: column; gap: 8px; justify-content: center; flex: 1; }
+.pc-rotator form.hidden { display: none; }
+.pc-rotator form label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.pc-rotator form input[type=number] { width: 5.5em; }
 .pc-says { font-size: 13px; color: var(--muted); }
 .pc-antennas { padding: 10px 12px; }
 .pc-matrix { flex: 1; min-height: 0; display: grid; gap: 6px; grid-template-columns: minmax(48px, 1.1fr) repeat(var(--ants), minmax(30px, 1fr)); grid-template-rows: auto; grid-auto-rows: minmax(30px, 1fr); align-items: center; }
@@ -574,7 +583,7 @@ dialog.qsos { width: min(560px, calc(100vw - 24px)); }
 .panel-sheet .pe-check { flex-direction: row; align-items: flex-start; gap: 6px; }
 .pe-check input { flex: none; width: auto; margin: 2px 0 0; }
 .pc-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.pc-memories .bad { color: var(--bad); }
+.pc-memories .bad, .pc-rotator .bad { color: var(--bad); }
 .pc-button { position: relative; }
 .pc-key { display: none; position: absolute; right: 6px; top: 6px; font: 11px var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 .pc-head .pc-key { position: static; order: 1; margin-left: 10px; }

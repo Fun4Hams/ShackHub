@@ -228,6 +228,10 @@ pub async fn serve(
             axum::routing::put(put_memory).delete(delete_memory),
         )
         .route(
+            "/api/directions/{name}",
+            axum::routing::put(put_direction).delete(delete_direction),
+        )
+        .route(
             "/api/surfaces/{name}",
             axum::routing::put(put_surface).delete(delete_surface),
         )
@@ -921,6 +925,13 @@ struct PutMemory {
     was: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+struct PutDirection {
+    /// Degrees.
+    heading: f64,
+    was: Option<String>,
+}
+
 /// Saving loads the profile again, which lets go of held buttons: not in
 /// the middle of someone's transmission.
 async fn not_transmitting(api: &Api) -> Result<(), String> {
@@ -953,6 +964,28 @@ async fn delete_memory(State(api): State<Api>, Path(name): Path<String>) -> impl
     let r = async {
         not_transmitting(&api).await?;
         delete_entry(&api, "memories", &name).await
+    };
+    outcome(r.await)
+}
+
+async fn put_direction(
+    State(api): State<Api>,
+    Path(name): Path<String>,
+    Json(body): Json<PutDirection>,
+) -> impl IntoResponse {
+    let r = async {
+        not_transmitting(&api).await?;
+        let text = api.read_profile()?;
+        let new = profile_edit::set_direction(&text, body.was.as_deref(), &name, body.heading)?;
+        api.save_and_reload(&new).await
+    };
+    outcome(r.await)
+}
+
+async fn delete_direction(State(api): State<Api>, Path(name): Path<String>) -> impl IntoResponse {
+    let r = async {
+        not_transmitting(&api).await?;
+        delete_entry(&api, "directions", &name).await
     };
     outcome(r.await)
 }
