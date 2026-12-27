@@ -1924,7 +1924,7 @@ const panels = (() => {
   ];
   const cwKept = new Map(); // what was typed, for when the panel is drawn anew
   function cwKeyer(id, c, ctx) {
-    const key = `${name}/${id}`, d = cwKept.get(key) || cwKept.set(key, { call: "", rst: "599", nr: "001", text: "" }).get(key), rtty = c.type === "rtty_keyer";
+    const key = `${name}/${id}`, d = cwKept.get(key) || cwKept.set(key, { call: "", rst: "599", text: "" }).get(key), rtty = c.type === "rtty_keyer";
     const e = el("form", "pc pc-qso pc-keyer" + (rtty ? " pc-teletype" : "")), head = el("div", "pc-head"), dial = el("span", "pc-value"), air = el("b", "cw-air", "Sending");
     const row = el("div", "cw-row1"), tools = el("div", "cw-messages"), line = el("div", "cw-line"), says = el("p", "pc-says");
     const box = (k, title, max) => {
@@ -1935,15 +1935,17 @@ const panels = (() => {
       l.append(i);
       return [l, i];
     };
-    const [callBox, call] = box("call", "Call", 20), [rstBox, rst] = box("rst", "RST", 6), [nrBox, nr] = box("nr", "Nr", 5), [textBox, text] = box("text", "Text", 200);
+    const [callBox, call] = box("call", "Call", 20), [rstBox, rst] = box("rst", "RST", 6), [nrBox, nr] = box("nr", "Exch", 30), [textBox, text] = box("text", "Text", 200);
     const wpmBox = el("label", "cw-wpm", "WPM"), wpm = el("input"), stop = el("button", "danger", "Stop"), send = el("button", "primary", "Send"), log = el("button", "", "Log QSO…");
     Object.assign(wpm, { type: "number", min: 5, max: 50, step: 1, disabled: !ctx.enabled });
     wpmBox.append(wpm);
     stop.type = log.type = "button";
     stop.title = "Escape does the same";
     send.disabled = stop.disabled = log.disabled = !ctx.enabled;
-    nr.title = "Your next number for a contest, {nr} in a message. It goes up with each logged QSO";
-    row.append(callBox, rstBox, rtty ? nrBox : wpmBox, log, stop);
+    nr.title = "The exchange you send in a contest, {nr} in a message. A number goes up with each logged QSO";
+    nr.value = contest.sent;
+    nr.addEventListener("change", () => contestSet({ sent: nr.value.trim().toUpperCase() }));
+    row.append(callBox, rstBox, nrBox, ...(rtty ? [] : [wpmBox]), log, stop);
     line.append(textBox, send);
     const past = el("div", "cw-past");
     past.setAttribute("aria-label", "Sent before");
@@ -1967,7 +1969,7 @@ const panels = (() => {
     const speed = () => (kind()?.kind === "tci" ? "cw.macro_speed" : "cw.speed");
     const tell = (t, bad = false) => { says.textContent = t; says.classList.toggle("bad", bad); };
     const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${radio()}.${k}`), v).catch(() => null);
-    // The received text, and how loud RTTY is sent.
+    // The received text; for RTTY also how it is sent, and how loud.
     function teletype() {
       const box = el("div", "cw-along"), info = el("span"), words = el("bdo"), level = el("label", "ft8-level", "TX level");
       const loud = el("input"), loudText = el("span"), meters = el("span", "ft8-meters");
@@ -2013,7 +2015,7 @@ const panels = (() => {
       const sendLevel = () => { clearTimeout(waiting); waiting = 0; decoders.get(id)?.send({ band: band(), db: +loud.value }); };
       loud.addEventListener("input", () => { held = Date.now(); say(); if (!waiting) waiting = setTimeout(sendLevel, 150); });
       loud.addEventListener("change", () => { held = Date.now(); say(); sendLevel(); });
-      const source = () => (radio() ? `api/rtty/${encodeURIComponent(radio())}/1?sound=true` : "");
+      const source = () => (radio() ? `api/${rtty ? "rtty" : "cw"}/${encodeURIComponent(radio())}/1?sound=true` : "");
       function got(m) {
         if (m.levels) d.levels = m.levels; else d.heard = m.reading;
         views.get(id)?.changed?.();
@@ -2035,7 +2037,7 @@ const panels = (() => {
       }
       let shown = null;
       function show() {
-        const x = decoders.get(id), now = d.heard && { ...d.heard, text: since(d.heard.text) }, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz`;
+        const x = decoders.get(id), now = d.heard && { ...d.heard, text: since(d.heard.text) }, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || (rtty ? `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz` : "What the tuned station sends appears here");
         const low = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
         // The last word may still be going on: half a callsign is no callsign.
         const whole = /\s$/.test(now?.text ?? ""), look = text ? text + (whole ? " " : "") : says;
@@ -2055,6 +2057,10 @@ const panels = (() => {
           if (low) box.scrollTop = box.scrollHeight;
         }
         box.classList.toggle("empty", !text);
+        if (!rtty) {
+          info.textContent = text ? [now.wpm && `${now.wpm} WPM`, `${now.snr} dB`].filter(Boolean).join(" · ") : "";
+          return;
+        }
         const busy = !!state("rtty.sending");
         for (const [k, f] of Object.entries(fields)) {
           if (document.activeElement !== f || f.type === "checkbox") f[f.type === "checkbox" ? "checked" : "value"] = how[k];
@@ -2079,8 +2085,10 @@ const panels = (() => {
       if (!editor && !decoders.has(id)) ft8Decoder(id, source, got, () => views.get(id)?.changed?.(), () => {});
       return { el: box, clear, level, setup, show };
     }
-    const heard = rtty ? teletype() : null;
-    if (heard) { dial.before(heard.clear); head.after(heard.el); tools.after(heard.level, heard.setup); }
+    const heard = teletype();
+    dial.before(heard.clear);
+    head.after(heard.el);
+    if (rtty) tools.after(heard.level, heard.setup);
     const why = (r) => (r?.status === 403 ? "Your account may not transmit" : r?.data?.message || "No answer from ShackHub");
     const his = () => call.value.trim().toUpperCase();
 
@@ -2141,6 +2149,12 @@ const panels = (() => {
       tell(r?.ok ? "Stopped" : "Not stopped: " + why(r), !r?.ok);
     }
     const list = c.messages?.length ? c.messages : rtty ? rttyMessages : cwMessages;
+    // In CW only where it is of use.
+    function showNr() {
+      nrBox.classList.toggle("hidden", !rtty && !contest.on && !list.some((m) => m.text.includes("{nr}")));
+      if (document.activeElement !== nr) nr.value = contest.sent;
+    }
+    showNr();
     tools.append(...list.map((m, i) => {
       const b = el("button", "", m.name);
       b.type = "button";
@@ -2178,8 +2192,7 @@ const panels = (() => {
       logDialog(radio(), { call: his(), rst_sent: r, ...(rtty && { mode: "RTTY" }) }, d.began, () => {
         call.value = d.call = "";
         d.began = undefined;
-        const n = nr.value.trim();
-        if (/^\d+$/.test(n)) nr.value = d.nr = String(+n + 1).padStart(n.length, "0");
+        if (!contest.on) contestCount(); // else the form has counted
       });
     });
     let noted = "";
@@ -2192,17 +2205,18 @@ const panels = (() => {
       const note = rtty ? out || state("rtty.note") || "" : state("cw.note") || "";
       if (note !== noted) { if (note || says.textContent === noted) tell(note, !!note && !out); noted = note; }
       if (radio() && !can) tell(rtty ? "This radio has no sound device for transmit audio yet. Choose one under Devices" : "ShackHub cannot send CW text with this radio", true);
-      heard?.show();
+      heard.show();
     }
     draw();
     showPast();
     return {
       el: e,
-      show() { if (rtty) decoders.get(id)?.check(); draw(); },
+      show() { decoders.get(id)?.check(); draw(); },
+      contest: showNr,
       changed: draw,
       take(s, r) { if (r !== radio()) return; call.value = d.call = s; d.began = performance.now(); },
       watches: (k) => k.startsWith("var.") || /\.(tx\.(cw|ptt|meter\.\w+)|rtty\.\w+|cw\.(note|(macro_)?speed)|rx1\.(mode|band|vfo\.a\.freq))$/.test(k),
-      again() { if (rtty) decoders.get(id)?.check(); draw(); },
+      again() { decoders.get(id)?.check(); draw(); },
     };
   }
   // The form for a QSO, filled in as far as known.
@@ -2221,6 +2235,7 @@ const panels = (() => {
     document.body.append(box);
     box.showModal();
     form.el.querySelector(".q-call input").dispatchEvent(new Event("change")); // name and locator
+    if (contest.on) form.el.querySelector(".q-exch_rcvd input").focus();
   }
 
   // ---------------------------------------------------------- microphone
@@ -2646,6 +2661,15 @@ const panels = (() => {
   }
   // GERMANY, from Wavelog, as it is written.
   const country = (t) => t.toLowerCase().replace(/(^|[\s(\-.])(?!(?:of|and|the)\b)\p{L}/gu, (m) => m.toUpperCase());
+  // The contest, one for the page: every form logs it and counts its numbers.
+  const CONTESTS = ["ARRL-RTTY", "ARRL-DX-CW", "ARRL-DX-SSB", "BARTG-RTTY", "CQ-WPX-CW", "CQ-WPX-RTTY", "CQ-WPX-SSB", "CQ-WW-CW", "CQ-WW-RTTY", "CQ-WW-SSB", "DARC-WAEDC-CW", "DARC-WAEDC-RTTY", "DARC-WAEDC-SSB", "IARU-HF"];
+  const contest = { on: false, name: "", sent: "001", count: true, ...keep.get("contest") };
+  function contestSet(what) {
+    Object.assign(contest, what);
+    keep.set("contest", contest);
+    for (const v of views.values()) v.contest?.();
+  }
+  const contestCount = () => { if (contest.count && /^\d+$/.test(contest.sent)) contestSet({ sent: String(+contest.sent + 1).padStart(contest.sent.length, "0") }); };
   function logQso(id, c, ctx) {
     const e = el("form", "pc pc-qso"), says = el("p", "pc-says"), now = el("span", "pc-value");
     const head = el("div", "pc-head"), foot = el("div", "pc-actions");
@@ -2687,6 +2711,26 @@ const panels = (() => {
       field("place", "Station location", place),
       field("comment", "Comment", el("input"), { maxLength: 200 }),
     );
+    const race = el("div", "q-race"), names = el("datalist"), counts = el("input"), counting = el("label", "q-counts", "Counts up");
+    names.id = "contests-" + id.replace(/\W/g, "-");
+    names.append(...CONTESTS.map((n) => new Option(n, n)));
+    Object.assign(counts, { type: "checkbox", disabled: !ctx.enabled });
+    counting.prepend(counts);
+    counting.title = "Off for an exchange that stays the same, such as an age or a zone";
+    race.append(
+      field("contest", "Contest", el("input"), { maxLength: 40 }),
+      field("exch_sent", "Exchange sent", el("input"), { maxLength: 30 }),
+      counting,
+      field("exch_rcvd", "Exchange rcvd", el("input"), { maxLength: 30 }),
+      names,
+    );
+    fields.contest.setAttribute("list", names.id);
+    fields.contest.title = "The name Wavelog and ADIF use, such as ARRL-RTTY";
+    for (const k of ["contest", "exch_sent", "exch_rcvd"]) fields[k].setAttribute("autocapitalize", "characters");
+    fields.contest.addEventListener("change", () => contestHere({ name: fields.contest.value.trim().toUpperCase() }));
+    fields.exch_sent.addEventListener("change", () => contestHere({ sent: fields.exch_sent.value.trim().toUpperCase() }));
+    counts.addEventListener("change", () => contestHere({ count: counts.checked }));
+    rows.append(race);
     const also = el("div", "q-also"); // which of the other programs get it
     rows.append(also);
     fields.call.setAttribute("autocapitalize", "characters");
@@ -2703,7 +2747,19 @@ const panels = (() => {
     spot.title = "Send this station to a DX cluster";
     spot.disabled = !ctx.enabled;
     spot.addEventListener("click", () => { if (!editor) spotDialog(call() || d.last || "", radio()); });
-    foot.append(send, clear, spot, open, late);
+    const compete = el("button", "", "Contest");
+    Object.assign(compete, { type: "button", disabled: !ctx.enabled, title: "Fields for a contest: its name and the exchange" });
+    compete.addEventListener("click", () => { if (!editor) contestHere({ on: !contest.on }); });
+    // The form in a window is none of the views.
+    const contestHere = (what) => { contestSet(what); showContest(); };
+    function showContest() {
+      race.classList.toggle("hidden", !contest.on);
+      compete.setAttribute("aria-pressed", contest.on);
+      compete.classList.toggle("on", contest.on);
+      counts.checked = contest.count;
+      for (const [k, v] of [["contest", contest.name], ["exch_sent", contest.sent]]) if (document.activeElement !== fields[k]) fields[k].value = v;
+    }
+    foot.append(send, clear, spot, compete, open, late);
     head.append(el("span", "pc-label", c.label ?? id), now);
     e.append(head, rows, says, foot);
     const tell = (text, bad = false) => { says.textContent = says.title = text; says.classList.toggle("bad", bad); };
@@ -2860,6 +2916,7 @@ const panels = (() => {
       asked++;
       clearTimeout(timer);
       for (const [k, f] of Object.entries(fields)) if (f.tagName === "INPUT") f.value = d.typed[k] ?? "";
+      showContest();
       modes();
       link();
       tell("");
@@ -2880,7 +2937,9 @@ const panels = (() => {
       asked++; // a late answer must not hide what is said here
       const v = (k) => fields[k].value.trim();
       const qso = { radio: radio(), call: call(), mode: mode.value,
-        rst_sent: v("rst_sent"), rst_rcvd: v("rst_rcvd"), name: v("name"), grid: v("grid"), comment: v("comment") };
+        rst_sent: v("rst_sent"), rst_rcvd: v("rst_rcvd"), name: v("name"), grid: v("grid"), comment: v("comment"),
+        ...(contest.on && { contest: v("contest"), exch_sent: v("exch_sent"), exch_rcvd: v("exch_rcvd"), serial: contest.count }) };
+      if (contest.on && !qso.exch_rcvd) { send.disabled = false; tell("Type the exchange you received, or switch Contest off", true); return fields.exch_rcvd.focus(); }
       const post = (endpoint, more) => api("POST", `/api/qsos/${encodeURIComponent(endpoint)}`,
         { ...qso, ...more, age_s: (performance.now() - (d.began ?? performance.now())) / 1000 }).catch(() => null);
       const why = (r) => r?.data?.message || "ShackHub does not answer";
@@ -2901,6 +2960,7 @@ const panels = (() => {
       send.disabled = false;
       if (t && !r?.ok) return tell("Not logged in Wavelog: " + why(r), true);
       d.last = qso.call;
+      if (contest.on) contestCount();
       const sent = d.has, what = r ? `${r.data.call} on ${r.data.band} in ${r.data.mode}` : qso.call;
       empty();
       if (t) {
@@ -2934,11 +2994,13 @@ const panels = (() => {
       if (`${radio()} ${logs().map(([l]) => l)} ${others()}` !== loaded) load();
     }
     for (const [k, f] of Object.entries(fields)) if (f.tagName === "INPUT" && d.typed[k]) f.value = d.typed[k];
+    showContest();
     draw();
     if (d.sent) follow();
     return {
       el: e,
       show: draw,
+      contest: showContest,
       // Not over what someone typed.
       take(s, r) {
         if (r !== radio() || (d.own.call && !d.taken)) return;

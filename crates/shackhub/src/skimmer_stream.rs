@@ -212,15 +212,24 @@ fn place(
     receiver: &str,
 ) -> Result<Option<Place>, &'static str> {
     let get = |k: String| state.get(&k);
-    let on = |k: &str| get(format!("{radio}.tx.{k}")).is_some_and(Value::as_bool);
-    if on("ptt") || on("tune") || on("cw") {
+    let on = |k: &str| get(format!("{radio}.tx.{k}")).map(Value::as_bool);
+    // `cw` stays on a while after the text, when others answer already: only
+    // for radios that do not report that they transmit.
+    if on("ptt").or(on("cw")) == Some(true) || on("tune") == Some(true) {
         return Ok(None);
     }
     let dial = get(format!("{receiver}.vfo.a.freq")).and_then(Value::as_f64);
     let dial = dial.filter(|hz| *hz > 0.0).ok_or(NO_DIAL)?;
     let mode = get(format!("{receiver}.mode")).map(|m| m.to_string().to_ascii_uppercase());
     let mode = mode.unwrap_or_default();
-    let pitch = get(format!("{radio}.cw.pitch")).and_then(Value::as_f64);
+    let number = |k: String| get(k).and_then(Value::as_f64);
+    // Thetis does not tell the tone, but has it in the middle of its filter.
+    let middle = || {
+        let edge = |k: &str| number(format!("{receiver}.filter.{k}"));
+        let hz = ((edge("low")? + edge("high")?) / 2.0).abs();
+        (300.0..=1200.0).contains(&hz).then_some(hz)
+    };
+    let pitch = number(format!("{radio}.cw.pitch")).or_else(middle);
     let lower = match mode.as_str() {
         "CW" | "CWU" | "CW-U" | "USB" | "DIGU" | "DATA-U" | "USB-D" | "PKTUSB" => false,
         "CWL" | "CW-L" | "CWR" | "CW-R" | "LSB" | "DIGL" | "DATA-L" | "LSB-D" | "PKTLSB" => true,
@@ -338,16 +347,25 @@ mod tests {
             at("rx1.vfo.a.freq", Value::Number(7_010_000.0)),
             Ok(Some(cw))
         );
-        let pitch = Some(600.0);
+        assert!(at("rx1.filter.low", Value::Number(350.0)).is_ok());
+        let thetis = Place {
+            pitch: Some(600.0),
+            ..cw
+        };
+        let high = at("rx1.filter.high", Value::Number(850.0));
+        assert_eq!(high, Ok(Some(thetis)));
+        let pitch = Some(650.0);
         let cw = Place { pitch, ..cw };
-        assert_eq!(at("cw.pitch", Value::Number(600.0)), Ok(Some(cw)));
+        assert_eq!(at("cw.pitch", Value::Number(650.0)), Ok(Some(cw)));
         let cwl = Place { lower: true, ..cw };
         assert_eq!(at("rx1.mode", Value::Text("CWL".into())), Ok(Some(cwl)));
         let usb = Place { pitch: None, ..cw };
         assert_eq!(at("rx1.mode", Value::Text("USB".into())), Ok(Some(usb)));
         assert_eq!(at("rx1.mode", Value::Text("FM".into())), Err(NO_CW));
+        assert!(at("rx1.mode", Value::Text("USB".into())).is_ok());
+        assert_eq!(at("tx.cw", Value::Bool(true)), Ok(None));
         assert_eq!(at("tx.ptt", Value::Bool(true)), Ok(None));
-        at("tx.ptt", Value::Bool(false)).unwrap_err();
+        assert_eq!(at("tx.ptt", Value::Bool(false)), Ok(Some(usb)));
         let mut rtty = |mode: &str| {
             state.insert("radio.x.rx1.mode".into(), Value::Text(mode.into()));
             place(
