@@ -185,6 +185,7 @@ impl IcomCodec {
                 &[0x1A, 0x06],
                 &[0x14, 0x01],
                 &[0x14, 0x02],
+                &[0x14, 0x09],
                 &[0x14, 0x0A],
                 &[0x16, 0x22],
                 &[0x16, 0x40],
@@ -197,7 +198,9 @@ impl IcomCodec {
 
     /// Meters that only mean something while transmitting.
     pub fn tx_polls(&self) -> Vec<Vec<u8>> {
-        vec![self.frame(&[0x15, 0x11]), self.frame(&[0x15, 0x12])]
+        [0x11, 0x12, 0x13]
+            .map(|meter| self.frame(&[0x15, meter]))
+            .to_vec()
     }
 
     /// Frames that set a canonical key. Some keys need two frames (a data
@@ -285,6 +288,13 @@ impl IcomCodec {
                     push("rx1.rf_gain", Value::Number(v / 255.0));
                 }
             }
+            // 0..255: 300 to 900 Hz
+            [0x14, 0x09, d @ ..] => {
+                if let Some(v) = parse_level(d) {
+                    let hz = 300.0 + (v * 600.0 / 255.0 / 5.0).round() * 5.0;
+                    push("cw.pitch", Value::Number(hz));
+                }
+            }
             [0x14, 0x0A, d @ ..] => {
                 if let Some(v) = parse_level(d) {
                     push("tx.drive", Value::Number((v / 2.55).round()));
@@ -313,6 +323,12 @@ impl IcomCodec {
                         "tx.meter.swr",
                         Value::Number((swr(v) * 100.0).round() / 100.0),
                     );
+                }
+            }
+            // ALC: 120 is the end of its zone
+            [0x15, 0x13, d @ ..] => {
+                if let Some(v) = parse_level(d) {
+                    push("tx.meter.alc", Value::Number((v / 1.2).round().min(100.0)));
                 }
             }
             [0x16, 0x22, s] => push("rx1.nb", Value::Bool(*s != 0)),

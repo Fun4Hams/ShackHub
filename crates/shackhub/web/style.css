@@ -331,7 +331,7 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .pc-sound button { flex: none; min-width: 66px; padding: 5px 10px; }
 .pc-sound input { flex: 1; min-width: 0; width: 0; accent-color: var(--c); }
 .pc-audio.on button:first-child { background: var(--c); border-color: var(--c); color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
-.pc-ft8 { justify-content: flex-start; gap: 6px; padding: 8px 12px; }
+.pc-ft8 { overflow-y: auto; justify-content: flex-start; gap: 6px; padding: 8px 12px; }
 .ft8-tools { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .ft8-tools button, .ft8-tools select { padding: 5px 10px; font-size: 14px; }
 .ft8-tools button:first-child { min-width: 76px; }
@@ -341,7 +341,7 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .pc-ft8.on .ft8-tools button:first-child { background: var(--c); border-color: var(--c); color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
 .ft8-time { flex: none; height: 3px; border-radius: 2px; background: #0b0d10; }
 .ft8-time i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--c); }
-.ft8-list { flex: 1; min-height: 0; overflow-y: auto; border-radius: 7px; background: #0b0d10; color: #d7dce2; padding: 4px 0; font: 13px/20px var(--mono); user-select: text; -webkit-user-select: text; }
+.ft8-list { flex: 1; min-height: 72px; overflow-y: auto; border-radius: 7px; background: #0b0d10; color: #d7dce2; padding: 4px 0; font: 13px/20px var(--mono); user-select: text; -webkit-user-select: text; }
 .ft8-list p { margin: 6px 10px; color: #8b949e; font-family: inherit; }
 .ft8-psk { margin-left: auto; padding: 0 10px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ft8-psk.bad { color: var(--bad); }
@@ -367,6 +367,15 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .ft8-send label input[type=number] { width: 72px; padding: 4px 6px; font-size: 14px; }
 .ft8-tools.ft8-send .danger { margin-left: auto; }
 .ft8-send .danger:not(:disabled) { background: var(--bad); border-color: var(--bad); color: #fff; }
+.ft8-levels { flex: none; display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; font-size: 13px; }
+.ft8-level { flex: 1 1 200px; display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+.ft8-level > span { min-width: 5ch; font-variant-numeric: tabular-nums; }
+.ft8-level input { flex: 1; min-width: 60px; margin: 0; padding: 0; accent-color: var(--c); }
+.ft8-bar { flex: 1; min-width: 60px; height: 6px; border-radius: 3px; background: #0b0d10; }
+.ft8-bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--ok, #3fb950); transition: width .2s; }
+.ft8-bar i.over { background: var(--bad); }
+.ft8-meters { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ft8-meters:empty { display: none; }
 .ft8-now, .ft8-done { flex: none; display: grid; gap: 4px; font-size: 13px; }
 .ft8-now div, .ft8-done div { display: flex; gap: 10px; align-items: center; }
 .ft8-now div b { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -377,6 +386,10 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .ft8-now div > button { margin-left: auto; }
 .ft8-done div > span { flex: 1; min-width: 0; }
 .pc-ft8.sending { outline: 2px solid var(--bad); }
+.cw-along { flex: none; max-height: 68px; overflow-y: auto; padding: 6px 10px; border-radius: 7px; background: #1f3a5f; color: #fff; font: 14px/20px var(--mono); user-select: text; -webkit-user-select: text; }
+.cw-along.empty { color: #a9bdd6; }
+.cw-along bdo { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cw-along span { margin-left: 12px; color: #a9bdd6; font-size: 12px; white-space: nowrap; }
 .cw-row { display: grid; grid-template-columns: 9ch 10ch 4ch 4ch 1fr; gap: 1ch; padding: 0 10px; }
 .pc-rtty .cw-row { grid-template-columns: 9ch 10ch 4ch 1fr; }
 .cw-row span { text-align: right; color: #8b949e; }

@@ -779,7 +779,9 @@ If you hear nothing:
 ### CW skimmer
 
 ShackHub reads the Morse code of all stations on a band at once, and shows who they
-are: with a radio connected over TCI that sends its signal data (IQ), such as Thetis.
+are: with a radio connected over TCI that sends its signal data (IQ), such as Thetis. With
+any other radio whose sound ShackHub gets, such as an FTX-1 over USB, it reads
+[what the receive filter lets through](#cw-from-a-radios-sound).
 
 1. Add **CW skimmer** to a panel: **Panels → Edit**, it is in the list.
 2. Tune to a band and press **Listen**.
@@ -804,6 +806,21 @@ same page too.
 
 To try it without a radio, start `cargo run --release --example cw_band` and add a TCI radio
 with the address `ws://127.0.0.1:50992`.
+
+#### CW from a radio's sound
+
+The radio needs sound in ShackHub, as for [Receive audio](#receive-audio), and has to be in CW,
+USB or LSB.
+
+- **The tuned station** is read along above the list, also without a callsign, about three
+  seconds late. In CW only: that is the signal near the CW pitch.
+- **The list** has all stations in the receive filter: with 500 Hz that is mostly one, with 3 kHz
+  it is a small skimmer. Open the filter to see more.
+- **The frequencies** need the CW pitch, which ShackHub reads from Yaesu and Icom radios, and
+  takes as 700 Hz with others. They are right if the radio shows the frequency on which a tuned
+  station sends, and not one that is off by the pitch.
+- Turning the dial starts the reading again, and it stops while the radio transmits.
+- Noise reduction, a notch or a sound that is too loud make it worse.
 
 ### CW sending
 
@@ -830,7 +847,10 @@ version 2.10.3.13, and with the Yaesu FTX-1.
   QSO**. **Log QSO…** opens the log form with callsign and report.
 - **It is transmitting:** it needs the right to transmit, and antenna lock, interlock and PTT
   timeout hold for it as they do for PTT. A radio that is not in CW gets no text.
-- **Thetis** keys the radio from its PC, as from its own CWX window. If the code sounds wrong,
+- **Thetis** keys the radio from its PC, as from its own CWX window. That window need not be
+  open: closing it stops Thetis' keyer, so ShackHub starts it again before each text, by
+  changing the speed by 1 WPM and back. If Thetis never reports that it transmits, ShackHub
+  cancels the text and says so, so that it can't go out later. If the code sounds wrong,
   send the same text from CWX: if that is wrong too, the cause is not ShackHub. With a Hermes
   Lite 2, dits and dahs can run together if **TX Latency** (Thetis setup, **HL2 Options**) is
   too high: at 30 WPM, up to 10 ms was fine and the usual 20 ms was not.
@@ -877,6 +897,11 @@ needed. It also works stations, from the first call to the log.
 
 ![Decoded FT8 messages, with the calls in the spectrum](docs/images/panel-ft8.png)
 
+**RX level** shows how loud the radio's sound is, on the scale of WSJT-X. About 30 dB without
+strong signals is good, 15 to 80 dB works. If it says "too low" or "too loud", change the level at
+the radio (often a menu entry for the USB output) or in the computer's sound settings:
+ShackHub cannot repair it afterwards.
+
 After each period (15 s in FT8, 7.5 s in FT4) the list shows the time in UTC, the
 strength in dB, the seconds a signal came late, its audio frequency and the
 message. CQ calls are green, and **CQ only** hides the rest. The **Spectrum** on the same
@@ -889,15 +914,19 @@ radio on the frequency where you hear them all.
 
 You need a web UI account with the right to transmit, your callsign and locator
 under **Settings → Your station**, and a radio that takes sound from ShackHub, as for
-[Transmit audio](#transmit-audio). **Before the first call, set the drive with a dummy load:** the
-level must not make the radio's ALC act.
+[Transmit audio](#transmit-audio). **Before the first call, set the level with a dummy load:** press
+**Call CQ** and turn **TX level** down until the ALC stays near 0. That works while it transmits,
+and ShackHub keeps the level for each radio and band. ALC (Yaesu and Icom), power and SWR are
+shown next to it while it transmits, as far as the radio reports them; otherwise look at the radio's own meter.
 
 1. Set the audio frequency to transmit on with **TX**, or press **Free** for a gap
    between the others.
 2. Click a message to call its sender, or press **Call CQ**. ShackHub sends the
    reports and the 73 at the right time, and answers the strongest station if you
    called CQ. What you send is yellow in the list and marked **TX**, messages to you are red.
-3. **Halt TX** stops at once. For a controller or Stream Deck, map a button to
+3. **Halt TX** stops at once and switches PTT off, also if no QSO is running. **Stop**, which
+   ends decoding, does the same. If the radio still reports that it transmits, ShackHub
+   repeats "PTT off" until it stops. For a controller or Stream Deck, map a button to
    `radio.<name>.ft8.halt`; in the panel editor it is **Halt FT8**.
 4. With **Auto log**, which is on at first, a complete QSO is logged by itself. Without it, a
    window comes up with the QSO: check it, add a name or a comment, and press **Log QSO**. It goes to the station location you chose in

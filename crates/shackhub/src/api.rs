@@ -1756,6 +1756,9 @@ async fn ft8_session(
     let mut late = std::collections::VecDeque::new();
     let mut last = None;
     let mut check = tokio::time::interval(std::time::Duration::from_secs(2));
+    // The same sound that is decoded.
+    let mut sound = api.sounds.watch(&source).items;
+    let mut loud = crate::ft8_stream::Loudness::default();
     loop {
         let changed = async {
             match &mut qso {
@@ -1776,6 +1779,14 @@ async fn ft8_session(
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            },
+            packet = sound.recv() => match packet {
+                Ok(p) => match loud.push(&p) {
+                    Some(l) => Message::Text(serde_json::json!({ "level": l }).to_string().into()),
+                    None => continue,
+                },
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
             },
             Ok(()) = watching.says.changed() => {
                 let s = watching.says.borrow_and_update().to_string();
@@ -1813,7 +1824,7 @@ async fn ft8_session(
                     // Halting needs no right to transmit.
                     if !may() {
                         if matches!(c, Command::Halt) && operates().is_some() {
-                            let _ = api.hub.halts().send(endpoint.clone());
+                            o.halt();
                         }
                         continue;
                     }
@@ -2057,16 +2068,27 @@ async fn skimmer_session(
     mirror: bool,
 ) {
     let says = |s: &str| Message::Text(serde_json::json!({ "says": s }).to_string().into());
-    let url = match tci_url(&api, &endpoint).await {
-        Ok(url) => url,
+    let source = match skimmer_source(&api, &endpoint, receiver, kind).await {
+        Ok(s) => s,
         Err(why) => {
             let _ = socket.send(says(&why)).await;
             return;
         }
     };
-    let tuned = Tuned::new(&api.hub, &endpoint, receiver);
-    let mut watching =
-        crate::skimmer_stream::watch(&api.skimmers, &url, receiver, kind, mirror, tuned);
+    let mut watching = match &source {
+        Source::Tci((url, _)) => {
+            let tuned = Tuned::new(&api.hub, &endpoint, receiver);
+            crate::skimmer_stream::watch(&api.skimmers, url, receiver, kind, mirror, tuned)
+        }
+        Source::Device(_) => crate::skimmer_stream::watch_sound(
+            &api.skimmers,
+            &api.sounds,
+            &source,
+            &endpoint,
+            receiver,
+            api.events.clone(),
+        ),
+    };
     watching.says.mark_changed();
     let mut check = tokio::time::interval(std::time::Duration::from_secs(2));
     loop {
@@ -2083,7 +2105,7 @@ async fn skimmer_session(
             // The login may have ended, or the radio have another address.
             _ = check.tick() => {
                 if api.auth.who(token.as_deref()).is_none()
-                    || tci_url(&api, &endpoint).await.as_ref() != Ok(&url)
+                    || skimmer_source(&api, &endpoint, receiver, kind).await.as_ref() != Ok(&source)
                 {
                     return;
                 }
@@ -2097,6 +2119,20 @@ async fn skimmer_session(
         if socket.send(message).await.is_err() {
             return;
         }
+    }
+}
+
+/// The signal data of a TCI radio, else its receive sound. RTTY needs the
+/// first.
+async fn skimmer_source(
+    api: &Api,
+    endpoint: &str,
+    receiver: u32,
+    kind: Kind,
+) -> Result<Source, String> {
+    match kind {
+        Kind::Cw => audio_source(api, endpoint, receiver).await,
+        Kind::Rtty => Ok(Source::Tci((tci_url(api, endpoint).await?, receiver))),
     }
 }
 

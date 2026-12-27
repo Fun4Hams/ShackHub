@@ -42,6 +42,47 @@ pub struct Decode {
     pub heard: Heard,
 }
 
+/// How loud a receiver's sound is, over a moment.
+#[derive(Default)]
+pub struct Loudness {
+    squares: f64,
+    peak: i32,
+    count: usize,
+}
+
+/// What pages get.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Level {
+    /// On the scale of WSJT-X: dB over one step of 16 bit, up to 90.
+    pub db: f32,
+    /// Sound is cut off because it is too loud.
+    pub clips: bool,
+}
+
+impl Loudness {
+    /// Add a packet as `audio::Packer` makes them. Returns the level a few
+    /// times a second.
+    pub fn push(&mut self, packet: &[u8]) -> Option<Level> {
+        let (head, data) = packet.split_at_checked(4)?;
+        let rate = u32::from_le_bytes(head.try_into().unwrap());
+        for b in data.as_chunks::<2>().0 {
+            let s = i16::from_le_bytes(*b) as i32;
+            self.squares += (s * s) as f64;
+            self.peak = self.peak.max(s.abs());
+            self.count += 1;
+        }
+        if self.count < rate as usize / 4 || self.count == 0 {
+            return None;
+        }
+        let done = std::mem::take(self);
+        let mean = done.squares / done.count as f64;
+        Some(Level {
+            db: ((10.0 * mean.max(1.0).log10() * 10.0).round() / 10.0) as f32,
+            clips: done.peak >= 32_400,
+        })
+    }
+}
+
 /// The frequency a receiver is on, and whether it stayed there.
 pub struct Dial {
     key: String,
@@ -228,6 +269,25 @@ mod tests {
     use super::*;
     use mfsk_core::prelude::{encode, TxAudio};
     use std::sync::Mutex;
+
+    #[test]
+    fn loudness_as_in_wsjtx() {
+        let packet = |s: i16| {
+            let mut p = 24_000u32.to_le_bytes().to_vec();
+            (0..600).for_each(|i| p.extend((if i % 2 == 0 { s } else { -s }).to_le_bytes()));
+            p
+        };
+        let level = |s: i16| {
+            let mut l = Loudness::default();
+            let all: Vec<Level> = (0..10).filter_map(|_| l.push(&packet(s))).collect();
+            assert_eq!(all.len(), 1);
+            all[0]
+        };
+        let (quiet, loud) = (level(32), level(32_767));
+        assert_eq!((quiet.db, quiet.clips), (30.1, false));
+        assert_eq!((loud.db, loud.clips), (90.3, true));
+        assert_eq!(level(0).db, 0.0);
+    }
     use std::time::Duration;
     use tokio::time::timeout;
 

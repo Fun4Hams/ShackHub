@@ -101,7 +101,6 @@ const panelEditor = (() => {
     for (const r of all ? [R] : scopes.map((r) => "radio." + r)) {
       const more = all || scopes.length < 2 ? "" : ` ${r.slice(6)}`, key = `${r}.rx1.vfo.a.freq`;
       ready.push(["Spectrum" + more, { type: "spectrum", size: [12, 5], label: "Spectrum" + more }, [choice, { set: { key } }], { key }]);
-      ready.push(["CW skimmer" + more, { type: "cw_skimmer", size: [6, 5], label: "CW" + more }, null, { key }]);
       ready.push(["RTTY skimmer" + more, { type: "rtty_skimmer", size: [6, 5], label: "RTTY" + more }, null, { key }]);
     }
     // Radios with sound: over TCI, or with a sound device chosen for them.
@@ -109,6 +108,7 @@ const panelEditor = (() => {
     const every = heard.length === radios().length;
     for (const r of every && heard.length ? [R] : heard.map((r) => "radio." + r)) {
       const more = every || heard.length < 2 ? "" : ` ${r.slice(6)}`;
+      ready.push(["CW skimmer" + more, { type: "cw_skimmer", size: [6, 5], label: "CW" + more }, null, { key: `${r}.rx1.vfo.a.freq` }]);
       ready.push(["Receive audio" + more, { type: "audio", size: [3, 1], label: "Audio" + more }, null, { key: `${r}.rx1.vfo.a.freq` }]);
     }
     for (const r of every && heard.length ? [R] : heard.map((r) => "radio." + r)) {

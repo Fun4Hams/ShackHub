@@ -1291,6 +1291,15 @@ const panels = (() => {
       psk: null, // what went to PSK Reporter
       send(m) { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); },
       check() { if (source() !== path) connect(); },
+      // Whoever ends it at the button does not want to transmit any more.
+      // Closed at once, the connection could lose the message.
+      halt() {
+        d.send({ t: "halt" });
+        const w = ws;
+        ws = null;
+        if (w) { w.onclose = w.onmessage = null; setTimeout(() => w.close(), 1000); }
+        d.stop();
+      },
       stop() { over = true; clearTimeout(timer); drop(); decoders.delete(id); },
     };
     const drop = () => { if (ws) { ws.onclose = ws.onmessage = null; ws.close(); ws = null; } };
@@ -1305,7 +1314,7 @@ const panels = (() => {
       const url = new URL(path, document.baseURI);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(url);
-      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else if (m.psk) { d.psk = m.psk; news(); } else if (m.qso) { d.qso = m.qso; news(); sent(m.qso); } else got(m); };
+      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else if (m.psk) { d.psk = m.psk; news(); } else if (m.level) { d.level = m.level; d.loud?.(m.level); } else if (m.qso) { d.qso = m.qso; news(); sent(m.qso); } else got(m); };
       ws.onopen = () => news(true);
       // Keep the reason if there was one.
       ws.onclose = () => { tell(d.says || "No connection to ShackHub"); timer = setTimeout(connect, 1500); };
@@ -1332,7 +1341,7 @@ const panels = (() => {
     const own = el("label", "", "TX"), cq = btn("Call CQ", "Calls CQ until someone answers, at most 10 times", () => { settings(); tell({ t: "cq" }); });
     own.append(hz, "Hz");
     const free = btn("Free", "Look for a free frequency", () => { hz.value = quiet(); settings(); });
-    const halt = btn("Halt TX", "Stops at once", () => tell({ t: "halt" }));
+    const halt = btn("Halt TX", "Stops at once, and switches PTT off in any case", () => tell({ t: "halt" }));
     halt.classList.add("danger");
     // The automatic ones are never kept: they are off when the page opens.
     const auto = { auto_cq: false, auto_call: false };
@@ -1352,6 +1361,49 @@ const panels = (() => {
       });
     }
     send.append(own, free, cq, most, ...Object.values(boxes).map((b) => b.parentElement), halt);
+    // ------------------------------------------------ levels
+    // What comes from the radio, on the scale of WSJT-X, and how loud the
+    // sound for it is. The radio's own meters say whether that is right.
+    const levels = el("div", "ft8-levels"), heardBox = el("div", "ft8-level"), sentBox = el("label", "ft8-level", "TX level");
+    const heardBar = el("i"), heardText = el("span"), loud = el("input"), loudText = el("span"), meters = el("span", "ft8-meters"), track = el("div", "ft8-bar");
+    Object.assign(loud, { type: "range", min: -40, max: 0, step: 1 });
+    loud.title = "How loud the sound for the radio is, kept for each radio and band. Turn it down until the ALC stays near 0";
+    heardBox.title = "The sound of the radio, on the scale of WSJT-X. About 30 dB without strong signals is good, 15 to 80 dB works";
+    track.append(heardBar);
+    heardBox.append("RX level", track, heardText);
+    sentBox.append(loud, loudText);
+    levels.append(heardBox, sentBox, meters);
+    let hot = 0, held = 0, waiting = 0;
+    const band = () => state("band") ?? "";
+    const onAir = () => app.state.get(`radio.${rx()?.[1]}.tx.ptt`) === true;
+    function drawHeard() {
+      const d = decoders.get(id), l = d?.level;
+      if (d) d.loud = () => { if (e.isConnected) drawHeard(); };
+      if (l?.clips && !onAir()) hot = Date.now();
+      const what = !l || onAir() ? "" : Date.now() - hot < 3000 ? "too loud" : l.db < 15 ? "too low" : "good";
+      heardBar.style.width = what ? Math.min(100, l.db / 0.9) + "%" : 0;
+      heardBar.className = what === "good" || !what ? "" : "over";
+      heardText.textContent = !d ? "" : onAir() ? "transmitting" : l ? `${Math.round(l.db)} dB, ${what}` : "–";
+      heardText.className = what && what !== "good" ? "bad" : "";
+    }
+    const say = () => { loudText.textContent = `${String(loud.value).replace("-", "−")} dB`; };
+    const sendLevel = () => { clearTimeout(waiting); waiting = 0; tell({ t: "level", band: band(), db: +loud.value }); };
+    loud.addEventListener("input", () => { held = Date.now(); say(); if (!waiting) waiting = setTimeout(sendLevel, 150); });
+    loud.addEventListener("change", () => { held = Date.now(); say(); sendLevel(); });
+    function drawLevels() {
+      const d = decoders.get(id), q = d?.qso, can = target() && !!d, on = can && onAir(), at = (k) => app.state.get(`radio.${rx()?.[1]}.tx.meter.${k}`);
+      levels.classList.toggle("hidden", !d);
+      sentBox.classList.toggle("hidden", !can || !q);
+      if (q && Date.now() - held > 1000) { loud.value = q.levels?.[band()] ?? q.levels?.[""] ?? -6; say(); }
+      const alc = at("alc"), w = at("power"), swr = at("swr");
+      const parts = [];
+      if (on && w !== undefined) parts.push(`${(+w).toFixed(w < 10 ? 1 : 0)} W`);
+      if (on && alc !== undefined) parts.push(`ALC ${Math.round(alc)} %`);
+      if (on && swr !== undefined) parts.push(`SWR ${(+swr).toFixed(1)}`);
+      meters.textContent = parts.join(" · ");
+      meters.classList.toggle("bad", alc > 30);
+      drawHeard();
+    }
     const target = () => rx()?.[2] === "1" && ctx.enabled && app.me?.tx !== false && app.me?.role !== "viewer";
     function settings() {
       kept.hz = Math.min(2900, Math.max(200, Math.round(+hz.value) || 1500));
@@ -1384,7 +1436,6 @@ const panels = (() => {
         if (q && !q.active) auto[k] = false; else if (q) auto[k] = q[k];
         boxes[k].checked = auto[k];
       }
-      halt.disabled = !q?.active;
       e.classList.toggle("sending", !!q?.sending.length);
       now.replaceChildren(...(q?.qsos || []).map((x) => {
         const row = el("div", q.sending.includes(x.text) ? "on" : ""), drop = btn("×", "Give up this station", () => tell({ t: "drop", call: x.call }));
@@ -1576,7 +1627,7 @@ const panels = (() => {
     const psk = el("span", "ft8-psk hidden", "PSK Reporter");
     head.append(el("span", "pc-label", c.label ?? id), psk, dial);
     tools.append(run, mode, went, just, clear);
-    e.append(head, tools, past, list, says, now, logs, send);
+    e.append(head, tools, past, list, says, now, logs, levels, send);
     const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
     const state = (k) => { const r = rx(); return r && app.state.get(`radio.${r[1]}.rx${r[2]}.${k}`); };
     const source = () => { const r = rx(); return r ? `api/ft8/${encodeURIComponent(r[1])}/${r[2]}?mode=${kept.mode}` : ""; };
@@ -1654,12 +1705,13 @@ const panels = (() => {
       }
       drawQso();
       drawDials();
+      drawLevels();
     }
     const start = () => ft8Decoder(id, source, got, (opened) => { if (opened) views.get(id)?.opened?.(); views.get(id)?.changed?.(); }, (q) => { tellDone(q); askLog(q); });
     run.addEventListener("click", () => {
       if (editor) return;
       const d = decoders.get(id);
-      if (d) d.stop(); else start();
+      if (d) { if (target()) d.halt(); else d.stop(); } else start();
       kept.on = !d;
       ft8Kept.set(key, kept);
       draw();
@@ -1675,7 +1727,7 @@ const panels = (() => {
       ft8Kept.set(key, kept);
       // The running decoder may have been started by an earlier drawing.
       const d = decoders.get(id);
-      if (d) { d.stop(); start(); }
+      if (d) { if (d.qso?.active && target()) d.halt(); else d.stop(); start(); }
       draw();
     });
     only.addEventListener("change", () => { kept.cq = only.checked; ft8Kept.set(key, kept); fill(true); });
@@ -1699,7 +1751,7 @@ const panels = (() => {
       },
       changed: draw,
       show() { decoders.get(id)?.check(); draw(); },
-      watches: (k) => k.startsWith("var.") || /\.rx\d\.(mode|vfo\.a\.freq)$|\.qso\.waiting$|\.tx\.ptt$/.test(k),
+      watches: (k) => k.startsWith("var.") || /\.rx\d\.(mode|vfo\.a\.freq)$|\.qso\.waiting$|\.tx\.(ptt|meter\.(alc|power|swr))$|\.rx\d\.band$/.test(k),
       again() { decoders.get(id)?.check(); draw(); },
     };
   }
@@ -1721,7 +1773,11 @@ const panels = (() => {
     order.value = kept.order || "hz";
     head.append(el("span", "pc-label", c.label ?? id), dial);
     tools.append(run, order, just, count, clear);
-    e.append(head, tools, list, says);
+    // What the tuned station sends, from a radio's receive sound.
+    const along = el("div", "cw-along hidden"), alongText = el("bdo"), alongInfo = el("span");
+    alongText.dir = "ltr";
+    along.append(alongText, alongInfo);
+    e.append(head, tools, along, list, says);
     const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
     const state = (k) => { const r = rx(); return r && app.state.get(`radio.${r[1]}.rx${r[2]}.${k}`); };
     const source = () => { const r = rx(); return r ? `api/${rtty ? "rtty" : "cw"}/${encodeURIComponent(r[1])}/${r[2]}?mirror=${!!c.mirror}` : ""; };
@@ -1768,6 +1824,7 @@ const panels = (() => {
       // After "Clear" only those that were heard since. Ages are whole seconds.
       seen.rows = p.stations.filter((s) => s.call !== mine && now - s.age * 1000 > (seen.cleared ?? 0) + 1000);
       seen.signals = p.signals;
+      seen.reading = p.reading;
       for (const s of seen.rows) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? "RTTY" : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
       dxNews++;
       views.get(id)?.fresh?.();
@@ -1781,12 +1838,20 @@ const panels = (() => {
       count.textContent = d && !d.says ? `${seen.rows.length} stations, ${seen.signals} signals` : "";
       says.textContent = d?.says || "";
       says.classList.toggle("bad", !!d?.says);
+      const now = d && !d.says ? seen.reading : null, text = now?.text.trimEnd() ?? "";
+      along.classList.toggle("hidden", !now);
+      if (now) {
+        alongText.textContent = text || "Nothing readable on the tuned frequency yet";
+        along.classList.toggle("empty", !text);
+        alongInfo.textContent = text ? [now.wpm && `${now.wpm} WPM`, `${now.snr} dB`].filter(Boolean).join(" · ") : "";
+        along.scrollTop = along.scrollHeight;
+      }
     }
     const start = () => ft8Decoder(id, source, got, () => views.get(id)?.changed?.(), () => {});
     run.addEventListener("click", () => {
       if (editor) return;
       const d = decoders.get(id);
-      if (d) d.stop(); else { seen.rows = []; start(); }
+      if (d) d.stop(); else { seen.rows = []; seen.reading = null; start(); }
       kept.on = !d;
       ft8Kept.set(key, kept);
       draw();
@@ -1969,12 +2034,15 @@ const panels = (() => {
       const r = rst.value.trim().toUpperCase().replaceAll("N", "9");
       logDialog(radio(), { call: his(), rst_sent: r }, d.began, () => { call.value = d.call = ""; d.began = undefined; });
     });
+    let noted = "";
     function draw() {
       const hz = state("rx1.vfo.a.freq"), mode = state("rx1.mode"), x = kind(), on = String(state("tx.cw") ?? "") === "true" || state("tx.cw") === true;
       dial.textContent = [hz && fmtFreq(hz), mode].filter(Boolean).join(" ");
       e.classList.toggle("on", on);
       if (document.activeElement !== wpm) wpm.value = state(speed()) ?? "";
       const can = x?.kind === "tci" || (x?.kind === "kenwood" && x.dialect === "yaesu");
+      const note = state("cw.note") || "";
+      if (note !== noted) { if (note || says.textContent === noted) tell(note, !!note); noted = note; }
       if (radio() && !can) tell("ShackHub cannot send CW text with this radio", true);
     }
     draw();
@@ -1983,7 +2051,7 @@ const panels = (() => {
       el: e,
       show: draw,
       take(s, r) { if (r !== radio()) return; call.value = d.call = s; d.began = performance.now(); },
-      watches: (k) => k.startsWith("var.") || /\.(tx\.cw|cw\.(macro_)?speed|rx1\.(mode|vfo\.a\.freq))$/.test(k),
+      watches: (k) => k.startsWith("var.") || /\.(tx\.cw|cw\.(note|(macro_)?speed)|rx1\.(mode|vfo\.a\.freq))$/.test(k),
       again: draw,
     };
   }

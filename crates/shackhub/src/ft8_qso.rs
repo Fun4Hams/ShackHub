@@ -9,7 +9,7 @@
 
 use crate::ft8_stream::{Decode, Decodes};
 use crate::live_stream::Watching;
-use crate::mic::{Line, Play, READY_RATE};
+use crate::mic::{Gain, Line, Play, READY_RATE};
 use crate::runtime::Event;
 use futures_util::future::BoxFuture;
 use mfsk_core::encoder::Encoded;
@@ -39,8 +39,9 @@ const WATCHDOG_MS: f64 = 30.0 * 60_000.0;
 /// A station that did not answer is left alone for so long.
 const REST_MS: f64 = 10.0 * 60_000.0;
 const NO_LOG: &str = "no logbook is set up for this radio, see Devices";
-/// Of full scale, for all signals together.
-const LEVEL: f32 = 0.5;
+/// In dB of full scale, for all signals together, until someone sets it.
+const LEVEL_DB: f32 = -6.0;
+const LEVEL_MIN_DB: f32 = -50.0;
 /// PTT stays on after the last tone, for sound still on its way.
 const TAIL_MS: f64 = 150.0;
 /// With signals this far off on average, the clock is wrong.
@@ -108,7 +109,15 @@ pub enum Command {
     Forget {
         id: u64,
     },
+    /// How loud the sound for the radio is on a band, also while sending.
+    Level {
+        band: String,
+        db: f32,
+    },
 }
+
+/// In dB, by band; "" is what was set last, for bands without a level.
+pub type Levels = BTreeMap<String, f32>;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Edit {
@@ -138,6 +147,7 @@ pub struct Status {
     pub done: Vec<Done>,
     /// The last ones that were, since ShackHub started.
     pub logged: Vec<Logged>,
+    pub levels: Levels,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -225,6 +235,26 @@ fn kept(file: &Path) -> Result<BTreeMap<String, Vec<Done>>, String> {
     }
 }
 
+/// The levels of all radios, in a file of their own next to the contacts.
+fn levels_file(file: &Path) -> PathBuf {
+    file.with_extension("levels.json")
+}
+
+fn kept_levels(file: &Path) -> BTreeMap<String, Levels> {
+    let text = std::fs::read_to_string(levels_file(file)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn keep_levels(file: &Path, radio: &str, levels: &Levels) -> std::io::Result<()> {
+    static BUSY: Mutex<()> = Mutex::new(());
+    let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = kept_levels(file);
+    all.insert(radio.into(), levels.clone());
+    let (to, new) = (levels_file(file), file.with_extension("levels.new"));
+    std::fs::write(&new, serde_json::to_string_pretty(&all)?)?;
+    std::fs::rename(&new, to)
+}
+
 /// What it needs from the rest of ShackHub.
 #[derive(Clone)]
 pub struct Env {
@@ -250,6 +280,9 @@ pub struct Operator {
     /// Call, band and mode, since ShackHub started.
     worked: Mutex<HashSet<(String, String, Mode)>>,
     last_id: Mutex<u64>,
+    /// Of what is on air, on this band.
+    gain: Arc<Gain>,
+    band: Mutex<String>,
 }
 
 /// One for each radio, as long as ShackHub runs.
@@ -266,6 +299,7 @@ impl Operators {
                 Ok(mut all) => status.done = all.remove(radio).unwrap_or_default(),
                 Err(why) => status.says = why,
             }
+            status.levels = kept_levels(&env.file).remove(radio).unwrap_or_default();
             Arc::new(Operator {
                 radio: radio.to_string(),
                 env,
@@ -274,6 +308,8 @@ impl Operators {
                 seen: Mutex::default(),
                 commands: Mutex::default(),
                 worked: Mutex::default(),
+                gain: Arc::default(),
+                band: Mutex::default(),
             })
         };
         all.entry(radio.to_string()).or_insert_with(new).clone()
@@ -313,6 +349,30 @@ impl Operator {
         self.status.send_modify(f);
     }
 
+    fn level(&self, band: &str) -> f32 {
+        let l = &self.status.borrow().levels;
+        *l.get(band).or(l.get("")).unwrap_or(&LEVEL_DB)
+    }
+
+    fn set_level(&self, band: String, db: f32) {
+        if !db.is_finite() || band.len() > 8 {
+            return;
+        }
+        let db = db.clamp(LEVEL_MIN_DB, 0.0);
+        if *self.band.lock().unwrap() == band {
+            self.gain.set_db(db);
+        }
+        self.change(|s| {
+            s.levels.insert(String::new(), db);
+            s.levels.insert(band, db);
+        });
+        let levels = self.status.borrow().levels.clone();
+        if let Err(e) = keep_levels(&self.env.file, &self.radio, &levels) {
+            let text = format!("FT8: cannot keep the transmit level: {e}");
+            let _ = self.env.events.send(Event::Log(text));
+        }
+    }
+
     /// Change the contacts that are not logged yet.
     fn change_done(&self, f: impl FnOnce(&mut Vec<Done>)) {
         self.change(|s| f(&mut s.done));
@@ -328,6 +388,11 @@ impl Operator {
         self.change(|st| st.says = s);
     }
 
+    /// Stop everything, also a PTT that is on without a QSO.
+    pub fn halt(&self) {
+        let _ = self.env.events.send(Event::Halt(self.radio.clone()));
+    }
+
     /// From a page of someone who may transmit. `start` is asked for what a
     /// new run needs.
     pub async fn command(self: &Arc<Self>, c: Command, start: impl FnOnce() -> Start) {
@@ -336,6 +401,11 @@ impl Operator {
             Command::Log { id, to, edit } => return self.log(id, to, edit).await,
             Command::Forget { id } => {
                 return self.change_done(|l| l.retain(|d| d.id != id));
+            }
+            Command::Level { band, db } => return self.set_level(band, db),
+            Command::Halt => {
+                self.halt();
+                c
             }
             c => c,
         };
@@ -728,7 +798,7 @@ impl Run {
                 self.op.says("");
                 self.add(q);
             }
-            Command::Log { .. } | Command::Forget { .. } => {}
+            Command::Log { .. } | Command::Forget { .. } | Command::Level { .. } => {}
         }
         Ok(())
     }
@@ -1017,7 +1087,10 @@ impl Run {
         let mut texts = Vec::new();
         let mut sum: Vec<f32> = Vec::new();
         let mut offset = 0;
-        let level = LEVEL / self.qsos.len() as f32;
+        let level = 1.0 / self.qsos.len() as f32;
+        let band = band_of(self.dial.unwrap_or(0.0)).to_string();
+        self.op.gain.set_db(self.op.level(&band));
+        *self.op.band.lock().unwrap() = band;
         for a in &mut self.qsos {
             let ways = a.qso.message()?;
             let (text, samples, from) = sound(self.mode, &ways, a.hz, level)?;
@@ -1040,7 +1113,7 @@ impl Run {
         let (done, over) = oneshot::channel();
         let play = Play {
             radio: self.op.radio.clone(),
-            line: Line::ready(sum, at),
+            line: Line::ready(sum, at, self.op.gain.clone()),
             ms: long,
             done,
         };
@@ -1409,6 +1482,26 @@ mod tests {
         }
         assert!(w.says().contains("decoded"), "{}", w.says());
         assert_eq!(w.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keeps_a_level_for_each_band() {
+        let w = world();
+        let set = |band: &str, db| Command::Level {
+            band: band.into(),
+            db,
+        };
+        assert_eq!(w.op.level("20m"), LEVEL_DB);
+        w.command(set("20m", -12.0), settings()).await;
+        w.command(set("40m", 5.0), settings()).await;
+        w.command(set("40m", f32::NAN), settings()).await;
+        assert_eq!(w.op.level("20m"), -12.0);
+        assert_eq!(w.op.level("40m"), 0.0);
+        // Another band begins with what was set last.
+        assert_eq!(w.op.level("10m"), 0.0);
+        let again = Operators::default().of("sdr", || w.op.env.clone());
+        assert_eq!(again.level("20m"), -12.0);
+        std::fs::remove_file(levels_file(&w.op.env.file)).unwrap();
     }
 
     #[tokio::test(start_paused = true)]

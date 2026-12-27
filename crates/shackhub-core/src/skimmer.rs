@@ -27,6 +27,15 @@ pub trait Skimmer: Send {
     fn stations(&self) -> Vec<Station>;
 }
 
+/// The signal a radio is tuned to, read along.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Reading {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wpm: Option<u32>,
+    pub snr: i32,
+}
+
 /// A station that was heard.
 #[derive(Debug, Clone, Serialize)]
 pub struct Station {
@@ -44,6 +53,9 @@ pub struct Station {
     /// What it sent last.
     pub text: String,
 }
+
+/// Where a tone can be in a radio's receive sound, in Hz.
+const AUDIO: std::ops::RangeInclusive<f64> = 150.0..=3600.0;
 
 /// How the signal is cut into slices.
 pub(crate) struct Cut {
@@ -65,6 +77,8 @@ pub(crate) struct Band {
     cut: Cut,
     pub rate: u32,
     mirror: bool,
+    /// Receive sound instead of IQ: frequencies are those one hears.
+    audio: bool,
     fft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
     hop: usize,
@@ -94,6 +108,7 @@ impl Band {
             cut,
             rate,
             mirror,
+            audio: false,
             fft: FftPlanner::new().plan_fft_forward(n),
             window,
             hop,
@@ -105,6 +120,14 @@ impl Band {
             rows: VecDeque::new(),
             noise: Vec::new(),
             frame: 0,
+        }
+    }
+
+    /// For receive sound, as real numbers.
+    pub fn audio(cut: Cut, rate: u32) -> Self {
+        Band {
+            audio: true,
+            ..Self::new(cut, rate, false)
         }
     }
 
@@ -120,12 +143,25 @@ impl Band {
         tuned
     }
 
+    /// What comes next is from another frequency.
+    pub fn retune(&mut self) {
+        self.center = f64::NAN;
+    }
+
     fn tune(&mut self, center: f64) {
         self.center = center;
         self.samples.clear();
         self.rows.clear();
         let n = self.fft.len() as i64;
         let width = self.rate as f64 / n as f64;
+        if self.audio {
+            self.slices = (0..n / 2)
+                .map(|i| (i as f64 * width, i as usize))
+                .filter(|(hz, _)| AUDIO.contains(hz))
+                .collect();
+            self.noise = vec![0.0; self.slices.len()];
+            return;
+        }
         // The edges are weak and may be of the other side.
         let half = (n as f64 * 0.46) as i64;
         self.slices = (-half..=half)
@@ -192,6 +228,10 @@ impl Band {
         for m in &mut mean {
             *m = (*m / self.rows.len() as f32).max(f32::MIN_POSITIVE);
         }
+        if self.audio {
+            self.measure_audio();
+            return mean;
+        }
         // The noise is what most slices around have, even on a busy band.
         let step = (500.0 / self.cut.slice) as usize;
         let side = (1750.0 / self.cut.slice) as usize;
@@ -211,6 +251,34 @@ impl Band {
             }
         }
         mean
+    }
+
+    /// A receive filter lets only some slices through, so each one is
+    /// measured by itself: between dits and dahs there is only noise.
+    fn measure_audio(&mut self) {
+        let n = self.slices.len();
+        let quiet: Vec<f32> = (0..n)
+            .map(|i| {
+                let mut all: Vec<f32> = self.rows.iter().map(|r| r[i]).collect();
+                let k = all.len() / 4;
+                // A quarter of noise is below 0.288 of its mean.
+                *all.select_nth_unstable_by(k, f32::total_cmp).1 / 0.288
+            })
+            .collect();
+        let around = |i: usize| {
+            let mut part = quiet[i.saturating_sub(3)..(i + 4).min(n)].to_vec();
+            let k = part.len() / 2;
+            *part.select_nth_unstable_by(k, f32::total_cmp).1
+        };
+        let new: Vec<f32> = (0..n).map(around).collect();
+        // Outside the filter there is nothing but what leaks and distortion.
+        let mut sorted = new.clone();
+        sorted.sort_by(f32::total_cmp);
+        let least = sorted[n * 9 / 10] * 0.03;
+        for (x, new) in self.noise.iter_mut().zip(new) {
+            let new = new.max(least).max(1e-12);
+            *x = if *x == 0.0 { new } else { *x * 0.8 + new * 0.2 };
+        }
     }
 
     /// The frequency of a peak between the slices.
@@ -287,8 +355,8 @@ impl Talk {
     }
 
     /// Only the end is shown.
-    pub fn shorten(&mut self) {
-        if let Some((cut, _)) = self.text.char_indices().rev().nth(79) {
+    pub fn shorten(&mut self, to: usize) {
+        if let Some((cut, _)) = self.text.char_indices().rev().nth(to - 1) {
             self.text.drain(..cut);
         }
     }

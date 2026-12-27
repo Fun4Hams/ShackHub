@@ -158,6 +158,14 @@ impl KenwoodCodec {
         v
     }
 
+    /// Meters that only mean something while transmitting.
+    pub fn tx_polls(&self) -> Vec<String> {
+        match self.dialect {
+            KenwoodDialect::Yaesu => vec!["RM4;".into()],
+            _ => Vec::new(),
+        }
+    }
+
     fn builtin_polls(&self, fast: bool) -> Vec<&'static str> {
         match (self.dialect, fast) {
             // Never "TX;" here: on Kenwood (and Thetis in Kenwood mode) a bare
@@ -175,7 +183,7 @@ impl KenwoodCodec {
             (KenwoodDialect::Yaesu, true) => vec!["FA;", "SM0;", "TX;"],
             (KenwoodDialect::Yaesu, false) => vec![
                 "FB;", "MD0;", "MD1;", "AG0;", "RG0;", "NL0;", "RL0;", "BC0;", "PC;", "FT;", "LK;",
-                "KS;",
+                "KS;", "KP;",
             ],
         }
     }
@@ -388,10 +396,22 @@ impl KenwoodCodec {
                         }
                     }
                     "TX" => push("tx.ptt", Value::Bool(arg != "0")),
+                    // ALC, RM4nnn or RM4nnn000: 64 is the end of its zone,
+                    // as in Hamlib
+                    "RM" if arg.starts_with('4') => {
+                        if let Some(v) = arg.get(1..4).and_then(num) {
+                            let v = (v / 0.64).round().min(100.0);
+                            push("tx.meter.alc", Value::Number(v));
+                        }
+                    }
                     "FT" => push("rx1.split", Value::Bool(arg == "1")),
                     "KS" => num(arg)
                         .into_iter()
                         .for_each(|n| push("cw.speed", Value::Number(n))),
+                    // 0..75: 300 to 1050 Hz
+                    "KP" => num(arg)
+                        .into_iter()
+                        .for_each(|n| push("cw.pitch", Value::Number(300.0 + 10.0 * n))),
                     "LK" => push("rx1.lock", Value::Bool(arg != "0")),
                     // SM0nnn: 0..255, S9 at about 130
                     "SM" => {
@@ -760,6 +780,10 @@ mod tests {
             c.decode("KS024"),
             [("cw.speed".to_string(), Value::Number(24.0))]
         );
+        assert_eq!(
+            c.decode("KP40"),
+            [("cw.pitch".to_string(), Value::Number(700.0))]
+        );
         // Other radios are not asked to do this.
         let c = KenwoodCodec::new(KenwoodDialect::Ts2000);
         assert_eq!(c.encode("cw.send", &Value::Text("E".into())), None);
@@ -777,6 +801,16 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn yaesu_alc() {
+        let c = KenwoodCodec::new(KenwoodDialect::Yaesu);
+        assert_eq!(c.tx_polls(), ["RM4;"]);
+        for (answer, percent) in [("RM4000", 0.0), ("RM4032000", 50.0), ("RM4255000", 100.0)] {
+            let alc = ("tx.meter.alc".to_string(), Value::Number(percent));
+            assert_eq!(c.decode(answer), [alc]);
         }
     }
 
