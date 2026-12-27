@@ -1851,8 +1851,22 @@ const panels = (() => {
     send.disabled = stop.disabled = log.disabled = !ctx.enabled;
     row.append(callBox, rstBox, wpmBox, log, stop);
     line.append(textBox, send);
+    const past = el("div", "cw-past");
+    past.setAttribute("aria-label", "Sent before");
+    // Below the rest where there is room, else over it, on request.
+    const more = el("button", "cw-more", "History");
+    Object.assign(more, { type: "button", disabled: !ctx.enabled, title: "Texts sent before; the arrow keys in the text field go through them too" });
+    const open = (on) => { e.classList.toggle("past", on); more.setAttribute("aria-expanded", on); };
+    open(false);
+    more.addEventListener("click", () => { if (!editor) open(!e.classList.contains("past")); });
+    new ResizeObserver(() => {
+      const roomy = e.clientHeight - line.offsetTop - line.offsetHeight > 120;
+      e.classList.toggle("roomy", roomy);
+      if (roomy) open(false);
+    }).observe(e);
+    line.append(more);
     head.append(el("span", "pc-label", c.label ?? id), air, dial);
-    e.append(head, row, tools, line, says);
+    e.append(head, row, tools, line, says, past);
     const radio = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\./)?.[1] ?? "";
     const state = (k) => app.state.get(`radio.${radio()}.${k}`);
     const kind = () => app.profile?.endpoints?.[radio()];
@@ -1862,14 +1876,55 @@ const panels = (() => {
     const why = (r) => (r?.status === 403 ? "Your account may not transmit" : r?.data?.message || "No answer from ShackHub");
     const his = () => call.value.trim().toUpperCase();
 
+    // What was sent, the latest first, each text once. Kept in this browser.
+    const PAST = "shackhub.cw." + key;
+    let sent = [], back = -1, typed = "";
+    try { sent = JSON.parse(localStorage.getItem(PAST)) ?? []; } catch { /* private mode */ }
+    if (!Array.isArray(sent)) sent = [];
+    function keep(list) {
+      sent = list;
+      back = -1;
+      try { localStorage.setItem(PAST, JSON.stringify(sent)); } catch { /* private mode */ }
+      showPast();
+    }
+    // Into the text field, where it can be changed. Sends nothing.
+    function put(t) { text.value = d.text = t; text.setSelectionRange(t.length, t.length); }
+    function showPast() {
+      past.replaceChildren(...sent.map((s) => {
+        const b = el("button", "", s.text);
+        Object.assign(b, { type: "button", disabled: !ctx.enabled, title: "Copy into the text field: " + s.text });
+        b.prepend(el("small", "", new Date(s.at).toISOString().slice(11, 16)));
+        b.addEventListener("click", () => { if (editor) return; open(false); put(s.text); text.focus(); });
+        return b;
+      }));
+      more.classList.toggle("hidden", !sent.length);
+      if (!sent.length) return;
+      const all = el("button", "cw-forget", "Clear the list");
+      Object.assign(all, { type: "button", disabled: !ctx.enabled });
+      all.addEventListener("click", () => { if (!editor) { open(false); keep([]); } });
+      past.append(all);
+    }
+    text.addEventListener("input", () => { back = -1; });
+    text.addEventListener("keydown", (ev) => {
+      const n = { ArrowUp: 1, ArrowDown: -1 }[ev.key];
+      if (!n || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      ev.preventDefault();
+      const to = Math.max(-1, Math.min(sent.length - 1, back + n));
+      if (to === back) return;
+      if (back < 0) typed = text.value;
+      back = to;
+      put(back < 0 ? typed : sent[back].text);
+    });
+
     async function out(what) {
       if (editor || !ctx.enabled || !radio()) return false;
       if (/\{call\}/.test(what) && !his()) { tell("Type a callsign first", true); call.focus(); return false; }
       const t = what.replaceAll("{call}", his()).replaceAll("{rst}", rst.value.trim());
       const r = await set("cw.send", t);
       if (!r?.ok) { tell("Not sent: " + why(r), true); return false; }
-      const mine = app.profile?.station?.call ?? "";
-      tell("Sent to the radio: " + t.replaceAll("{mycall}", mine).toUpperCase());
+      const all = t.replaceAll("{mycall}", app.profile?.station?.call ?? "").trim().toUpperCase();
+      tell("Sent to the radio: " + all);
+      keep([{ text: all, at: Date.now() }, ...sent.filter((s) => s.text !== all)].slice(0, 20));
       return true;
     }
     async function halt() {
@@ -1923,6 +1978,7 @@ const panels = (() => {
       if (radio() && !can) tell("ShackHub cannot send CW text with this radio", true);
     }
     draw();
+    showPast();
     return {
       el: e,
       show: draw,
