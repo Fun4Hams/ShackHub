@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Sending text in CW. The radio makes the code itself: it gets the text, so
-//! the timing does not depend on the network.
+//! Sending text in CW. The radio or its software makes the code: it gets
+//! the text, so the timing does not depend on the network in between.
 //!
 //! `radio.x.cw.send` takes the text. `radio.x.tx.cw` is on while it is sent,
 //! which counts as transmitting like PTT does; setting it to off stops.
