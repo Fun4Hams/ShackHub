@@ -2,7 +2,7 @@
 //! From a radio's signal stream (TCI IQ) to rows for a spectrum and a
 //! waterfall.
 
-use rustfft::num_complex::Complex32;
+pub use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
 

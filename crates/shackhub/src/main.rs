@@ -18,6 +18,7 @@ mod api;
 mod audio_stream;
 mod auth;
 mod console;
+mod cw_stream;
 mod default_profile;
 mod demo;
 mod dxcluster_client;

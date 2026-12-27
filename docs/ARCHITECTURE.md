@@ -273,7 +273,7 @@ feedback:
   - { key: "radio.$radio.tx.ptt", output: { surface: shack, control: ptt } }
 ```
 
-Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `ft8`,
+Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `ft8`, `cw_skimmer`,
 `display`, `led`, `meter` (bar), `analog_meter` (needle) (show only). Feedback sends the value and its text;
 `led: { on_when, blink_when }` and `fader: { curve, range }` work as on other
 surfaces. `unit: W` is shown after the number; a meter with `unit: dBm` shows
@@ -403,6 +403,16 @@ The browser keeps about 0.1 to 0.2 s in hand, more on a bad Wi-Fi, and is
 silent while the radio transmits. Its volume is stored in the browser, 50 % is
 the level as received. The sound goes on while another tab is open, and stops
 when another panel is chosen.
+
+A `cw_skimmer` control lists the CW stations around the receiver in its feedback key.
+`GET /api/cw/{endpoint}/{receiver}?mirror=false` (a WebSocket, any logged-in user) sends
+`{"stations":[{"call","hz","wpm","snr","cq","age","text"}],"signals"}` once a second, and
+`{"says"}` with the reason when there is nothing. It uses the same IQ data as the spectrum,
+on a connection of its own. `shackhub-core/src/cw_skimmer.rs` cuts the CW parts of the bands
+into slices of 31 Hz, 187 times a second, follows each slice with a signal in it, and picks
+callsigns from the text. `shackhub-core/src/cw.rs` reads the code: for each speed it finds the
+most likely way to divide the signal into dits, dahs and gaps (a semi-Markov Viterbi search),
+and takes the best. One thread for each receiver does it all. `examples/cw_band.rs` is a radio to test with.
 
 An `ft8` control lists the FT8 or FT4 messages of the receiver in its feedback
 key. `GET /api/ft8/{endpoint}/{receiver}?mode=ft8` (or `ft4`; a WebSocket, any

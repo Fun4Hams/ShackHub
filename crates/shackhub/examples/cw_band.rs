@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A radio that is not there, on a band full of CW stations: to try the CW
+//! skimmer without an antenna.
+//!
+//! ```text
+//! cargo run --release --example cw_band    # or: … cw_band -- 40 50001
+//! ```
+//!
+//! Then add a TCI radio with the address `ws://127.0.0.1:50992` to ShackHub.
+//! The first number is how many stations there are.
+
+use futures_util::{SinkExt, StreamExt};
+use shackhub_core::cw::keyed;
+use std::f64::consts::TAU;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::tungstenite::Message;
+
+const RATE: usize = 192_000;
+const BLOCK: usize = 2048;
+const CENTER: f64 = 14_050_000.0;
+
+struct Station {
+    /// Key down from and to, in samples, and when it starts again.
+    keys: Vec<(f64, f64)>,
+    long: f64,
+    turn: f64,
+    amplitude: f64,
+}
+
+/// Random numbers from 0 to 1.
+fn random(seed: &mut u64) -> f64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed >> 11) as f64 / (1u64 << 53) as f64
+}
+
+fn stations(count: usize) -> Vec<Station> {
+    let mut seed = 20_261_226;
+    (0..count)
+        .map(|i| {
+            let mut r = |n: usize| (random(&mut seed) * n as f64) as usize;
+            let start = ["DL", "K", "G", "JA", "UA", "SP", "OK", "I", "F", "W"][r(10)];
+            let end: String = (0..3).map(|_| (b'A' + r(26) as u8) as char).collect();
+            let call = format!("{start}{}{end}", r(10));
+            let text = match r(3) {
+                0 => format!("CQ CQ DE {call} {call} K"),
+                1 => format!("CQ TEST {call} {call}"),
+                _ => format!("K1ABC DE {call} {call} KN"),
+            };
+            let (wpm, db) = (16 + r(20), 5 + r(30));
+            let hz = 14_002_000 + i * 66_000 / count + r(300);
+            println!("{:.2} kHz, {wpm} wpm, {db} dB: {text}", hz as f64 / 1000.0);
+            let dit = 1.2 / wpm as f64 * RATE as f64;
+            let keys: Vec<(f64, f64)> = keyed(&text, || 0.05 * (random(&mut seed) as f32 - 0.5))
+                .into_iter()
+                .map(|(a, b)| (a as f64 * dit, b as f64 * dit))
+                .collect();
+            // The noise has 2e-6 / 3 over the whole rate.
+            let noise = 2e-6 / 3.0 * 500.0 / RATE as f64;
+            Station {
+                long: keys.last().map_or(0.0, |k| k.1) + 25.0 * dit,
+                keys,
+                turn: TAU * (hz as f64 - CENTER) / RATE as f64,
+                amplitude: (noise * 10f64.powf(db as f64 / 10.0)).sqrt(),
+            }
+        })
+        .collect()
+}
+
+/// 20 seconds of the band.
+fn band(count: usize) -> Vec<f32> {
+    let n = 20 * RATE;
+    let mut seed = 7;
+    let mut out: Vec<f32> = (0..2 * n)
+        .map(|_| (random(&mut seed) as f32 * 2.0 - 1.0) * 0.001)
+        .collect();
+    let edge = 0.005 * RATE as f64;
+    for s in stations(count) {
+        let mut from = random(&mut seed) * s.long;
+        while from < n as f64 {
+            for (a, b) in &s.keys {
+                let (a, b) = (from + a, from + b);
+                for i in a as usize..(b as usize).min(n) {
+                    let t = ((i as f64 - a).min(b - i as f64) / edge).clamp(0.0, 1.0);
+                    let v = s.amplitude * (0.5 - 0.5 * (TAU / 2.0 * t).cos());
+                    let (y, x) = (s.turn * i as f64).sin_cos();
+                    out[2 * i] += (v * x) as f32;
+                    out[2 * i + 1] += (v * y) as f32;
+                }
+            }
+            from += s.long;
+        }
+    }
+    out
+}
+
+async fn client(socket: TcpStream, band: &'static [f32]) {
+    let Ok(mut ws) = tokio_tungstenite::accept_async(socket).await else {
+        return;
+    };
+    let hello = format!(
+        "protocol:Demo,1.9;device:Demo;trx_count:1;dds:0,{CENTER};vfo:0,0,14030000;\
+         modulation:0,cwu;split_enable:0,false;trx:0,false;start;ready;"
+    );
+    if ws.send(Message::text(hello)).await.is_err() {
+        return;
+    }
+    let mut tick = tokio::time::interval(Duration::from_secs_f64(BLOCK as f64 / RATE as f64));
+    let (mut on, mut at) = (false, 0);
+    loop {
+        tokio::select! {
+            _ = tick.tick(), if on => {
+                let mut f = Vec::with_capacity(64 + 8 * BLOCK);
+                for w in [0, RATE as u32, 3, 0, 0, 2 * BLOCK as u32, 0, 2] {
+                    f.extend(w.to_le_bytes());
+                }
+                f.resize(64, 0);
+                f.extend((0..2 * BLOCK).flat_map(|i| band[(at + i) % band.len()].to_le_bytes()));
+                at = (at + 2 * BLOCK) % band.len();
+                if ws.send(Message::binary(f)).await.is_err() {
+                    return;
+                }
+            }
+            m = ws.next() => {
+                let Some(Ok(m)) = m else { return };
+                let Message::Text(t) = m else { continue };
+                for c in t.to_ascii_lowercase().split(';') {
+                    let (name, args) = c.split_once(':').unwrap_or((c, ""));
+                    let answer = match name {
+                        "iq_start" => { on = true; tick.reset(); continue }
+                        "iq_stop" => { on = false; continue }
+                        // The picture stays, the radio only tunes in it.
+                        "dds" => format!("dds:0,{CENTER};"),
+                        "vfo" if args.split(',').count() == 3 => format!("{c};"),
+                        "modulation" if args.contains(',') => format!("{c};"),
+                        _ => continue,
+                    };
+                    if ws.send(Message::text(answer)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let mut args = std::env::args().skip(1).filter_map(|a| a.parse().ok());
+    let count = args.next().unwrap_or(25usize).clamp(1, 200);
+    let port = args.next().unwrap_or(50992);
+    let band: &'static [f32] = band(count).leak();
+    let listener = TcpListener::bind(("127.0.0.1", port as u16)).await.unwrap();
+    println!("simulated CW band at ws://127.0.0.1:{port}");
+    while let Ok((socket, _)) = listener.accept().await {
+        tokio::spawn(client(socket, band));
+    }
+}

@@ -461,6 +461,8 @@ pub enum PanelControlType {
     SendSpot,
     /// The list of FT8 and FT4 messages a receiver hears.
     Ft8,
+    /// The CW stations in a radio's signal stream.
+    CwSkimmer,
     /// The list of memories.
     Memories,
     /// A compass that shows and turns a rotator.
@@ -485,6 +487,7 @@ impl PanelControlType {
                 | Self::LogQso
                 | Self::SendSpot
                 | Self::Ft8
+                | Self::CwSkimmer
         )
     }
 
@@ -507,7 +510,8 @@ impl PanelControlType {
             | Self::Microphone
             | Self::LogQso
             | Self::SendSpot
-            | Self::Ft8 => false,
+            | Self::Ft8
+            | Self::CwSkimmer => false,
         }
     }
 }
@@ -573,7 +577,7 @@ pub struct PanelControl {
     /// Antenna switches: an antenna may go to several radios at once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
-    /// Spectrum: the radio sends the frequencies the wrong way round.
+    /// Spectrum and CW skimmer: the radio sends the frequencies the wrong way round.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirror: bool,
     /// Spectrum: leave out the spots from DX clusters.
