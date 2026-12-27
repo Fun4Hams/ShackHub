@@ -2480,7 +2480,8 @@ endpoints:
 selectors: { radio: [sdr, ftx1] }
 "#;
         let mut count = 0;
-        let blocks = |doc: &'static str| doc.split("```yaml\n").skip(1);
+        // Without the line end: on Windows git may check the file out with \r\n.
+        let blocks = |doc: &'static str| doc.split("```yaml").skip(1);
         for block in blocks(DOC).chain(blocks(HOW_TO)) {
             let block = block.split("```").next().unwrap();
             let mut all: Value = serde_yaml_ng::from_str(base).unwrap();
