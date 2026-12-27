@@ -273,7 +273,7 @@ feedback:
   - { key: "radio.$radio.tx.ptt", output: { surface: shack, control: ptt } }
 ```
 
-Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `ft8`, `cw_skimmer`, `rtty_skimmer`, `cw_keyer`,
+Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `ft8`, `cw_skimmer`, `rtty_skimmer`, `cw_keyer`, `rtty_keyer`,
 `display`, `led`, `meter` (bar), `analog_meter` (needle) (show only). Feedback sends the value and its text;
 `led: { on_when, blink_when }` and `fader: { curve, range }` work as on other
 surfaces. `unit: W` is shown after the number; a meter with `unit: dBm` shows
@@ -421,9 +421,20 @@ ends `tx.cw` when the radio stops transmitting, or after the expected time.
 TCI gets `cw_macros` and `cw_macros_stop`, the FTX-1 `KM5…;KY05;` and `KY00;`.
 
 An `rtty_skimmer` control does for RTTY what `cw_skimmer` does for CW, with `GET /api/rtty/{endpoint}/{receiver}`,
-without `wpm`. `rtty_skimmer.rs` looks for two tones 170 Hz apart, `rtty.rs` finds the most
-likely characters. `skimmer.rs` has what both share: cutting the band into slices, measuring
-the noise, and telling from the text who is sending.
+without `wpm`. `rtty_skimmer.rs` looks for two tones 170 Hz apart with 45.45 baud, with
+`?others=true` for 170, 425 and 850 Hz at each of 45.45, 50 and 75 baud, and `rtty.rs` finds the most likely characters. If several read the same
+signal, the one that is most sure counts; each station has the result in `rtty`. `skimmer.rs` has what both share: cutting the band into slices, measuring
+the noise, and telling from the text who is sending. With `?sound=true`, and for radios without
+IQ data, it reads the receive audio instead and also sends the text of the tuned station.
+
+An `rtty_keyer` control sends RTTY through the state: `radio.x.rtty.send` takes the text and
+`radio.x.rtty.halt` stops it; `radio.x.rtty.sending` has the text on air, `radio.x.rtty.note`
+why it ended early. `radio.x.rtty.baud`, `.shift`, `.tone` and `.reverse` (`rtty::Setup`)
+say how it is sent and how the tuned station is read; only what is listed there can be set, and
+nothing of it goes to the radio. The engine checks sound device, mode, band and text, and switches PTT on
+through the usual checks. `rtty.rs` makes the tones (continuous phase, 45.45 baud), which go
+out over the same path as FT8 (`mic.rs`), and PTT goes off when they are played. `tx_level.rs`
+keeps the level for each radio and band. `examples/rtty_radio.rs` is a radio that answers.
 
 An `ft8` control lists the FT8 or FT4 messages of the receiver in its feedback
 key. `GET /api/ft8/{endpoint}/{receiver}?mode=ft8` (or `ft4`; a WebSocket, any

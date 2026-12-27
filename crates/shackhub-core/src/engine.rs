@@ -22,6 +22,7 @@ use crate::expr::{
     template_keys,
 };
 use crate::midi::MidiMessage;
+use crate::rtty;
 use crate::state::{StateStore, Value};
 use crate::streamdeck;
 use crate::xtouch::{self, LcdColor};
@@ -1630,7 +1631,24 @@ impl Engine {
             return;
         }
         if let Some(radio) = cw_keyer::sender(key) {
-            self.send_cw(radio, &value.to_string(), now, fx);
+            self.send_text(radio, "CW", &value.to_string(), now, fx);
+            return;
+        }
+        if let Some(radio) = cw_keyer::rtty_sender(key) {
+            self.send_text(radio, "RTTY", &value.to_string(), now, fx);
+            return;
+        }
+        if let Some(name) = rtty::setting(key) {
+            // For ShackHub itself, the radio only gets the sound.
+            if let Err(why) = rtty::Setup::default().set(name, &value) {
+                self.refusal = Some(why);
+            } else if self.state.set(key, value.clone()) {
+                fx.push(Effect::Local {
+                    key: key.to_string(),
+                    value,
+                });
+                self.state_changed(key, now, fx);
+            }
             return;
         }
         if self.tx_untouched && is_tx_key(key) {
@@ -1742,9 +1760,9 @@ impl Engine {
         }
     }
 
-    /// Have a radio send text in CW, if it may transmit now. `{mycall}` is
-    /// the callsign of the station, `{var.x}` the value of a key.
-    fn send_cw(&mut self, radio: &str, text: &str, now: f64, fx: &mut Vec<Effect>) {
+    /// Have a radio send text in CW or RTTY, if it may transmit now.
+    /// `{mycall}` is the callsign of the station, `{var.x}` the value of a key.
+    fn send_text(&mut self, radio: &str, mode: &str, text: &str, now: f64, fx: &mut Vec<Effect>) {
         if self.tx_untouched {
             return;
         }
@@ -1753,10 +1771,100 @@ impl Engine {
             return;
         }
         self.refusal = None;
-        if let Err(why) = self.try_send_cw(radio, text, now, fx) {
-            fx.push(Effect::Log(format!("CW not sent: {why}")));
+        let sent = self.filled_in(text).and_then(|text| match mode {
+            "CW" => self.try_send_cw(radio, &text, now, fx),
+            _ => self.try_send_rtty(radio, &text, now, fx),
+        });
+        if let Err(why) = sent {
+            fx.push(Effect::Log(format!("{mode} not sent: {why}")));
             self.refusal = Some(why);
         }
+    }
+
+    fn filled_in(&self, text: &str) -> Result<String, String> {
+        let mut text = text.to_string();
+        if text.contains("{mycall}") {
+            let call = self.profile.station.as_ref().map(|s| s.call.as_str());
+            let call = call.filter(|c| !c.is_empty());
+            text = text.replace("{mycall}", call.ok_or("set your callsign first")?);
+        }
+        Ok(render_template(&text, &self.state))
+    }
+
+    /// RTTY is sound that ShackHub makes, see `Effect::Set` of `rtty.send`
+    /// in the runtime. PTT goes on with it, and off at its end.
+    fn try_send_rtty(
+        &mut self,
+        radio: &str,
+        text: &str,
+        now: f64,
+        fx: &mut Vec<Effect>,
+    ) -> Result<(), String> {
+        let name = radio.strip_prefix("radio.").unwrap_or(radio);
+        match self.profile.endpoints.get(name) {
+            Some(
+                Endpoint::Tci { .. }
+                | Endpoint::Rigctld {
+                    audio_out: Some(_), ..
+                }
+                | Endpoint::Kenwood {
+                    audio_out: Some(_), ..
+                }
+                | Endpoint::Icom {
+                    audio_out: Some(_), ..
+                },
+            ) => {}
+            _ => {
+                return Err(format!(
+                    "{name} has no sound device for transmit audio yet. Choose one under Devices, with Edit"
+                ))
+            }
+        }
+        let text = rtty::clean(text);
+        if text.is_empty() {
+            return Err("there is nothing to send".into());
+        }
+        if text.len() > rtty::LONGEST {
+            let most = rtty::LONGEST;
+            return Err(format!("at most {most} characters can be sent at once"));
+        }
+        let get = |k: &str| self.state.get(&format!("{radio}.{k}"));
+        let mode = get("rx1.mode").map(|m| m.to_string().to_ascii_uppercase());
+        let mode = mode.unwrap_or_default();
+        if !matches!(
+            mode.as_str(),
+            "LSB" | "DIGL" | "DATA-L" | "LSB-D" | "PKTLSB"
+        ) {
+            return Err(format!("{name} is in {mode}. RTTY needs DIGL or LSB"));
+        }
+        let hz = get("rx1.vfo.a.freq").and_then(Value::as_f64);
+        let tone = rtty::Setup::of(|k| get(&format!("rtty.{k}"))).tone;
+        if hz.is_none_or(|hz| band_of(hz - tone).is_empty()) {
+            return Err(format!("{name} is outside the amateur bands"));
+        }
+        let on = |k: &str| get(k).is_some_and(Value::as_bool);
+        if on("tx.ptt") || on("tx.tune") || on("tx.cw") {
+            return Err(format!("{name} transmits already"));
+        }
+        let mut keyed = Vec::new();
+        self.set_key(
+            &format!("{radio}.tx.ptt"),
+            Value::Bool(true),
+            now,
+            &mut keyed,
+        );
+        if let Some(why) = self.refusal.take() {
+            fx.append(&mut keyed);
+            return Err(why);
+        }
+        // The radio has to know about the sound before PTT.
+        fx.push(Effect::Set {
+            endpoint: name.to_string(),
+            key: format!("{radio}.rtty.send"),
+            value: Value::Text(text),
+        });
+        fx.append(&mut keyed);
+        Ok(())
     }
 
     fn try_send_cw(
@@ -1775,13 +1883,7 @@ impl Engine {
             }) => (cw_keyer::LONGEST_YAESU, false, "cw.speed"),
             _ => return Err(format!("ShackHub cannot send CW text with {name}")),
         };
-        let mut text = text.to_string();
-        if text.contains("{mycall}") {
-            let call = self.profile.station.as_ref().map(|s| s.call.as_str());
-            let call = call.filter(|c| !c.is_empty());
-            text = text.replace("{mycall}", call.ok_or("set your callsign first")?);
-        }
-        let text = cw_keyer::clean(&render_template(&text, &self.state));
+        let text = cw_keyer::clean(text);
         if text.is_empty() {
             return Err("there is nothing to send".into());
         }
@@ -1829,8 +1931,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Radios do not say when their text is out, only when they stop
-    /// transmitting; some not even that.
     /// What the CW control has to say about the last text.
     fn cw_note(&mut self, radio: &str, note: &str, now: f64, fx: &mut Vec<Effect>) {
         let (key, value) = (format!("{radio}.cw.note"), Value::Text(note.into()));
@@ -1846,6 +1946,8 @@ impl Engine {
         }
     }
 
+    /// Radios do not say when their text is out, only when they stop
+    /// transmitting; some not even that.
     fn tick_cw(&mut self, now: f64, fx: &mut Vec<Effect>) {
         let over: Vec<(String, f64)> = self
             .cw_until
@@ -3883,6 +3985,56 @@ endpoints:
         assert!(note(&e).contains("CWX"));
         cw_send(&mut e, "sdr", "E", 30_000.0).unwrap();
         assert_eq!(note(&e), "");
+    }
+
+    #[test]
+    fn rtty_goes_out_with_ptt() {
+        let mut e = cw_engine("");
+        let send = |e: &mut Engine, radio: &str, text: &str| {
+            let key = format!("radio.{radio}.rtty.send");
+            let fx = e.set_external(&key, Value::Text(text.into()), 0.0);
+            e.take_refusal().map_or(Ok(sets(&fx)), Err)
+        };
+        let text = "cq de {mycall} k";
+        assert!(send(&mut e, "sdr", text).unwrap_err().contains("DIGL"));
+        e.handle_state("radio.sdr.rx1.mode", Value::Text("DIGL".into()), 0.0);
+        e.handle_state("radio.sdr.rx1.vfo.a.freq", Value::Number(14_360_000.0), 0.0);
+        assert!(send(&mut e, "sdr", text).unwrap_err().contains("bands"));
+        e.handle_state("radio.sdr.rx1.vfo.a.freq", Value::Number(14_085_000.0), 0.0);
+        assert!(send(&mut e, "sdr", "*").unwrap_err().contains("nothing"));
+        let long = "CQ ".repeat(80);
+        assert!(send(&mut e, "sdr", &long).unwrap_err().contains("200"));
+        // First the text, so that its sound is there when PTT goes on.
+        let sent = [
+            (
+                "radio.sdr.rtty.send".to_string(),
+                Value::Text("CQ DE DL1ABC K".into()),
+            ),
+            ("radio.sdr.tx.ptt".to_string(), Value::Bool(true)),
+        ];
+        assert_eq!(send(&mut e, "sdr", text).unwrap(), sent);
+        assert!(send(&mut e, "sdr", text).unwrap_err().contains("already"));
+        // No sound device, and an account without the right to transmit.
+        assert!(send(&mut e, "ftx1", text)
+            .unwrap_err()
+            .contains("sound device"));
+        e.set_external("radio.sdr.tx.ptt", Value::Bool(false), 0.0);
+        let (fx, refused) = e.with_tx_right(false, |e| {
+            e.set_external("radio.sdr.rtty.send", Value::Text("CQ".into()), 0.0)
+        });
+        assert!(refused && sets(&fx).is_empty());
+        // How it is sent is not for the radio, and only what is possible.
+        let mut set = |k: &str, v: Value| {
+            let fx = e.set_external(&format!("radio.sdr.rtty.{k}"), v, 0.0);
+            assert!(sets(&fx).is_empty());
+            e.take_refusal()
+        };
+        assert_eq!(set("baud", Value::Number(75.0)), None);
+        assert_eq!(set("reverse", Value::Bool(true)), None);
+        assert!(set("shift", Value::Number(100.0)).is_some());
+        let get = |k: &str| e.state().get(&format!("radio.sdr.rtty.{k}"));
+        let now = rtty::Setup::of(get);
+        assert_eq!((now.baud, now.shift, now.reverse), (75.0, 170.0, true));
     }
 
     #[test]

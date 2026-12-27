@@ -3,7 +3,7 @@
 //! are. `cw.rs` reads the code of each one.
 
 use crate::cw::{self, FRAMES};
-use crate::skimmer::{Band, Cut, Heard, Reading, Skimmer, Station, Talk};
+use crate::skimmer::{end, Band, Cut, Heard, Place, Reading, Skimmer, Station, Talk};
 use rustfft::num_complex::Complex32;
 
 /// Width of a slice of the band, in Hz.
@@ -38,26 +38,6 @@ const PARTS: &[(f64, f64)] = &[
 /// Characters shown of a station, and of the one that is read along.
 const SHOWN: usize = 80;
 const ALONG: usize = 400;
-
-/// How the sound of a receiver belongs to frequencies.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Place {
-    /// What the radio shows.
-    pub dial: f64,
-    /// The tone of a station that is tuned in; None in SSB.
-    pub pitch: Option<f64>,
-    /// Higher frequencies are lower tones.
-    pub lower: bool,
-}
-
-impl Place {
-    /// In CW the dial is where the station sends, in SSB where the carrier
-    /// would be.
-    fn hz(&self, tone: f64) -> f64 {
-        let off = tone - self.pitch.unwrap_or(0.0);
-        self.dial + if self.lower { -off } else { off }
-    }
-}
 
 /// One signal.
 struct Track {
@@ -101,6 +81,8 @@ impl CwSkimmer {
             shape: |x| 0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos(),
             slice: SLICE,
             keep: 3.0,
+            quiet: (3, 0.5),
+            skirt: 0.0,
             parts: PARTS,
         }
     }
@@ -115,22 +97,6 @@ impl CwSkimmer {
         }
     }
 
-    /// Like `push`, with the sound of a receiver at `place`.
-    pub fn push_sound(&mut self, samples: impl Iterator<Item = f32>, place: Place) -> bool {
-        if self.place != Some(place) {
-            self.place = Some(place);
-            self.reading = Reading::default();
-            // Whatever was read was somewhere else.
-            self.band.retune();
-        }
-        self.push(samples.map(|s| Complex32::new(s, 0.0)).collect(), 0.0)
-    }
-
-    /// What the station sends that the radio is tuned to.
-    pub fn reading(&self) -> &Reading {
-        &self.reading
-    }
-
     /// The strongest signal close to the tone of a tuned station.
     fn read_along(&mut self) {
         let Some(pitch) = self.place.and_then(|p| p.pitch) else {
@@ -142,6 +108,7 @@ impl CwSkimmer {
             self.reading = Reading {
                 text: t.talk.text.clone(),
                 wpm: t.speed(),
+                reverse: None,
                 snr: t.db(),
             };
         }
@@ -162,6 +129,7 @@ impl CwSkimmer {
                         call: call.clone(),
                         hz: place.map_or(t.hz, |p| p.hz(t.hz)),
                         wpm: t.speed(),
+                        rtty: None,
                         snr: t.db(),
                         cq,
                         age: 0,
@@ -265,12 +233,20 @@ impl Skimmer for CwSkimmer {
     fn stations(&self) -> Vec<Station> {
         self.heard.list(self.band.now())
     }
-}
 
-/// The last characters.
-fn end(text: &str, count: usize) -> &str {
-    let from = text.char_indices().rev().nth(count - 1);
-    from.map_or(text, |(i, _)| &text[i..])
+    fn push_sound(&mut self, samples: &mut dyn Iterator<Item = f32>, place: Place) -> bool {
+        if self.place != Some(place) {
+            self.place = Some(place);
+            self.reading = Reading::default();
+            // Whatever was read was somewhere else.
+            self.band.retune();
+        }
+        self.push(samples.map(|s| Complex32::new(s, 0.0)).collect(), 0.0)
+    }
+
+    fn reading(&self) -> Option<&Reading> {
+        self.place?.pitch.map(|_| &self.reading)
+    }
 }
 
 impl Track {
@@ -503,41 +479,14 @@ mod tests {
         assert!(wrong.len() <= 1, "{wrong:?}");
     }
 
-    /// What a radio with a filter from `low` to `high` lets one hear, with
-    /// AGC, a little distortion, and 16 bit.
     fn heard_through(low: f64, high: f64, seconds: usize, all: &[Sender]) -> Vec<f32> {
-        let rate = 24_000u32;
-        let s = band(rate, 0.0, seconds, all);
-        let n = s.len().next_power_of_two();
-        let mut planner = rustfft::FftPlanner::new();
-        let mut x = s;
-        let len = x.len();
-        x.resize(n, Complex32::default());
-        planner.plan_fft_forward(n).process(&mut x);
-        for (i, v) in x.iter_mut().enumerate() {
-            let hz = i as f64 * rate as f64 / n as f64;
-            if !(low..=high).contains(&hz) {
-                *v = Complex32::default();
-            }
-        }
-        planner.plan_fft_inverse(n).process(&mut x);
-        let mut level = 0.0f32;
-        x[..len]
-            .iter()
-            .map(|v| {
-                let v = v.re / n as f32;
-                level = (level * 0.99995).max(v.abs()).max(1e-4);
-                let v = v / level * 0.3;
-                let v = v + 0.01 * v * v;
-                (v * 32_767.0).round() / 32_768.0
-            })
-            .collect()
+        crate::skimmer::filtered(low, high, 24_000, band(24_000, 0.0, seconds, all))
     }
 
     fn listen(place: Place, sound: &[f32]) -> CwSkimmer {
         let mut k = CwSkimmer::sound(24_000);
         for c in sound.chunks(600) {
-            k.push_sound(c.iter().copied(), place);
+            k.push_sound(&mut c.iter().copied(), place);
         }
         for s in k.stations() {
             println!("{s:?}");
@@ -576,7 +525,10 @@ mod tests {
             ("G4XYZ", 14_021_600),
         ];
         assert_eq!(calls(&k), named(&right));
-        assert!(k.reading().text.contains("CQ CQ DE DL1ABC"));
+        assert!(k
+            .reading()
+            .map_or("", |r| &r.text)
+            .contains("CQ CQ DE DL1ABC"));
         // LSB: the other way round, and nobody is tuned in.
         let lsb = Place {
             dial: 7_020_000.0,
@@ -590,16 +542,22 @@ mod tests {
             ("DL1ABC", 7_019_300),
         ];
         assert_eq!(calls(&k), named(&right));
-        assert_eq!(k.reading().text, "");
+        assert_eq!(k.reading().map_or("", |r| &r.text), "");
         // A narrow filter, and a text without a callsign.
         let one = [sender("UR 599 599 NAME PETER HW", 680.0, 24.0, 12.0)];
         let k = listen(cw, &heard_through(450.0, 950.0, 25, &one));
-        assert!(k.reading().text.contains("NAME PETER HW"));
+        assert!(k
+            .reading()
+            .map_or("", |r| &r.text)
+            .contains("NAME PETER HW"));
         assert!(k.stations().is_empty());
         // Tuned away: that text belongs to nobody any more.
         let mut k = k;
-        k.push_sound(std::iter::repeat_n(0.0, 600), Place { dial: 1.0, ..cw });
-        assert_eq!(k.reading().text, "");
+        k.push_sound(
+            &mut std::iter::repeat_n(0.0, 600),
+            Place { dial: 1.0, ..cw },
+        );
+        assert_eq!(k.reading().map_or("", |r| &r.text), "");
     }
 
     #[test]
@@ -612,7 +570,7 @@ mod tests {
         for (low, high) in [(450.0, 950.0), (200.0, 3200.0)] {
             let k = listen(place, &heard_through(low, high, 60, &[]));
             assert!(k.stations().is_empty());
-            let text = &k.reading().text;
+            let text = &k.reading().map_or("", |r| &r.text);
             assert!(text.replace(['*', ' ', 'E'], "").len() < 12, "{text}");
         }
     }

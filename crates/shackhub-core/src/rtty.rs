@@ -1,20 +1,106 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Reads RTTY: 45.45 baud, two tones 170 Hz apart, five bits a character.
+//! Reads RTTY: two tones, five bits a character. Nearly everyone uses 45.45
+//! baud and 170 Hz between the tones, see `Setup` for the others.
 //!
 //! Like in `cw.rs`, all ways to divide a stretch of signal into characters
 //! are weighed against each other, so that no start bit has to be found on
 //! its own.
 
 use crate::cw::ln_i0;
+use crate::state::Value;
+use serde::Serialize;
 
 /// Rows in one bit.
 pub const BIT: usize = 6;
-/// Bits a second.
+/// Bits a second, usually. `decode` does not care: it only knows rows.
 pub const BAUD: f32 = 1000.0 / 22.0;
 /// Strengths a second.
 pub const FRAMES: f32 = BAUD * BIT as f32;
 /// How far the tones are apart, in Hz.
 pub const SHIFT: f64 = 170.0;
+/// The tones in the sound of a radio in LSB: there the lower one is the
+/// upper one on air (mark), which is on between characters.
+pub const MARK: f64 = 2125.0;
+/// What can be chosen. The usual comes first.
+pub const SPEEDS: [f64; 3] = [45.45, 50.0, 75.0];
+pub const SHIFTS: [f64; 5] = [170.0, 200.0, 425.0, 450.0, 850.0];
+/// Lower tones fit through the filter with a wide shift too.
+pub const TONES: [f64; 2] = [MARK, 1275.0];
+
+/// How a station sends RTTY, or how it is sent to it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Setup {
+    pub baud: f64,
+    pub shift: f64,
+    /// The tones are the wrong way round.
+    pub reverse: bool,
+    /// The lower one of the two tones in the sound of a radio in LSB.
+    #[serde(skip)]
+    pub tone: f64,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Setup {
+            baud: SPEEDS[0],
+            shift: SHIFTS[0],
+            reverse: false,
+            tone: TONES[0],
+        }
+    }
+}
+
+impl Setup {
+    /// What is set for a radio: `get` has the values of `radio.x.rtty.…`.
+    pub fn of<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Self {
+        let mut s = Setup::default();
+        for name in ["baud", "shift", "tone", "reverse"] {
+            if let Some(v) = get(name) {
+                // Only what fits gets into the state.
+                let _ = s.set(name, v);
+            }
+        }
+        s
+    }
+
+    /// Change one of them. The error says what is possible.
+    pub fn set(&mut self, name: &str, v: &Value) -> Result<(), String> {
+        fn pick(all: &[f64], v: &Value) -> Result<f64, String> {
+            let near = |x: &&f64| v.as_f64().is_some_and(|v| (*x - v).abs() < 0.1);
+            all.iter().find(near).copied().ok_or_else(|| {
+                let all: Vec<String> = all.iter().map(f64::to_string).collect();
+                format!("one of these is possible: {}", all.join(", "))
+            })
+        }
+        match name {
+            "baud" => self.baud = pick(&SPEEDS, v)?,
+            "shift" => self.shift = pick(&SHIFTS, v)?,
+            "tone" => self.tone = pick(&TONES, v)?,
+            "reverse" => self.reverse = v.as_bool(),
+            _ => return Err(format!("there is no {name}")),
+        }
+        Ok(())
+    }
+
+    /// Bits a second, exactly.
+    pub fn speed(&self) -> f32 {
+        if self.baud == SPEEDS[0] {
+            BAUD
+        } else {
+            self.baud as f32
+        }
+    }
+}
+
+/// The part after `rtty.` if this key is one of `Setup`.
+pub fn setting(key: &str) -> Option<&str> {
+    let (radio, name) = key.split_once(".rtty.")?;
+    (radio.starts_with("radio.") && matches!(name, "baud" | "shift" | "tone" | "reverse"))
+        .then_some(name)
+}
+
+/// Longest text that is sent at once.
+pub const LONGEST: usize = 200;
 
 const LETTERS: &[u8; 32] = b"\0E\nA SIU\rDRJNFCKTZLWHYPQOBG\0MXV\0";
 const FIGURES: &[u8; 32] = b"\x003\n- \x0787\r$4',!:(5\")2#6019?&\0./;\0";
@@ -174,17 +260,35 @@ impl Reader {
     }
 }
 
-/// The bits of a text, each as long as half a bit: true is the upper tone.
-/// It begins with a few idle characters.
-pub fn keyed(text: &str) -> Vec<bool> {
-    let mut codes = vec![TO_LETTERS; 6];
+/// The text with only what can be sent: capital letters, single spaces.
+pub fn clean(text: &str) -> String {
+    let known: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .map(|c| c.to_ascii_uppercase())
+        .filter(|c| *c == ' ' || (c.is_ascii_graphic() && code(*c as u8).is_some()))
+        .collect();
+    let words: Vec<&str> = known.split(' ').filter(|w| !w.is_empty()).collect();
+    words.join(" ")
+}
+
+/// The code of a character among the letters, and among the figures.
+fn code(c: u8) -> Option<(Option<u8>, Option<u8>)> {
+    let find = |set: &[u8; 32]| set.iter().position(|x| *x == c).map(|i| i as u8);
+    let both = (find(LETTERS), find(FIGURES));
+    (both != (None, None)).then_some(both)
+}
+
+/// The codes of a text, after some idle characters. Figures are announced
+/// again after each space, as many programs go back to letters there.
+fn codes(text: &str, idle: usize) -> Vec<u8> {
+    let mut codes = vec![TO_LETTERS; idle];
     let mut figures = false;
     for c in text.bytes() {
-        let find = |set: &[u8; 32]| set.iter().position(|x| *x == c).map(|i| i as u8);
-        let (code, other) = match (find(LETTERS), find(FIGURES)) {
-            (Some(l), Some(_)) => (l, figures),
-            (Some(l), None) => (l, false),
-            (None, Some(f)) => (f, true),
+        let (code, other) = match code(c) {
+            Some((Some(l), Some(_))) => (l, figures),
+            Some((Some(l), None)) => (l, false),
+            Some((None, Some(f))) => (f, true),
             _ => continue,
         };
         if other != figures {
@@ -194,6 +298,17 @@ pub fn keyed(text: &str) -> Vec<bool> {
         codes.push(code);
         figures &= code != SPACE;
     }
+    codes
+}
+
+/// The bits of a text, each as long as half a bit: true is the upper tone.
+/// It begins with a few idle characters.
+pub fn keyed(text: &str) -> Vec<bool> {
+    halves(&codes(text, 6))
+}
+
+/// With one and a half stop bits.
+fn halves(codes: &[u8]) -> Vec<bool> {
     let mut out = Vec::new();
     for c in codes {
         out.extend([false; 2]);
@@ -203,9 +318,80 @@ pub fn keyed(text: &str) -> Vec<bool> {
     out
 }
 
+/// The sound of a text for a radio in LSB. The upper tone alone comes first
+/// and last, so that nothing is lost while the radio switches.
+pub fn sound(text: &str, setup: &Setup, rate: u32) -> Vec<f32> {
+    const BEFORE_S: f64 = 0.3;
+    const AFTER_S: f64 = 0.4;
+    /// The tones change over this part of a bit, to need less bandwidth.
+    const GLIDE: f64 = 0.18;
+    const FADE_S: f64 = 0.005;
+    // On a line of its own, and with a space before what comes next.
+    let bits = halves(&codes(&format!("\r\n{text} "), 2));
+    let rate = rate as f64;
+    let half = 0.5 / setup.speed() as f64;
+    let long = BEFORE_S + bits.len() as f64 * half + AFTER_S;
+    let n = (long * rate) as usize;
+    let mark = |t: f64| {
+        let at = (t - BEFORE_S) / half;
+        at < 0.0 || bits.get(at as usize).is_none_or(|b| *b)
+    };
+    // 0 is the lower tone, 1 the higher one.
+    let (mut tone, mut phase) = (f64::from(setup.reverse), 0.0f64);
+    let step = 1.0 / (GLIDE * 2.0 * half * rate);
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / rate;
+            let to = f64::from(mark(t) == setup.reverse);
+            tone += (to - tone).clamp(-step, step);
+            let soft = 0.5 - 0.5 * (std::f64::consts::PI * tone).cos();
+            phase = (phase + (setup.tone + setup.shift * soft) / rate).fract();
+            let edge = (t.min(long - t) / FADE_S).clamp(0.0, 1.0);
+            (edge * (std::f64::consts::TAU * phase).sin()) as f32
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_can_be_sent() {
+        assert_eq!(clean(" cq  cq de dl1abc/p\nk "), "CQ CQ DE DL1ABC/P K");
+        assert_eq!(clean("Tnx 599; ö*<73>"), "TNX 599; 73");
+        assert_eq!(clean("\u{7}*"), "");
+    }
+
+    #[test]
+    fn sound_stays_in_its_place() {
+        let rate = 48_000;
+        let s = sound("CQ TEST DL1ABC", &Setup::default(), rate);
+        // 2 idle ones, a new line, 14 characters, 2 shifts and a space.
+        let long = 0.7 + (2 + 2 + 14 + 2 + 1) as f64 * 7.5 / BAUD as f64;
+        assert!((s.len() as f64 / rate as f64 - long).abs() < 0.01);
+        assert!(s.iter().all(|x| x.abs() <= 1.0));
+        // Power around a frequency, over the whole text.
+        let power = |hz: f64| {
+            let turn = std::f64::consts::TAU * hz / rate as f64;
+            let part = 4800;
+            let one = |c: &[f32]| {
+                let (mut a, mut b) = (0.0, 0.0);
+                for (i, x) in c.iter().enumerate() {
+                    let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / part as f64).cos();
+                    a += *x as f64 * w * (turn * i as f64).cos();
+                    b += *x as f64 * w * (turn * i as f64).sin();
+                }
+                a * a + b * b
+            };
+            s.chunks_exact(part).map(one).sum::<f64>()
+        };
+        let mark = power(MARK);
+        assert!(power(MARK + SHIFT) > mark * 0.05);
+        for hz in [1600.0, 1800.0, 2620.0, 2820.0] {
+            assert!(power(hz) < mark * 1e-4, "{hz}: {}", power(hz) / mark);
+        }
+    }
 
     #[test]
     fn a_text_comes_back() {

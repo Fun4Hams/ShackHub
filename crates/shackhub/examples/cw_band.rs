@@ -83,7 +83,7 @@ fn noise(seconds: usize) -> Vec<f32> {
         .collect()
 }
 
-/// 20 seconds of a band with RTTY stations.
+/// 20 seconds of a band with RTTY stations. Every fifth sends in its own way.
 fn rtty_band(count: usize) -> Vec<f32> {
     let mut out = noise(20);
     let mut seed = 20_261_227;
@@ -99,9 +99,21 @@ fn rtty_band(count: usize) -> Vec<f32> {
         };
         let db = 5 + r(28);
         let hz = 14_071_000 + i * 24_000 / count + r(100);
-        println!("{:.2} kHz, RTTY, {db} dB: {text}", hz as f64 / 1000.0);
+        let (baud, shift, reverse) = match i % 20 {
+            2 => (75.0, 170.0, false),
+            7 => (rtty::BAUD, 170.0, true),
+            12 => (50.0, 425.0, false),
+            17 => (rtty::BAUD, 850.0, false),
+            _ => (rtty::BAUD, 170.0, false),
+        };
+        let turned = if reverse { ", reversed" } else { "" };
+        println!(
+            "{:.2} kHz, RTTY {baud:.0} baud {shift} Hz{turned}, {db} dB: {text}",
+            hz as f64 / 1000.0
+        );
         let bits = rtty::keyed(&text);
-        let half = RATE as f64 / rtty::BAUD as f64 / 2.0;
+        let half = RATE as f64 / baud as f64 / 2.0;
+        let space = if reverse { shift } else { -shift };
         let long = bits.len() + 180 + r(200);
         let after = r(long);
         let a = (NOISE * 500.0 / RATE as f64 * 10f64.powf(db as f64 / 10.0)).sqrt();
@@ -110,7 +122,7 @@ fn rtty_band(count: usize) -> Vec<f32> {
             let Some(mark) = bits.get(((k as f64 / half) as usize + after) % long) else {
                 continue;
             };
-            let tone = hz as f64 - CENTER - if *mark { 0.0 } else { rtty::SHIFT };
+            let tone = hz as f64 - CENTER + if *mark { 0.0 } else { space };
             phase = (phase + TAU * tone / RATE as f64) % TAU;
             out[2 * k] += (a * phase.cos()) as f32;
             out[2 * k + 1] += (a * phase.sin()) as f32;

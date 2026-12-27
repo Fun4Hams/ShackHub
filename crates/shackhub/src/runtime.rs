@@ -2,14 +2,16 @@
 //! The bridge service: wires MIDI surfaces and endpoints to the engine.
 
 use crate::hub::Hub;
-use crate::mic::{By, Mics, Play, Players, Route};
+use crate::mic::{By, Line, Mics, Play, Players, Route, READY_RATE};
+use crate::tx_level::Book;
 use anyhow::{Context, Result};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use shackhub_core::config::{Endpoint, Profile, Surface};
-use shackhub_core::cw_keyer::would_transmit;
-use shackhub_core::engine::{Effect, Engine, PanelInput};
+use shackhub_core::cw_keyer::{rtty_sender, would_transmit};
+use shackhub_core::engine::{band_of, Effect, Engine, PanelInput};
 use shackhub_core::midi::MidiMessage;
 use shackhub_core::panel::{PanelClients, Rights};
+use shackhub_core::rtty;
 use shackhub_core::state::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::oneshot;
 
 pub enum Event {
     Midi {
@@ -546,6 +549,7 @@ struct Ctx {
     panels: PanelClients,
     mics: Mics,
     players: Players,
+    levels: Book,
     start: Instant,
     mtime: Option<std::time::SystemTime>,
 }
@@ -678,6 +682,7 @@ async fn serve(
 ) -> Result<()> {
     let (ev_tx, mut ev_rx) = unbounded_channel::<Event>();
     let hub = Hub::new();
+    let levels = Book::new(&path);
     let flag = listen.clone();
     let listen = listen
         .or_else(|| profile.server.as_ref().map(|s| s.listen.clone()))
@@ -690,6 +695,7 @@ async fn serve(
             ev_tx.clone(),
             hub.clone(),
             path.clone(),
+            levels.clone(),
         ));
     }
 
@@ -706,6 +712,7 @@ async fn serve(
         panels: PanelClients::default(),
         mics: Mics::default(),
         players: Players::default(),
+        levels,
         start: Instant::now(),
     };
     let fx = ctx.engine.refresh_all(None, ctx.now());
@@ -856,6 +863,11 @@ async fn serve(
         for radio in take_halts(&mut fx) {
             fx.extend(halt(&mut ctx, &radio, now));
         }
+        for (radio, text) in take_rtty(&mut fx) {
+            send_rtty(&mut ctx, &radio, text, now);
+            // No microphone goes on air with this PTT.
+            by = By::Other;
+        }
         ctx.players.watch(&fx);
         for (radio, line) in ctx.mics.keying(&fx, by, now) {
             if let Some(tx) = ctx.gen.as_ref().and_then(|g| g.endpoints.get(&radio)) {
@@ -877,8 +889,8 @@ async fn serve(
     Ok(())
 }
 
-/// `radio.<name>.ft8.halt` is for ShackHub, not for the radio. Returns the
-/// radios to halt.
+/// `radio.<name>.ft8.halt` and `rtty.halt` are for ShackHub, not for the
+/// radio. Returns the radios to halt.
 fn take_halts(fx: &mut Vec<Effect>) -> Vec<String> {
     let mut radios = Vec::new();
     fx.retain(|e| match e {
@@ -886,7 +898,7 @@ fn take_halts(fx: &mut Vec<Effect>) -> Vec<String> {
             endpoint,
             key,
             value,
-        } if key.ends_with(".ft8.halt") => {
+        } if key.ends_with(".ft8.halt") || key.ends_with(".rtty.halt") => {
             if value.as_bool() {
                 radios.push(endpoint.clone());
             }
@@ -897,6 +909,70 @@ fn take_halts(fx: &mut Vec<Effect>) -> Vec<String> {
     radios
 }
 
+/// The same for `radio.<name>.rtty.send`: the radio and the text.
+fn take_rtty(fx: &mut Vec<Effect>) -> Vec<(String, String)> {
+    let mut texts = Vec::new();
+    fx.retain(|e| match e {
+        Effect::Set {
+            endpoint,
+            key,
+            value,
+        } if rtty_sender(key).is_some() => {
+            texts.push((endpoint.clone(), value.to_string()));
+            false
+        }
+        _ => true,
+    });
+    texts
+}
+
+/// Make the sound of a text in RTTY for a radio whose PTT is about to go on.
+fn send_rtty(ctx: &mut Ctx, radio: &str, text: String, now: f64) {
+    /// The radio may still have some of the sound when it took the last.
+    const TAIL_MS: f64 = 150.0;
+    /// It may take a while until it asks for the first.
+    const SPARE_MS: f64 = 3000.0;
+    let dial = ctx
+        .engine
+        .state()
+        .get(&format!("radio.{radio}.rx1.vfo.a.freq"));
+    let band = band_of(dial.and_then(Value::as_f64).unwrap_or(0.0));
+    let state = ctx.engine.state();
+    let setup = rtty::Setup::of(|k| state.get(&format!("radio.{radio}.rtty.{k}")));
+    let sound = rtty::sound(&text, &setup, READY_RATE);
+    let ms = sound.len() as f64 * 1000.0 / READY_RATE as f64 + SPARE_MS;
+    let line = Line::ready(sound, None, ctx.levels.gain(radio, band));
+    let (done, over) = oneshot::channel();
+    let p = Play {
+        radio: radio.into(),
+        line: line.clone(),
+        ms,
+        tail: Some(TAIL_MS),
+        done,
+    };
+    ctx.players.keyed(p, now);
+    match Route::of(ctx.engine.profile(), radio) {
+        Ok(route) => connect(ctx, radio, route, line),
+        // The engine has checked that.
+        Err(why) => ctx.log(&format!("RTTY: {why}")),
+    }
+    let (events, prefix) = (ctx.ev_tx.clone(), format!("radio.{radio}.rtty"));
+    let tell = move |key: &str, text: String| {
+        let key = format!("{prefix}.{key}");
+        let value = Value::Text(text);
+        let _ = events.send(Event::State { key, value });
+    };
+    tell("note", String::new());
+    tell("sending", text);
+    tokio::spawn(async move {
+        let r = over.await;
+        tell("sending", String::new());
+        if let Ok(Err(why)) = r {
+            tell("note", why);
+        }
+    });
+}
+
 /// Transmit prepared sound.
 fn play(ctx: &mut Ctx, p: Play, now: f64) -> Vec<Effect> {
     let radio = p.radio.clone();
@@ -904,16 +980,20 @@ fn play(ctx: &mut Ctx, p: Play, now: f64) -> Vec<Effect> {
     let (Some(route), Some(line)) = (route, ctx.players.line(&radio)) else {
         return fx;
     };
+    connect(ctx, &radio, route, line);
+    fx
+}
+
+fn connect(ctx: &Ctx, radio: &str, route: Route, line: Line) {
     match route {
         // The radio has to know before PTT.
         Route::Tci => {
-            if let Some(tx) = ctx.gen.as_ref().and_then(|g| g.endpoints.get(&radio)) {
+            if let Some(tx) = ctx.gen.as_ref().and_then(|g| g.endpoints.get(radio)) {
                 let _ = tx.send(EndpointCmd::Talk(line));
             }
         }
         Route::Device(name) => play_to(name, line, &ctx.ev_tx),
     }
-    fx
 }
 
 fn play_to(device: String, line: crate::mic::Line, events: &UnboundedSender<Event>) {

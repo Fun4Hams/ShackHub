@@ -19,9 +19,20 @@ pub fn sender(key: &str) -> Option<&str> {
         .filter(|r| r.starts_with("radio."))
 }
 
+/// The same for text in RTTY.
+pub fn rtty_sender(key: &str) -> Option<&str> {
+    key.strip_suffix(".rtty.send")
+        .filter(|r| r.starts_with("radio."))
+}
+
+/// Whether a key takes text to send.
+pub fn takes_text(key: &str) -> bool {
+    sender(key).is_some() || rtty_sender(key).is_some()
+}
+
 /// Whether setting this key would make a radio transmit.
 pub fn would_transmit(key: &str, value: &Value) -> bool {
-    sender(key).is_some() || (crate::engine::is_tx_key(key) && value.as_bool())
+    takes_text(key) || (crate::engine::is_tx_key(key) && value.as_bool())
 }
 
 /// The text with only what can be sent: capital letters, single spaces.
@@ -83,6 +94,8 @@ mod tests {
     fn what_transmits() {
         let text = |s: &str| Value::Text(s.into());
         assert!(would_transmit("radio.sdr.cw.send", &text("CQ")));
+        assert!(would_transmit("radio.sdr.rtty.send", &text("CQ")));
+        assert!(!would_transmit("radio.sdr.rtty.halt", &Value::Bool(true)));
         assert!(would_transmit("radio.sdr.tx.cw", &Value::Bool(true)));
         assert!(!would_transmit("radio.sdr.tx.cw", &Value::Bool(false)));
         assert!(!would_transmit("radio.sdr.cw.speed", &Value::Number(20.0)));

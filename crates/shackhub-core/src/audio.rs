@@ -241,6 +241,11 @@ impl TxBuffer {
         }
     }
 
+    /// Whether all of it was taken.
+    pub fn is_over(&self) -> bool {
+        self.samples.len() < 2
+    }
+
     /// Add a packet: the rate as a little-endian u32, then 16 bit samples.
     /// Returns whether it was one.
     pub fn push(&mut self, packet: &[u8]) -> bool {

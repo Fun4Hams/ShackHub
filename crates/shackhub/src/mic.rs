@@ -110,15 +110,21 @@ impl Gain {
         self.0.store(v.to_bits(), Ordering::Relaxed);
     }
 
+    #[cfg(test)]
+    pub fn db(&self) -> f32 {
+        20.0 * self.get().log10()
+    }
+
     fn get(&self) -> f32 {
         f32::from_bits(self.0.load(Ordering::Relaxed))
     }
 }
 
-/// Prepared sound, at `READY_RATE`, and when its first sample is due.
+/// Prepared sound, at `READY_RATE`, and when its first sample is due. If no
+/// time is given, that is when the radio asks for it.
 struct Ready {
     samples: Vec<f32>,
-    due: Instant,
+    due: Option<Instant>,
 }
 
 /// Sample rate of prepared sound: what radios over TCI ask for.
@@ -146,8 +152,9 @@ impl LineState {
         // gives silence, too late leaves out the beginning.
         let at = |d: std::time::Duration| (d.as_secs_f64() * READY_RATE as f64) as usize;
         let now = Instant::now();
-        let wait = at(r.due.saturating_duration_since(now));
-        let gone = at(now.saturating_duration_since(r.due)).min(r.samples.len());
+        let due = r.due.unwrap_or(now);
+        let wait = at(due.saturating_duration_since(now));
+        let gone = at(now.saturating_duration_since(due)).min(r.samples.len());
         let mut sound: VecDeque<f32> = std::iter::repeat_n(0.0, wait).collect();
         let fade = READY_RATE as usize / 200;
         sound.extend(r.samples[gone..].iter().enumerate().map(|(i, s)| {
@@ -169,7 +176,7 @@ impl std::fmt::Debug for Line {
 
 impl Line {
     /// For sound that is known in advance, on air at once.
-    pub fn ready(samples: Vec<f32>, due: Instant, gain: Arc<Gain>) -> Self {
+    pub fn ready(samples: Vec<f32>, due: Option<Instant>, gain: Arc<Gain>) -> Self {
         Line(Arc::new(Mutex::new(LineState {
             live: true,
             ready: Some(Ready { samples, due }),
@@ -192,6 +199,12 @@ impl Line {
         let mut l = self.0.lock().unwrap();
         l.take();
         r.answer(|| l.next(r.rate))
+    }
+
+    /// Whether the radio took all of the prepared sound.
+    fn played(&self) -> bool {
+        let l = self.0.lock().unwrap();
+        l.taken && l.ready.is_none() && l.sound.is_over()
     }
 
     pub fn closed(&self) -> bool {
@@ -415,8 +428,10 @@ impl Mics {
 pub struct Play {
     pub radio: String,
     pub line: Line,
-    /// How long the radio transmits, in ms.
+    /// How long the radio transmits at most, in ms.
     pub ms: f64,
+    /// End this many ms after the radio took all of the sound.
+    pub tail: Option<f64>,
     /// Told when it is over, or why it ended early.
     pub done: oneshot::Sender<Result<(), String>>,
 }
@@ -425,6 +440,9 @@ struct Playing {
     line: Line,
     since: f64,
     ms: f64,
+    tail: Option<f64>,
+    /// When the radio had taken all of it.
+    played: Option<f64>,
     done: oneshot::Sender<Result<(), String>>,
 }
 
@@ -461,14 +479,21 @@ impl Players {
             let _ = p.done.send(Err(why));
             return (fx, None);
         }
+        self.keyed(p, now);
+        (fx, Some(route))
+    }
+
+    /// PTT goes on for this now.
+    pub fn keyed(&mut self, p: Play, now: f64) {
         let playing = Playing {
             line: p.line,
             since: now,
             ms: p.ms,
+            tail: p.tail,
+            played: None,
             done: p.done,
         };
         self.0.insert(p.radio, playing);
-        (fx, Some(route))
     }
 
     /// The line of a radio, if it transmits prepared sound.
@@ -519,9 +544,13 @@ impl Players {
     /// Call regularly.
     pub fn tick(&mut self, state: &StateStore, now: f64) -> Release {
         let mut over = Vec::new();
-        for (radio, p) in &self.0 {
+        for (radio, p) in &mut self.0 {
             let after = now - p.since;
-            if after >= p.ms {
+            if p.tail.is_some() && p.played.is_none() && p.line.played() {
+                p.played = Some(now);
+            }
+            let end = p.played.zip(p.tail).map(|(at, tail)| at + tail);
+            if after >= p.ms || end.is_some_and(|end| now >= end) {
                 over.push((radio.clone(), Ok(())));
             } else if after > KEYED_GRACE_MS && !state.get(&ptt(radio)).is_some_and(|v| v.as_bool())
             {
@@ -688,8 +717,9 @@ mod tests {
         let (done, over) = oneshot::channel();
         let p = Play {
             radio: "a".into(),
-            line: Line::ready(vec![0.5; 48_000], due, Arc::default()),
+            line: Line::ready(vec![0.5; 48_000], Some(due), Arc::default()),
             ms: 2000.0,
+            tail: None,
             done,
         };
         (p, over)
@@ -698,7 +728,7 @@ mod tests {
     #[test]
     fn prepared_sound_keeps_to_the_clock() {
         let first = |due| {
-            let line = Line::ready(vec![0.5; 48_000], due, Arc::default());
+            let line = Line::ready(vec![0.5; 48_000], Some(due), Arc::default());
             let mut all = Vec::new();
             line.fill(48_000, 96_000, |s| all.push(s));
             let on = all.iter().position(|s| *s > 0.4).unwrap() as f64 / 48.0;
@@ -745,7 +775,7 @@ mod tests {
     fn prepared_sound_follows_its_level() {
         let gain = Arc::new(Gain::default());
         gain.set_db(-6.0206);
-        let line = Line::ready(vec![1.0; 48_000], Instant::now(), gain.clone());
+        let line = Line::ready(vec![1.0; 48_000], None, gain.clone());
         let last = |n| {
             let mut last = 0.0;
             line.fill(48_000, n, |s| last = s);
@@ -757,6 +787,32 @@ mod tests {
         // No click, but soon there.
         assert!((last(1) - 0.5).abs() < 0.01);
         assert!((last(4800) - 0.1).abs() < 0.01);
+    }
+
+    /// A radio that takes a while to ask still gets all of it.
+    #[test]
+    fn prepared_sound_without_a_time_is_sent_completely() {
+        let mut all = Players::default();
+        let (done, mut over) = oneshot::channel();
+        let line = Line::ready(vec![0.5; 48_000], None, Arc::default());
+        let p = Play {
+            radio: "a".into(),
+            line: line.clone(),
+            ms: 9000.0,
+            tail: Some(150.0),
+            done,
+        };
+        all.keyed(p, 0.0);
+        assert!(all.tick(&state(true), 800.0).is_empty());
+        let mut on = 0;
+        line.fill(48_000, 47_000, |s| on += (s > 0.4) as u32);
+        assert!(all.tick(&state(true), 1800.0).is_empty());
+        line.fill(48_000, 9_000, |s| on += (s > 0.4) as u32);
+        assert!(on > 47_990, "{on}");
+        assert!(all.tick(&state(true), 2000.0).is_empty());
+        assert!(all.tick(&state(true), 2140.0).is_empty());
+        assert_eq!(all.tick(&state(true), 2150.0), ["radio.a.tx.ptt"]);
+        assert_eq!(over.try_recv(), Ok(Ok(())));
     }
 
     #[test]

@@ -49,6 +49,7 @@ mod streamdeck_surface;
 mod tci_client;
 #[cfg(feature = "tray")]
 mod tray;
+mod tx_level;
 mod wavelog_client;
 mod xctl_surface;
 

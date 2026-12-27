@@ -474,6 +474,8 @@ pub enum PanelControlType {
     RttySkimmer,
     /// Sends text and stored messages in CW.
     CwKeyer,
+    /// The same in RTTY, with the text of the tuned station.
+    RttyKeyer,
     /// The list of memories.
     Memories,
     /// A compass that shows and turns a rotator.
@@ -501,6 +503,7 @@ impl PanelControlType {
                 | Self::CwSkimmer
                 | Self::RttySkimmer
                 | Self::CwKeyer
+                | Self::RttyKeyer
         )
     }
 
@@ -526,7 +529,8 @@ impl PanelControlType {
             | Self::Ft8
             | Self::CwSkimmer
             | Self::RttySkimmer
-            | Self::CwKeyer => false,
+            | Self::CwKeyer
+            | Self::RttyKeyer => false,
         }
     }
 }
@@ -601,7 +605,7 @@ pub struct PanelControl {
     /// Audio and microphone: how the sound travels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codec: Option<SoundCodec>,
-    /// CW sending: the stored messages; without any there are the usual ones.
+    /// CW and RTTY sending: the stored messages; without any there are the usual ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<CwMessage>,
 }
