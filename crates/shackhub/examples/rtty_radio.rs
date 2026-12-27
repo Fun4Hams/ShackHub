@@ -8,7 +8,7 @@
 //!
 //! Then add a TCI radio with the address `ws://127.0.0.1:50994` to ShackHub.
 //! It prints what it receives. K1XYZ calls CQ, and answers whoever sends its
-//! callsign.
+//! callsign. It has sound only: the skimmers and the spectrum need `cw_band`.
 
 use futures_util::{SinkExt, StreamExt};
 use shackhub_core::rtty;

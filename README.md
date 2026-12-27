@@ -917,6 +917,7 @@ So far it has only been tested with a simulated radio, not on the air.
 
 To try it without transmitting, start `cargo run --release --example rtty_radio` and add a TCI
 radio with the address `ws://127.0.0.1:50994`. A station there calls CQ and answers you.
+It has sound only, so the skimmers and the spectrum show nothing for it.
 
 A button on a controller sends a message with `radio.sdr.rtty.send`, and stops it with
 `radio.sdr.rtty.halt`.
