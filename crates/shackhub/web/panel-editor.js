@@ -252,8 +252,10 @@ const panelEditor = (() => {
     if (doc.mappings.some(setsStep)) return;
     for (const s of doc.mappings.flatMap(tunes)) if (s.min_from === STEP_KEY) delete s.min_from;
   }
-  function insert([title, c, map, show]) {
-    change("add" + Date.now(), () => {
+  // At the place `at`, or the first free one.
+  function insert([title, c, map, show], at) {
+    const what = "add" + Date.now();
+    change(what, () => {
       c = copy(c);
       const id = free(slug(c.label || title) || "control", Object.keys(controls()));
       settle(id, c);
@@ -272,7 +274,15 @@ const panelEditor = (() => {
       selected = id;
     });
     drawAll();
-    views.get(selected).box.scrollIntoView({ block: "nearest" });
+    if (at) dropAt(selected, at, what);
+    else views.get(selected).box.scrollIntoView({ block: "nearest" });
+  }
+  // A control that has just been added goes to `at`, in the same step of Undo.
+  function dropAt(id, at, what) {
+    changing = what;
+    moveTo(id, at, spots()[id].size || [1, 1], what, "new");
+    changing = "";
+    $("#panel .pe-end").style.gridRow = bottom() + 3;
   }
   function removeControl(id) {
     change("remove" + id, () => {
@@ -468,12 +478,12 @@ const panelEditor = (() => {
   // Where every control goes when `id` takes the place `at`: the ones in its
   // way swap places with it if they fit there, else they move down.
   // `was` is the layout before the move: { id: [x, y, w, h] }. When it is
-  // dropped there, rows that this leaves empty are closed, like in a list.
+  // dropped there (`drop`; "new": from the list), rows that this leaves empty are closed, like in a list.
   function arrange(was, id, at, size, drop) {
     const me = [...at, ...size], rest = Object.keys(was).filter((o) => o !== id);
     const away = rest.filter((o) => hit(me, was[o]));
     if (!away.length) return { ...was, [id]: me };
-    if (String(size) === String(was[id].slice(2))) {
+    if (drop !== "new" && String(size) === String(was[id].slice(2))) {
       // Roughly on the other one is enough: try the places close by too.
       const group = around(away.map((o) => was[o])), near = [];
       const by = drop ? 2 : Infinity; // arrow keys go exactly one step
@@ -525,15 +535,102 @@ const panelEditor = (() => {
     moved.forEach(place);
     return true;
   }
+  const EDGE = 70; // this close to the top or bottom the page scrolls
+  const cell = () => {
+    const g = $("#panel"), s = getComputedStyle(g), gap = parseFloat(s.columnGap) || 0;
+    return [(g.clientWidth + gap) / cols(), parseFloat(s.gridAutoRows) + gap];
+  };
+  // Scrolls the page a little if the pointer is at its edge, the faster the
+  // closer. True if it did.
+  function scrollAtEdge(y) {
+    const head = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+    const up = Math.max(0, head) + EDGE - y, down = y - (innerHeight - EDGE), by = up > 0 ? -up : down > 0 ? down : 0;
+    if (!by) return false;
+    const was = scrollY;
+    scrollBy({ top: Math.sign(by) * Math.ceil(Math.min(EDGE, Math.abs(by)) / 4), behavior: "instant" });
+    return scrollY !== was;
+  }
+  // The frame where `id` lands, and which controls make room for it.
+  function preannounce(frame, id, next, was) {
+    const [x, y, w, h] = next[id];
+    frame.style.gridArea = `${y + 1} / ${x + 1} / span ${h} / span ${w}`;
+    for (const [o, v] of views) v.box.classList.toggle("gives", o !== id && String(next[o]) !== String(was[o]));
+    return !Object.values(next).some((r) => r[1] > 99);
+  }
+  const settled = () => { for (const v of views.values()) v.box.classList.remove("gives"); };
+  // Drag an entry of the list into the panel. A click still works, and touch
+  // only taps, because there a drag scrolls the list.
+  function draggable(entry, size, drop) {
+    let from = null, x = 0, y = 0, tick = 0, dragged = false;
+    const ID = ""; // no control has this name
+    const target = () => {
+      const g = $("#panel").getBoundingClientRect(), [cw, ch] = cell();
+      if (x < g.left || x > g.right || y < g.top || y > g.bottom) return null;
+      return within([Math.floor((x - g.left) / cw - (size[0] - 1) / 2), Math.min(bottom(), Math.floor((y - g.top) / ch))], size)[0];
+    };
+    function show() {
+      from.tag.style.transform = `translate(${x + 12}px, ${y + 12}px)`;
+      const at = target();
+      from.frame.classList.toggle("hidden", !at);
+      if (!at) return settled();
+      const was = { ...from.was, [ID]: [0, 200, ...size] }; // out of the way
+      from.ok = preannounce(from.frame, ID, arrange(was, ID, at, size, "new"), was);
+      from.frame.classList.toggle("bad", !from.ok);
+    }
+    function scroll() {
+      tick = 0;
+      if (!from?.frame || !target() || !scrollAtEdge(y)) return;
+      show();
+      tick = requestAnimationFrame(scroll);
+    }
+    const key = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopImmediatePropagation(); end(false); } };
+    const moved = () => { if (from?.frame) show(); };
+    function end(done) {
+      if (!from) return;
+      const f = from, at = f.frame && done && f.ok ? target() : null;
+      from = null;
+      cancelAnimationFrame(tick);
+      tick = 0;
+      if (!f.frame) return;
+      removeEventListener("keydown", key, true);
+      removeEventListener("scroll", moved);
+      f.frame.remove();
+      f.tag.remove();
+      settled();
+      if (at) drop(at);
+    }
+    entry.addEventListener("pointerdown", (ev) => {
+      dragged = false;
+      if (ev.button !== 0 || from || ev.pointerType === "touch") return;
+      from = { pointer: ev.pointerId, x: ev.clientX, y: ev.clientY };
+      entry.setPointerCapture(ev.pointerId);
+    });
+    entry.addEventListener("pointermove", (ev) => {
+      if (ev.pointerId !== from?.pointer) return;
+      x = ev.clientX;
+      y = ev.clientY;
+      if (!from.frame) {
+        if (Math.hypot(x - from.x, y - from.y) < 5) return;
+        dragged = true;
+        Object.assign(from, { was: layout(), frame: el("div", "pe-frame"), tag: el("div", "pe-tag", entry.textContent) });
+        $("#panel").append(from.frame);
+        document.body.append(from.tag);
+        addEventListener("keydown", key, true);
+        addEventListener("scroll", moved, { passive: true });
+      }
+      show();
+      tick ||= requestAnimationFrame(scroll);
+    });
+    entry.addEventListener("pointerup", (ev) => { if (ev.pointerId === from?.pointer) { x = ev.clientX; y = ev.clientY; end(true); } });
+    for (const t of ["pointercancel", "lostpointercapture"]) entry.addEventListener(t, (ev) => { if (ev.pointerId === from?.pointer) end(false); });
+    // The click that follows a drag is none.
+    entry.addEventListener("click", (ev) => { if (dragged) { dragged = false; ev.stopImmediatePropagation(); } }, true);
+    return entry;
+  }
   // While a control is dragged the others stay where they are. A frame shows
   // where it will land, and those that will make room are dimmed.
   function drag(box, id) {
     let from = null, x = 0, y = 0, frame = 0;
-    const EDGE = 70; // this close to the top or bottom the page scrolls
-    const cell = () => {
-      const g = $("#panel"), s = getComputedStyle(g), gap = parseFloat(s.columnGap) || 0;
-      return [(g.clientWidth + gap) / cols(), parseFloat(s.gridAutoRows) + gap];
-    };
     const target = () => {
       const [cw, ch] = cell(), dx = Math.round((x - from.x) / cw), dy = Math.round((y + scrollY - from.y) / ch);
       const [[ax, ay], [w, h]] = [from.at, from.size];
@@ -547,21 +644,12 @@ const panelEditor = (() => {
         const py = Math.max(-from.at[1] * ch, Math.min((from.last - from.at[1]) * ch, y + scrollY - from.y));
         box.style.transform = `translate(${px}px, ${py}px)`;
       }
-      const [gx, gy, gw, gh] = next[id];
-      from.frame.style.gridArea = `${gy + 1} / ${gx + 1} / span ${gh} / span ${gw}`;
-      box.classList.toggle("blocked", Object.values(next).some((r) => r[1] > 99));
-      for (const [o, v] of views) v.box.classList.toggle("gives", o !== id && String(next[o]) !== String(from.was[o]));
+      box.classList.toggle("blocked", !preannounce(from.frame, id, next, from.was));
     }
-    // Scrolls as long as the pointer stays at the edge, the faster the closer.
+    // Scrolls as long as the pointer stays at the edge.
     function scroll() {
       frame = 0;
-      if (!from?.frame) return;
-      const head = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
-      const up = Math.max(0, head) + EDGE - y, down = y - (innerHeight - EDGE), by = up > 0 ? -up : down > 0 ? down : 0;
-      if (!by) return;
-      const was = scrollY;
-      scrollBy({ top: Math.sign(by) * Math.ceil(Math.min(EDGE, Math.abs(by)) / 4), behavior: "instant" });
-      if (scrollY === was) return;
+      if (!from?.frame || !scrollAtEdge(y)) return;
       show();
       frame = requestAnimationFrame(scroll);
     }
@@ -575,7 +663,7 @@ const panelEditor = (() => {
       f.frame.remove();
       box.classList.remove("blocked", "drags");
       box.style.transform = "";
-      for (const v of views.values()) v.box.classList.remove("gives");
+      settled();
       if (to) moveTo(id, ...to, "drag" + Date.now(), !f.resize);
       changing = "";
       if (f.resize) drawControl(id); else place(id);
@@ -998,10 +1086,15 @@ const panelEditor = (() => {
     if (away.length) {
       s.append(el("b", "", `Not on the ${screen} yet`));
       const box = el("div", "pe-palette");
-      for (const id of away) box.append(button(controls()[id].label || id, () => {
-        change("show" + id, () => { show(id, sizeOn(screen, controls()[id].size || [1, 1])); selected = id; });
-        drawAll();
-      }));
+      for (const id of away) {
+        const size = sizeOn(screen, controls()[id].size || [1, 1]), what = "show" + id;
+        const add = (at) => {
+          change(what, () => { show(id, size); selected = id; });
+          drawAll();
+          if (at) dropAt(id, at, what);
+        };
+        box.append(draggable(button(controls()[id].label || id, () => add()), [Math.min(size[0], cols()), size[1]], add));
+      }
       s.append(box);
     }
     s.append(el("b", "", "Add a control"));
@@ -1016,6 +1109,10 @@ const panelEditor = (() => {
       const items = list.map((item) => {
         const b = button(item[0], () => insert(item));
         b.disabled = list === later;
+        if (!b.disabled) {
+          const [w, h] = item[1].size || [1, 1];
+          draggable(b, [Math.min(w, cols()), h], (at) => insert(item, at));
+        }
         box.append(b);
         return { b, item, words: wordsOf(item) };
       });
@@ -1044,7 +1141,7 @@ const panelEditor = (() => {
       if (ev.key === "Escape") { search.value = ""; filter(); }
       if (ev.key === "Enter" && search.value.trim() && first) { ev.preventDefault(); insert(first); }
     });
-    s.append(el("p", "note", "Drag a control to move it, also onto another one to take its place, and its corner to resize it. A frame shows where it lands, the page scrolls at its edge, and Escape cancels. Click one to change what it does. Keyboard: arrow keys move, Shift and arrow keys resize, Delete removes, Ctrl or ⌘ with C, X, V and Z copy, cut, paste and undo."));
+    s.append(el("p", "note", "Click a control in the list to add it, or drag it to its place. Drag a control in the panel to move it, also onto another one to take its place, and its corner to resize it. A frame shows where it lands, the page scrolls at its edge, and Escape cancels. Click one to change what it does. Keyboard: arrow keys move, Shift and arrow keys resize, Delete removes, Ctrl or ⌘ with C, X, V and Z copy, cut, paste and undo."));
   }
 
   // ---------------------------------------------------------- the screens

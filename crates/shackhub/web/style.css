@@ -640,6 +640,9 @@ a.button:hover { border-color: var(--muted); }
 .pe-box.blocked { outline-color: var(--bad); }
 .pe-box.drags { z-index: 5; opacity: .85; cursor: grabbing; }
 .pe-box.gives { opacity: .35; }
+.pe-frame.hidden { display: none; }
+.pe-frame.bad { border-color: var(--bad); }
+.pe-tag { position: fixed; left: 0; top: 0; z-index: 100; padding: 6px 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--panel); pointer-events: none; white-space: nowrap; }
 .pe-frame { z-index: 4; border: 2px dashed var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
 .pe-grip { position: absolute; right: 0; bottom: 0; width: 24px; height: 24px; cursor: nwse-resize; border-radius: 0 0 10px 0;
   background: linear-gradient(135deg, transparent 50%, var(--muted) 50%); opacity: .6; }
@@ -653,6 +656,7 @@ a.button:hover { border-color: var(--muted); }
 .pe-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .pe-search { width: 100%; }
 .pe-palette { display: flex; flex-wrap: wrap; gap: 6px; }
+.pe-palette button:disabled { opacity: .45; cursor: default; }
 @media (max-width: 900px) {
   #tab-panels.editing .panel-work { grid-template-columns: minmax(0, 1fr); }
   #tab-panels.editing .panel-sheet { position: static; max-height: none; }
