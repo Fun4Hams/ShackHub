@@ -421,8 +421,11 @@ const panelEditor = (() => {
     place(id);
     return box;
   }
+  let gone = new AbortController(); // ends what boxes listen to outside of them
   function drawGrid() {
     const grid = $("#panel");
+    gone.abort();
+    gone = new AbortController();
     grid.textContent = "";
     views = new Map();
     grid.style.setProperty("--cols", cols());
@@ -441,17 +444,21 @@ const panelEditor = (() => {
     return [x, y, Math.max(...list.map((r) => r[0] + r[2])) - x, Math.max(...list.map((r) => r[1] + r[3])) - y];
   };
   // `id` goes to `me`, and the controls there go together to the nearest free
-  // spot between their place and the one `id` left. Null if they don't fit.
+  // spot between their place and the one `id` left: into that one, or a few
+  // steps aside, but not across the panel. Null if they don't fit.
   function swap(was, id, me) {
     const rest = Object.keys(was).filter((o) => o !== id), away = rest.filter((o) => hit(me, was[o]));
     if (!away.length) return null;
     const fixed = [me, ...rest.filter((o) => !away.includes(o)).map((o) => was[o])];
     const group = around(away.map((o) => was[o])), all = around([was[id], group]);
+    const [ox, oy, ow, oh] = was[id];
     let best = null;
     for (let y = all[1]; y <= all[1] + all[3] - group[3]; y++) {
       for (let x = all[0]; x <= all[0] + all[2] - group[2]; x++) {
         const dx = x - group[0], dy = y - group[1], far = Math.abs(dx) + Math.abs(dy);
         if (best && best.far <= far) continue;
+        const inside = x >= ox && y >= oy && x + group[2] <= ox + ow && y + group[3] <= oy + oh;
+        if (!inside && far > Math.max(ow, oh)) continue;
         const moved = away.map((o) => [was[o][0] + dx, was[o][1] + dy, was[o][2], was[o][3]]);
         if (!moved.some((r) => fixed.some((f) => hit(r, f)))) best = { far, moved };
       }
@@ -460,15 +467,17 @@ const panelEditor = (() => {
   }
   // Where every control goes when `id` takes the place `at`: the ones in its
   // way swap places with it if they fit there, else they move down.
-  // `was` is the layout before the move: { id: [x, y, w, h] }.
-  function arrange(was, id, at, size) {
+  // `was` is the layout before the move: { id: [x, y, w, h] }. When it is
+  // dropped there, rows that this leaves empty are closed, like in a list.
+  function arrange(was, id, at, size, drop) {
     const me = [...at, ...size], rest = Object.keys(was).filter((o) => o !== id);
     const away = rest.filter((o) => hit(me, was[o]));
     if (!away.length) return { ...was, [id]: me };
     if (String(size) === String(was[id].slice(2))) {
       // Roughly on the other one is enough: try the places close by too.
       const group = around(away.map((o) => was[o])), near = [];
-      const rx = Math.floor(Math.max(size[0], group[2]) / 2), ry = Math.floor(Math.max(size[1], group[3]) / 2);
+      const by = drop ? 2 : Infinity; // arrow keys go exactly one step
+      const rx = Math.floor(Math.max(size[0], group[2]) / by), ry = Math.floor(Math.max(size[1], group[3]) / by);
       for (let dy = -ry; dy <= ry; dy++) for (let dx = -rx; dx <= rx; dx++) near.push([dx, dy]);
       near.sort((a, b) => Math.abs(a[0]) + Math.abs(a[1]) - Math.abs(b[0]) - Math.abs(b[1]));
       for (const [dx, dy] of near) {
@@ -483,18 +492,26 @@ const panelEditor = (() => {
       for (let f; (f = Object.values(out).find((x) => hit(r, x)));) r[1] = f[1] + f[3];
       out[o] = r;
     }
+    const filled = (all, y) => all.some((r) => r[1] <= y && y < r[1] + r[3]), all = Object.values(out);
+    if (drop) for (let y = 99; y >= 0; y--) {
+      if (filled(Object.values(was), y) && !filled(all, y)) for (const r of all) if (r[1] > y) r[1]--;
+    }
     return out;
   }
   const layout = () => Object.fromEntries(Object.entries(spots()).map(([o, c]) => [o, [...c.at, ...(c.size || [1, 1])]]));
   // The layout before the move that is going on, so that controls it only
   // passes over return to their place.
   let before = null;
-  function moveTo(id, at, size, what) {
+  function within(at, size) {
     size = [Math.max(1, Math.min(cols(), size[0])), Math.max(1, Math.min(20, size[1]))];
     at = [Math.max(0, Math.min(cols() - size[0], at[0])), Math.max(0, Math.min(99, at[1]))];
+    return [at, size];
+  }
+  function moveTo(id, at, size, what, drop) {
+    [at, size] = within(at, size);
     const now = layout();
     if (what !== changing || before?.what !== what) before = { what, was: now };
-    const next = arrange(before.was, id, at, size);
+    const next = arrange(before.was, id, at, size, drop);
     if (Object.values(next).some((r) => r[1] > 99)) return false;
     const moved = Object.keys(next).filter((o) => String(next[o]) !== String(now[o]));
     if (!moved.length) return true;
@@ -508,37 +525,92 @@ const panelEditor = (() => {
     moved.forEach(place);
     return true;
   }
+  // While a control is dragged the others stay where they are. A frame shows
+  // where it will land, and those that will make room are dimmed.
   function drag(box, id) {
-    let from = null;
+    let from = null, x = 0, y = 0, frame = 0;
+    const EDGE = 70; // this close to the top or bottom the page scrolls
     const cell = () => {
       const g = $("#panel"), s = getComputedStyle(g), gap = parseFloat(s.columnGap) || 0;
       return [(g.clientWidth + gap) / cols(), parseFloat(s.gridAutoRows) + gap];
     };
+    const target = () => {
+      const [cw, ch] = cell(), dx = Math.round((x - from.x) / cw), dy = Math.round((y + scrollY - from.y) / ch);
+      const [[ax, ay], [w, h]] = [from.at, from.size];
+      return from.resize ? within(from.at, [Math.min(w + dx, cols() - ax), h + dy]) : within([ax + dx, Math.min(ay + dy, from.last)], from.size);
+    };
+    function show() {
+      const [at, size] = target(), next = arrange(from.was, id, at, size, !from.resize), [cw, ch] = cell();
+      if (from.resize) box.style.gridArea = `${at[1] + 1} / ${at[0] + 1} / span ${size[1]} / span ${size[0]}`;
+      else {
+        const px = Math.max(-from.at[0] * cw, Math.min((cols() - from.at[0] - from.size[0]) * cw, x - from.x));
+        const py = Math.max(-from.at[1] * ch, Math.min((from.last - from.at[1]) * ch, y + scrollY - from.y));
+        box.style.transform = `translate(${px}px, ${py}px)`;
+      }
+      const [gx, gy, gw, gh] = next[id];
+      from.frame.style.gridArea = `${gy + 1} / ${gx + 1} / span ${gh} / span ${gw}`;
+      box.classList.toggle("blocked", Object.values(next).some((r) => r[1] > 99));
+      for (const [o, v] of views) v.box.classList.toggle("gives", o !== id && String(next[o]) !== String(from.was[o]));
+    }
+    // Scrolls as long as the pointer stays at the edge, the faster the closer.
+    function scroll() {
+      frame = 0;
+      if (!from?.frame) return;
+      const head = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+      const up = Math.max(0, head) + EDGE - y, down = y - (innerHeight - EDGE), by = up > 0 ? -up : down > 0 ? down : 0;
+      if (!by) return;
+      const was = scrollY;
+      scrollBy({ top: Math.sign(by) * Math.ceil(Math.min(EDGE, Math.abs(by)) / 4), behavior: "instant" });
+      if (scrollY === was) return;
+      show();
+      frame = requestAnimationFrame(scroll);
+    }
+    function end(drop) {
+      if (!from) return;
+      const f = from, to = f.frame && drop ? target() : null;
+      from = null;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (!f.frame) return;
+      f.frame.remove();
+      box.classList.remove("blocked", "drags");
+      box.style.transform = "";
+      for (const v of views.values()) v.box.classList.remove("gives");
+      if (to) moveTo(id, ...to, "drag" + Date.now(), !f.resize);
+      changing = "";
+      if (f.resize) drawControl(id); else place(id);
+      $("#panel .pe-end").style.gridRow = bottom() + 3;
+    }
     box.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0) return;
+      if (ev.button !== 0 || from) return;
       if (selected !== id) select(id);
       const c = spots()[id];
-      from = { x: ev.clientX, y: ev.clientY, at: c.at, size: c.size || [1, 1], resize: ev.target.classList.contains("pe-grip"), what: "drag" + Date.now() };
+      from = { pointer: ev.pointerId, x: ev.clientX, y: ev.clientY + scrollY, at: c.at, size: c.size || [1, 1], last: bottom(), was: layout(), resize: ev.target.classList.contains("pe-grip") };
       box.setPointerCapture(ev.pointerId);
     });
     box.addEventListener("pointermove", (ev) => {
-      if (!from) return;
-      const [cw, ch] = cell();
-      const dx = Math.round((ev.clientX - from.x) / cw), dy = Math.round((ev.clientY - from.y) / ch);
-      const plus = ([a, b]) => [a + dx, b + dy];
-      const ok = from.resize
-        ? moveTo(id, from.at, [Math.min(plus(from.size)[0], cols() - from.at[0]), plus(from.size)[1]], from.what)
-        : moveTo(id, plus(from.at), from.size, from.what);
-      box.classList.toggle("blocked", !ok);
+      if (ev.pointerId !== from?.pointer) return;
+      x = ev.clientX;
+      y = ev.clientY;
+      if (!from.frame) {
+        if (Math.hypot(x - from.x, y + scrollY - from.y) < 5) return; // only a click
+        from.frame = el("div", "pe-frame");
+        $("#panel").append(from.frame);
+        box.classList.add("drags");
+      }
+      show();
+      frame ||= requestAnimationFrame(scroll);
     });
-    for (const t of ["pointerup", "pointercancel"]) {
-      box.addEventListener(t, () => {
-        if (!from) return;
-        from = null;
-        box.classList.remove("blocked");
-        $("#panel .pe-end").style.gridRow = bottom() + 3;
-      });
-    }
+    // The wheel scrolls too, with the button held.
+    addEventListener("scroll", () => { if (from?.frame && box.isConnected) show(); }, { passive: true, signal: gone.signal });
+    box.addEventListener("pointerup", (ev) => { if (ev.pointerId === from?.pointer) { x = ev.clientX; y = ev.clientY; end(true); } });
+    box.addEventListener("pointercancel", (ev) => { if (ev.pointerId === from?.pointer) end(false); });
+    box.addEventListener("keydown", (ev) => {
+      if (!from) return;
+      ev.preventDefault(); // no arrows, Delete or undo in the middle of it
+      ev.stopImmediatePropagation();
+      if (ev.key === "Escape") end(false);
+    });
     box.addEventListener("focus", () => { if (selected !== id) select(id); });
     box.addEventListener("keydown", (ev) => {
       const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
@@ -972,7 +1044,7 @@ const panelEditor = (() => {
       if (ev.key === "Escape") { search.value = ""; filter(); }
       if (ev.key === "Enter" && search.value.trim() && first) { ev.preventDefault(); insert(first); }
     });
-    s.append(el("p", "note", "Drag a control to move it, also onto another one to take its place, and its corner to resize it. Click one to change what it does. Keyboard: arrow keys move, Shift and arrow keys resize, Delete removes, Ctrl or ⌘ with C, X, V and Z copy, cut, paste and undo."));
+    s.append(el("p", "note", "Drag a control to move it, also onto another one to take its place, and its corner to resize it. A frame shows where it lands, the page scrolls at its edge, and Escape cancels. Click one to change what it does. Keyboard: arrow keys move, Shift and arrow keys resize, Delete removes, Ctrl or ⌘ with C, X, V and Z copy, cut, paste and undo."));
   }
 
   // ---------------------------------------------------------- the screens

@@ -632,12 +632,15 @@ a.button:hover { border-color: var(--muted); }
 #tab-panels.editing #panel-names { max-width: 1310px; }
 #tab-panels.editing .panel-sheet { display: flex; flex-direction: column; gap: 10px; position: sticky; top: 64px; max-height: calc(100vh - 80px); overflow: auto;
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-.web-panel.editing { width: 100%; --cell: calc((100% + 10px) / var(--cols)); border-radius: 10px;
+.web-panel.editing { overflow-anchor: none; width: 100%; --cell: calc((100% + 10px) / var(--cols)); border-radius: 10px;
   background: linear-gradient(to right, var(--line) 1px, transparent 1px) 0 0 / var(--cell) 100%, linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 100% 76px; }
 .pe-box { position: relative; display: grid; min-width: 0; min-height: 0; cursor: move; touch-action: none; border-radius: 10px; }
 .pe-box > .pc { width: 100%; height: 100%; }
 .pe-box:focus-visible, .pe-box.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pe-box.blocked { outline-color: var(--bad); }
+.pe-box.drags { z-index: 5; opacity: .85; cursor: grabbing; }
+.pe-box.gives { opacity: .35; }
+.pe-frame { z-index: 4; border: 2px dashed var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
 .pe-grip { position: absolute; right: 0; bottom: 0; width: 24px; height: 24px; cursor: nwse-resize; border-radius: 0 0 10px 0;
   background: linear-gradient(135deg, transparent 50%, var(--muted) 50%); opacity: .6; }
 .pe-box.selected .pe-grip { background: linear-gradient(135deg, transparent 50%, var(--accent) 50%); opacity: 1; }
