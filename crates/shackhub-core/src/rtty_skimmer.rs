@@ -287,7 +287,7 @@ impl Track {
                     None => {}
                 }
             }
-            self.talk.shorten();
+            self.talk.shorten(80);
         } else {
             self.bad += 1;
             self.talk.pause();

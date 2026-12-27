@@ -1773,7 +1773,11 @@ const panels = (() => {
     order.value = kept.order || "hz";
     head.append(el("span", "pc-label", c.label ?? id), dial);
     tools.append(run, order, just, count, clear);
-    e.append(head, tools, list, says);
+    // What the tuned station sends, from a radio's receive sound.
+    const along = el("div", "cw-along hidden"), alongText = el("bdo"), alongInfo = el("span");
+    alongText.dir = "ltr";
+    along.append(alongText, alongInfo);
+    e.append(head, tools, along, list, says);
     const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
     const state = (k) => { const r = rx(); return r && app.state.get(`radio.${r[1]}.rx${r[2]}.${k}`); };
     const source = () => { const r = rx(); return r ? `api/${rtty ? "rtty" : "cw"}/${encodeURIComponent(r[1])}/${r[2]}?mirror=${!!c.mirror}` : ""; };
@@ -1820,6 +1824,7 @@ const panels = (() => {
       // After "Clear" only those that were heard since. Ages are whole seconds.
       seen.rows = p.stations.filter((s) => s.call !== mine && now - s.age * 1000 > (seen.cleared ?? 0) + 1000);
       seen.signals = p.signals;
+      seen.reading = p.reading;
       for (const s of seen.rows) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? "RTTY" : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
       dxNews++;
       views.get(id)?.fresh?.();
@@ -1833,12 +1838,20 @@ const panels = (() => {
       count.textContent = d && !d.says ? `${seen.rows.length} stations, ${seen.signals} signals` : "";
       says.textContent = d?.says || "";
       says.classList.toggle("bad", !!d?.says);
+      const now = d && !d.says ? seen.reading : null, text = now?.text.trimEnd() ?? "";
+      along.classList.toggle("hidden", !now);
+      if (now) {
+        alongText.textContent = text || "Nothing readable on the tuned frequency yet";
+        along.classList.toggle("empty", !text);
+        alongInfo.textContent = text ? [now.wpm && `${now.wpm} WPM`, `${now.snr} dB`].filter(Boolean).join(" · ") : "";
+        along.scrollTop = along.scrollHeight;
+      }
     }
     const start = () => ft8Decoder(id, source, got, () => views.get(id)?.changed?.(), () => {});
     run.addEventListener("click", () => {
       if (editor) return;
       const d = decoders.get(id);
-      if (d) d.stop(); else { seen.rows = []; start(); }
+      if (d) d.stop(); else { seen.rows = []; seen.reading = null; start(); }
       kept.on = !d;
       ft8Kept.set(key, kept);
       draw();
