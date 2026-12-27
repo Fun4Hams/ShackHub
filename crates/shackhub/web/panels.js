@@ -728,6 +728,9 @@ const panels = (() => {
     const rx = () => key().match(/^radio\.([^.]+)\.rx(\d)\./);
     const mhz = (hz, d) => (hz / 1e6).toFixed(d);
     let at, view = null, full = null, smooth = null, floor = null, top = null, hover = null, colors = null, from = "", center;
+    // A drag, and what the picture shall show since then. `reported` is
+    // where the radio says it is, which comes late.
+    let drag = null, goal = null, reported, held, rest = 0;
 
     const span = () => zooms[id] ?? 0;
     const NEAR = 2000;
@@ -737,12 +740,25 @@ const panels = (() => {
       center = at;
       ask();
     }
+    // Zoom in by `by`, and keep what is under the pointer there.
+    function zoomAt(by, x) {
+      if (!view || !full || drag?.moved) return;
+      const all = full[1] - full[0], was = Math.min(all, span() || all), r = box.getBoundingClientRect(), p = (x - r.left) / r.width - 0.5;
+      const inside = (hz, w) => Math.max(full[0] + w / 2, Math.min(full[1] - w / 2, hz));
+      const hz = inside(span() ? center ?? at ?? 0 : 0, was) + p * was, w = Math.max(Math.min(NEAR, all), was / by);
+      goal = null;
+      place();
+      zooms[id] = w >= all * 0.999 ? 0 : w;
+      center = inside(hz - p * w, w);
+      ask();
+    }
     // Keep the picture still while the frequency is well inside of it.
     function ask() {
       const f = feeds.get(id);
       if (!f) return;
       const w = span();
-      if (at !== undefined && (center === undefined || Math.abs(at - center) > w * 0.4)) center = at;
+      if (!goal && at !== undefined && (center === undefined || (at !== held && Math.abs(at - center) > w * 0.4))) center = at;
+      held = at;
       const bins = Math.max(16, Math.min(2048, Math.round(box.clientWidth * Math.min(devicePixelRatio || 1, 2))));
       const v = JSON.stringify({ center: center ?? 0, span: w, bins, mirror: !!c.mirror });
       if (v !== f.view) { f.view = v; f.ask(); }
@@ -758,15 +774,33 @@ const panels = (() => {
       g.fillRect(0, 0, 256, 1);
       colors = new Uint32Array(g.getImageData(0, 0, 256, 1).data.buffer);
     }
+    // During a drag the picture moves at once; the radio's data follow.
+    function place() {
+      let px = 0;
+      if (goal && view) {
+        const w = view[1] - view[0], off = ((view[0] + view[1]) / 2 - goal.hz) / w;
+        const there = !drag && reported === at && (Math.abs(off) < 0.005 || Date.now() - goal.at > 600);
+        if (there || (!drag && Date.now() - goal.at > 2000)) {
+          // The radio did not go there, or not all the way.
+          const lost = reported !== at;
+          goal = null;
+          at = reported;
+          if (lost) { center = at; ask(); }
+          marker();
+        } else px = off * box.clientWidth;
+      }
+      e.style.setProperty("--slide", px + "px");
+    }
     const part = (hz) => ((hz - view[0]) / (view[1] - view[0])) * 100;
     function marker() {
       const on = view && at !== undefined;
-      needle.classList.toggle("hidden", !on || at < view[0] || at > view[1]);
+      box.setAttribute("aria-valuetext", at === undefined ? "" : mhz(at, 5) + " MHz");
+      needle.classList.toggle("hidden", !on || (!goal && (at < view[0] || at > view[1])));
       band.classList.toggle("hidden", !on);
       if (!on) return;
       needle.style.left = part(at) + "%";
       const r = rx(), lim = (k) => Number(app.state.get(`${r?.[0]}filter.${k}`));
-      const a = Math.max(0, Math.min(100, part(at + lim("low")))), b = Math.max(0, Math.min(100, part(at + lim("high"))));
+      const cut = (p) => (goal ? p : Math.max(0, Math.min(100, p))), a = cut(part(at + lim("low"))), b = cut(part(at + lim("high")));
       band.classList.toggle("hidden", !(b > a));
       band.style.left = a + "%";
       band.style.width = b - a + "%";
@@ -827,15 +861,19 @@ const panels = (() => {
         if (was && fall.width && fall.height) { old.width = fall.width; old.height = fall.height; old.getContext("2d").drawImage(fall, 0, 0); }
         if (!fits(fall, n, height)) g.clearRect(0, 0, n, height);
         if (old.width && was) {
-          const per = n / (b - a);
-          g.drawImage(old, 0, 0, old.width, old.height, (was[0] - a) * per, 0, (was[1] - was[0]) * per, old.height);
-        }
+          const per = n / (b - a), same = old.width === n && Math.abs(was[1] - was[0] - (b - a)) < 1;
+          // By whole points, or it would blur a little with every step.
+          const to = (was[0] - a) * per + (same ? rest : 0), x = same ? Math.round(to) : to;
+          rest = same ? to - x : 0;
+          g.drawImage(old, 0, 0, old.width, old.height, x, 0, same ? n : (was[1] - was[0]) * per, old.height);
+          smooth = same && smooth ? Float32Array.from(bins, (v, i) => smooth[i - x] ?? v) : null;
+        } else { smooth = null; rest = 0; }
         view = [a, b];
-        smooth = null;
         scale();
         marker();
         calls();
       }
+      place();
       if (!smooth) smooth = Float32Array.from(bins);
       else for (let i = 0; i < n; i++) smooth[i] += (bins[i] - smooth[i]) * 0.4;
       // Noise in the dark, the strongest signals near the top; both slowly.
@@ -867,28 +905,112 @@ const panels = (() => {
       says.textContent = t;
       says.classList.toggle("hidden", !t);
       if (!t) return;
-      view = full = smooth = floor = top = null;
+      view = full = smooth = floor = top = drag = goal = null;
+      at = reported;
+      place();
       line.width = line.width; fall.width = fall.width;
       marker(); scale(); calls();
     }
     // The step chosen on this panel; none, or "Auto": 0.
     const chosen = () => (ctx.steps && Number(app.state.get(STEP_KEY))) || 0;
     // To the chosen step, or as round as the pixels allow.
+    const tidy = (per) => chosen() || ([10, 50, 100, 500, 1000, 5000].find((s) => s >= per) ?? 10000);
     const under = (ev) => {
       if (ev.target.spot) return ev.target.spot.tune ?? ev.target.spot.hz;
-      const r = box.getBoundingClientRect(), per = (view[1] - view[0]) / r.width;
-      const step = chosen() || ([10, 50, 100, 500, 1000, 5000].find((s) => s >= per) ?? 10000);
+      const r = box.getBoundingClientRect(), per = (view[1] - view[0]) / r.width, step = tidy(per);
       return Math.round((view[0] + (ev.clientX - r.left) * per) / step) * step;
     };
     const say = (s) => {
       value.textContent = hover === null ? "" : `${s ? s.call + " " : ""}${mhz(hover, 5)} MHz`
         + (s ? ` · ${[s.text, s.by && "de " + s.by].filter(Boolean).join(" ")} · ${Math.round((Date.now() - s.at) / 60000)} min ago` : "");
     };
-    box.addEventListener("pointermove", (ev) => { hover = view && ev.pointerType === "mouse" ? ev.target.spot?.hz ?? under(ev) : null; say(ev.target.spot); });
+    box.addEventListener("wheel", (ev) => {
+      if (Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
+      ev.preventDefault();
+      zoomAt(Math.exp(-Math.max(-100, Math.min(100, ev.deltaY * (ev.deltaMode ? 30 : 1))) / 400), ev.clientX);
+    }, { passive: false });
+    // Two fingers zoom.
+    const fingers = new Map();
+    let apart = 0;
+    const width = () => { const [a, b] = [...fingers.values()]; return Math.max(20, Math.abs(a - b)); };
+    box.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType !== "touch") return;
+      if (ev.isPrimary) fingers.clear();
+      fingers.set(ev.pointerId, ev.clientX);
+      if (fingers.size === 2) apart = width();
+    });
+    box.addEventListener("pointermove", (ev) => {
+      if (!fingers.has(ev.pointerId)) return;
+      fingers.set(ev.pointerId, ev.clientX);
+      if (fingers.size !== 2) return;
+      const now = width(), [a, b] = [...fingers.values()];
+      zoomAt(now / apart, (a + b) / 2);
+      apart = now;
+    });
+    for (const n of ["pointerup", "pointercancel"]) box.addEventListener(n, (ev) => fingers.delete(ev.pointerId));
+    box.addEventListener("pointermove", (ev) => { if (drag?.moved) return; hover = view && ev.pointerType === "mouse" ? ev.target.spot?.hz ?? under(ev) : null; say(ev.target.spot); });
     box.addEventListener("pointerleave", () => { hover = null; say(); });
     if (works) {
       const tune = (hz) => input(id, { choose: String(Math.round(hz)) });
-      box.addEventListener("click", (ev) => { if (view) tune(under(ev)); });
+      // Take the band along: what was under the pointer stays there, and the
+      // radio tunes, but not more often than it can follow.
+      let timer = 0, sent, swallow = false, pressed = 0;
+      const busy = () => { const r = rx(); return !!r && ["ptt", "tune", "cw"].some((k) => app.state.get(`radio.${r[1]}.tx.${k}`) === true); };
+      const go = () => { timer = 0; if (drag?.to !== undefined && drag.to !== sent) { sent = drag.to; tune(sent); } ask(); };
+      function settle() {
+        if (!drag) return;
+        const d = drag;
+        if (d.moved) {
+          clearTimeout(timer);
+          go();
+          at = d.to;
+          goal.at = Date.now();
+          marker();
+          setTimeout(place, 650);
+          setTimeout(place, 2050);
+        }
+        drag = null;
+        box.classList.remove("drags");
+      }
+      box.addEventListener("pointerdown", (ev) => {
+        swallow = false;
+        pressed = ev.clientX;
+        if (!ev.isPrimary) { swallow = true; return settle(); }
+        if (ev.button || !view || at === undefined || busy()) return;
+        drag = { id: ev.pointerId, x: ev.clientX, moved: false };
+      });
+      box.addEventListener("pointermove", (ev) => {
+        if (!drag || ev.pointerId !== drag.id) return;
+        if (!drag.moved) {
+          if (Math.abs(ev.clientX - drag.x) < 6) return;
+          // From here on, so that it does not jump by those few pixels.
+          Object.assign(drag, { moved: true, x: ev.clientX, at, mid: goal?.hz ?? (view[0] + view[1]) / 2, per: (view[1] - view[0]) / box.clientWidth });
+          swallow = true;
+          sent = undefined;
+          box.setPointerCapture(ev.pointerId);
+          box.classList.add("drags");
+        }
+        if (busy()) return settle();
+        const by = Math.max(1 - drag.at, (drag.x - ev.clientX) * drag.per), step = tidy(drag.per);
+        at = drag.at + by;
+        drag.to = Math.max(step, Math.round(at / step) * step);
+        goal = { hz: drag.mid + by, at: Date.now() };
+        if (span()) center = goal.hz;
+        hover = drag.to;
+        say();
+        marker();
+        place();
+        if (!timer) timer = setTimeout(go, 80);
+      });
+      for (const n of ["pointerup", "pointercancel", "lostpointercapture"]) box.addEventListener(n, (ev) => {
+        // A finger belongs to what it touched first; that loses it to the box.
+        if (ev.pointerId === drag?.id && (n !== "lostpointercapture" || ev.target === box)) settle();
+      });
+      box.addEventListener("click", (ev) => {
+        // Also where nothing was dragged, as during a transmission.
+        if (view && !swallow && Math.abs(ev.clientX - pressed) < 6) tune(under(ev));
+        swallow = false;
+      });
       box.tabIndex = 0;
       box.setAttribute("role", "slider");
       box.setAttribute("aria-label", (c.label ?? id) + ": tune with the arrow keys");
@@ -905,9 +1027,10 @@ const panels = (() => {
       el: e,
       show(s) {
         const was = at;
-        at = typeof s.value === "number" ? s.value : undefined;
+        reported = typeof s.value === "number" ? s.value : undefined;
+        if (goal) return place();
+        at = reported;
         if (at === was) return;
-        box.setAttribute("aria-valuetext", at === undefined ? "" : mhz(at, 5) + " MHz");
         ask();
         marker();
       },

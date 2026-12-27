@@ -725,7 +725,9 @@ changes until you press **Save**.
 - **Selector:** band, mode, radio or anything else with several choices.
   Choosing a band returns to the frequency and mode you last used on it.
 - **Spectrum** with waterfall, for radios connected over TCI (such as
-  Thetis): click a signal to tune, the slider zooms. ShackHub reads the
+  Thetis): click a signal to tune, or drag left and right to sweep along the
+  band; the radio tunes along. The slider, the mouse wheel or two fingers
+  zoom. Nothing can be dragged while the radio transmits. ShackHub reads the
   signal only while a page shows it, at the sample rate set in the SDR
   software. With a [DX cluster](#dx-cluster-spots) it shows spots too.
 - **Receive audio:** press **Listen** to hear the radio in the browser, see

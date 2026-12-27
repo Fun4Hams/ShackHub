@@ -319,7 +319,10 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .pc-scope .hidden { display: none; }
 .pc-scope .pc-empty { position: absolute; inset: 0; margin: 0; padding: 10px; display: grid; place-items: center; text-align: center; font-size: 13px; color: var(--muted); }
 .pc-scope .pc-empty.hidden { display: none; }
-.pc-spectrum.works .pc-scope { cursor: crosshair; touch-action: manipulation; }
+.pc-scope canvas, .pc-scope b, .pc-scope i, .pc-spots, .pc-spectrum .pc-ticks span { translate: var(--slide, 0) 0; }
+.pc-spectrum .pc-scope { touch-action: pan-y; }
+.pc-spectrum.works .pc-scope { cursor: crosshair; user-select: none; -webkit-user-select: none; }
+.pc-spectrum .pc-scope.drags, .pc-spectrum .pc-scope.drags * { cursor: grabbing; }
 .pc-audio { justify-content: center; gap: 4px; padding: 6px 10px; }
 .pc-sound { display: flex; gap: 10px; align-items: center; min-width: 0; }
 .pc-sound button { flex: none; min-width: 66px; padding: 5px 10px; }

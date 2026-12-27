@@ -9,11 +9,12 @@
 //! Then add a TCI radio with the address `ws://127.0.0.1:50992` to ShackHub.
 //! The first number is how many stations there are. CW text that ShackHub
 //! sends is printed, and the radio says that it transmits for as long as it
-//! would take.
+//! would take. With `follow` the middle of the picture follows the frequency.
 
 use futures_util::{SinkExt, StreamExt};
 use shackhub_core::{cw, cw_keyer, rtty};
 use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
@@ -142,7 +143,7 @@ fn cw_band(count: usize) -> Vec<f32> {
     out
 }
 
-async fn client(socket: TcpStream, band: &'static [f32]) {
+async fn client(socket: TcpStream, band: &'static [f32], middle: Option<&'static AtomicI64>) {
     let Ok(mut ws) = tokio_tungstenite::accept_async(socket).await else {
         return;
     };
@@ -156,6 +157,9 @@ async fn client(socket: TcpStream, band: &'static [f32]) {
     }
     let mut tick = tokio::time::interval(Duration::from_secs_f64(BLOCK as f64 / RATE as f64));
     let (mut on, mut at) = (false, 0);
+    // Where the middle of the picture is, and how far that has turned.
+    let mut turned = 0.0f64;
+    let now = || middle.map_or(CENTER, |m| m.load(Relaxed) as f64);
     // Until when it transmits, and how fast.
     let (mut until, mut wpm) = (None::<Instant>, 25.0);
     loop {
@@ -166,7 +170,16 @@ async fn client(socket: TcpStream, band: &'static [f32]) {
                     f.extend(w.to_le_bytes());
                 }
                 f.resize(64, 0);
-                f.extend((0..2 * BLOCK).flat_map(|i| band[(at + i) % band.len()].to_le_bytes()));
+                let step = TAU * (CENTER - now()) / RATE as f64;
+                for i in (0..2 * BLOCK).step_by(2) {
+                    let at = |i| band[(at + i) % band.len()];
+                    let (a, b) = (at(i), at(i + 1));
+                    let (s, c) = turned.sin_cos();
+                    let (s, c) = (s as f32, c as f32);
+                    f.extend((a * c - b * s).to_le_bytes());
+                    f.extend((b * c + a * s).to_le_bytes());
+                    turned = (turned + step) % TAU;
+                }
                 at = (at + 2 * BLOCK) % band.len();
                 if ws.send(Message::binary(f)).await.is_err() {
                     return;
@@ -205,7 +218,15 @@ async fn client(socket: TcpStream, band: &'static [f32]) {
                             "trx:0,false;".into()
                         }
                         // The picture stays, the radio only tunes in it.
-                        "dds" => format!("dds:0,{CENTER};"),
+                        "dds" => format!("dds:0,{};", now()),
+                        // With `follow` it goes along with the radio.
+                        "vfo" if middle.is_some() && args.split(',').count() == 3 => {
+                            let hz = args.rsplit(',').next().and_then(|a| a.parse().ok());
+                            if let (Some(m), Some(hz)) = (middle, hz) {
+                                m.store(hz, Relaxed);
+                            }
+                            format!("{c};dds:0,{};", now())
+                        }
                         "vfo" if args.split(',').count() == 3 => format!("{c};"),
                         "modulation" if args.contains(',') => format!("{c};"),
                         _ => continue,
@@ -222,6 +243,7 @@ async fn client(socket: TcpStream, band: &'static [f32]) {
 #[tokio::main]
 async fn main() {
     let rtty = std::env::args().any(|a| a == "rtty");
+    let follow = std::env::args().any(|a| a == "follow");
     let mut args = std::env::args().skip(1).filter_map(|a| a.parse().ok());
     let count = args.next().unwrap_or(25usize).clamp(1, 200);
     let port = args.next().unwrap_or(50992);
@@ -231,9 +253,12 @@ async fn main() {
         cw_band(count)
     }
     .leak();
+    // One for all connections, as there is one radio.
+    let middle: Option<&'static AtomicI64> =
+        follow.then(|| &*Box::leak(Box::new(AtomicI64::new(CENTER as i64))));
     let listener = TcpListener::bind(("127.0.0.1", port as u16)).await.unwrap();
     println!("simulated band at ws://127.0.0.1:{port}");
     while let Ok((socket, _)) = listener.accept().await {
-        tokio::spawn(client(socket, band));
+        tokio::spawn(client(socket, band, middle));
     }
 }
