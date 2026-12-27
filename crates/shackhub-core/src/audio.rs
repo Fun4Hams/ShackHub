@@ -144,7 +144,7 @@ impl Packer {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TxRequest {
     receiver: u32,
-    rate: u32,
+    pub rate: u32,
     channels: usize,
     /// Samples for each channel.
     count: usize,
@@ -172,7 +172,7 @@ impl TxRequest {
     }
 
     /// The frame it asks for.
-    pub fn answer(&self, from: &mut TxBuffer) -> Vec<u8> {
+    pub fn answer(&self, mut next: impl FnMut() -> f32) -> Vec<u8> {
         let length = (self.count * self.channels) as u32;
         let mut f = Vec::with_capacity(HEADER + 4 * length as usize);
         for w in [
@@ -189,7 +189,7 @@ impl TxRequest {
         }
         f.resize(HEADER, 0);
         for _ in 0..self.count {
-            let s = from.next(self.rate).to_le_bytes();
+            let s = next().to_le_bytes();
             for _ in 0..self.channels {
                 f.extend(s);
             }
@@ -458,11 +458,11 @@ mod tests {
         assert_eq!((r.count, r.channels), (480, 2));
         let mut b = TxBuffer::default();
         // Nothing there yet: silence of the right length.
-        let f = r.answer(&mut b);
+        let f = r.answer(|| b.next(r.rate));
         assert_eq!(f.len(), 64 + 960 * 4);
         assert!(f[64..].iter().all(|b| *b == 0));
         assert!(b.push(&packet(48_000, (0..4800).map(|_| 0.5))));
-        let f = r.answer(&mut b);
+        let f = r.answer(|| b.next(r.rate));
         assert_eq!(f[..4], 1u32.to_le_bytes());
         assert_eq!(f[24..28], 2u32.to_le_bytes());
         let v = f32::from_le_bytes(f[64..68].try_into().unwrap());

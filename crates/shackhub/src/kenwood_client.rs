@@ -156,6 +156,9 @@ async fn session(
                 if cycle.is_multiple_of(4) {
                     out.extend(codec.polls(false));
                 }
+                if ptt {
+                    out.extend(codec.tx_polls());
+                }
                 rep.traffic(format!("-> {}", out.concat()));
                 if paced {
                     queue.extend(out, true);

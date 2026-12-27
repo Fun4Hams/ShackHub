@@ -690,7 +690,12 @@ impl Engine {
         if on("ptt") || on("tune") || on("cw") {
             return;
         }
-        for (meter, rest) in [("power", 0.0), ("power_peak", 0.0), ("swr", 1.0)] {
+        for (meter, rest) in [
+            ("power", 0.0),
+            ("power_peak", 0.0),
+            ("alc", 0.0),
+            ("swr", 1.0),
+        ] {
             let k = format!("{tx}meter.{meter}");
             if self.state.get(&k).is_some() {
                 self.local_set_ms.insert(k.clone(), now);

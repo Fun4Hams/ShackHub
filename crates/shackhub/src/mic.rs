@@ -13,6 +13,7 @@ use shackhub_core::config::{Endpoint, Profile};
 use shackhub_core::engine::{Effect, Engine};
 use shackhub_core::state::{StateStore, Value};
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::mpsc::UnboundedSender;
@@ -87,6 +88,31 @@ struct LineState {
     taken: bool,
     /// Sound that is known in advance, until the radio asks for it.
     ready: Option<Ready>,
+    /// Only for prepared sound.
+    gain: Option<Arc<Gain>>,
+    /// Follows the gain without clicks.
+    now: f32,
+}
+
+/// How loud prepared sound is. It can be changed while it is on air.
+#[derive(Debug)]
+pub struct Gain(AtomicU32);
+
+impl Default for Gain {
+    fn default() -> Self {
+        Gain(AtomicU32::new(1f32.to_bits()))
+    }
+}
+
+impl Gain {
+    pub fn set_db(&self, db: f32) {
+        let v = 10f32.powf(db / 20.0);
+        self.0.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
 }
 
 /// Prepared sound, at `READY_RATE`, and when its first sample is due.
@@ -99,10 +125,23 @@ struct Ready {
 pub const READY_RATE: u32 = 48_000;
 
 impl LineState {
+    /// The next sample; silence unless on air.
+    fn next(&mut self, rate: u32) -> f32 {
+        if !self.live {
+            return 0.0;
+        }
+        let s = self.sound.next(rate);
+        let Some(gain) = &self.gain else { return s };
+        // Within a few hundredths of a second.
+        self.now += (gain.get() - self.now) * 100.0 / rate.max(100) as f32;
+        s * self.now
+    }
+
     /// Before the radio takes sound.
     fn take(&mut self) {
         self.taken = true;
         let Some(r) = self.ready.take() else { return };
+        self.now = self.gain.as_ref().map_or(1.0, |g| g.get());
         // By the clock, no matter how long the radio took to ask: too early
         // gives silence, too late leaves out the beginning.
         let at = |d: std::time::Duration| (d.as_secs_f64() * READY_RATE as f64) as usize;
@@ -130,10 +169,11 @@ impl std::fmt::Debug for Line {
 
 impl Line {
     /// For sound that is known in advance, on air at once.
-    pub fn ready(samples: Vec<f32>, due: Instant) -> Self {
+    pub fn ready(samples: Vec<f32>, due: Instant, gain: Arc<Gain>) -> Self {
         Line(Arc::new(Mutex::new(LineState {
             live: true,
             ready: Some(Ready { samples, due }),
+            gain: Some(gain),
             ..Default::default()
         })))
     }
@@ -143,7 +183,7 @@ impl Line {
         let mut l = self.0.lock().unwrap();
         l.take();
         for _ in 0..count {
-            put(if l.live { l.sound.next(rate) } else { 0.0 });
+            put(l.next(rate));
         }
     }
 
@@ -151,11 +191,7 @@ impl Line {
     pub fn answer(&self, r: &TxRequest) -> Vec<u8> {
         let mut l = self.0.lock().unwrap();
         l.take();
-        if l.live {
-            r.answer(&mut l.sound)
-        } else {
-            r.answer(&mut TxBuffer::default())
-        }
+        r.answer(|| l.next(r.rate))
     }
 
     pub fn closed(&self) -> bool {
@@ -652,7 +688,7 @@ mod tests {
         let (done, over) = oneshot::channel();
         let p = Play {
             radio: "a".into(),
-            line: Line::ready(vec![0.5; 48_000], due),
+            line: Line::ready(vec![0.5; 48_000], due, Arc::default()),
             ms: 2000.0,
             done,
         };
@@ -662,7 +698,7 @@ mod tests {
     #[test]
     fn prepared_sound_keeps_to_the_clock() {
         let first = |due| {
-            let line = Line::ready(vec![0.5; 48_000], due);
+            let line = Line::ready(vec![0.5; 48_000], due, Arc::default());
             let mut all = Vec::new();
             line.fill(48_000, 96_000, |s| all.push(s));
             let on = all.iter().position(|s| *s > 0.4).unwrap() as f64 / 48.0;
@@ -703,6 +739,24 @@ mod tests {
         assert!(all.start(p, &mut e, 0.0).1.is_none());
         assert!(over.try_recv().unwrap().unwrap_err().contains("interlock"));
         assert!(all.tick(e.state(), 9000.0).is_empty());
+    }
+
+    #[test]
+    fn prepared_sound_follows_its_level() {
+        let gain = Arc::new(Gain::default());
+        gain.set_db(-6.0206);
+        let line = Line::ready(vec![1.0; 48_000], Instant::now(), gain.clone());
+        let last = |n| {
+            let mut last = 0.0;
+            line.fill(48_000, n, |s| last = s);
+            last
+        };
+        // From the start, apart from the short fade in.
+        assert!((last(4800) - 0.5).abs() < 0.01);
+        gain.set_db(-20.0);
+        // No click, but soon there.
+        assert!((last(1) - 0.5).abs() < 0.01);
+        assert!((last(4800) - 0.1).abs() < 0.01);
     }
 
     #[test]

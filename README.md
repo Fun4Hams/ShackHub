@@ -875,6 +875,11 @@ needed. It also works stations, from the first call to the log.
 
 ![Decoded FT8 messages, with the calls in the spectrum](docs/images/panel-ft8.png)
 
+**RX level** shows how loud the radio's sound is, on the scale of WSJT-X. About 30 dB without
+strong signals is good, 15 to 80 dB works. If it says "too low" or "too loud", change the level at
+the radio (often a menu entry for the USB output) or in the computer's sound settings:
+ShackHub cannot repair it afterwards.
+
 After each period (15 s in FT8, 7.5 s in FT4) the list shows the time in UTC, the
 strength in dB, the seconds a signal came late, its audio frequency and the
 message. CQ calls are green, and **CQ only** hides the rest. The **Spectrum** on the same
@@ -887,8 +892,10 @@ radio on the frequency where you hear them all.
 
 You need a web UI account with the right to transmit, your callsign and locator
 under **Settings → Your station**, and a radio that takes sound from ShackHub, as for
-[Transmit audio](#transmit-audio). **Before the first call, set the drive with a dummy load:** the
-level must not make the radio's ALC act.
+[Transmit audio](#transmit-audio). **Before the first call, set the level with a dummy load:** press
+**Call CQ** and turn **TX level** down until the ALC stays near 0. That works while it transmits,
+and ShackHub keeps the level for each radio and band. ALC (Yaesu and Icom), power and SWR are
+shown next to it while it transmits, as far as the radio reports them; otherwise look at the radio's own meter.
 
 1. Set the audio frequency to transmit on with **TX**, or press **Free** for a gap
    between the others.

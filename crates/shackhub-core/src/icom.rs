@@ -197,7 +197,9 @@ impl IcomCodec {
 
     /// Meters that only mean something while transmitting.
     pub fn tx_polls(&self) -> Vec<Vec<u8>> {
-        vec![self.frame(&[0x15, 0x11]), self.frame(&[0x15, 0x12])]
+        [0x11, 0x12, 0x13]
+            .map(|meter| self.frame(&[0x15, meter]))
+            .to_vec()
     }
 
     /// Frames that set a canonical key. Some keys need two frames (a data
@@ -313,6 +315,12 @@ impl IcomCodec {
                         "tx.meter.swr",
                         Value::Number((swr(v) * 100.0).round() / 100.0),
                     );
+                }
+            }
+            // ALC: 120 is the end of its zone
+            [0x15, 0x13, d @ ..] => {
+                if let Some(v) = parse_level(d) {
+                    push("tx.meter.alc", Value::Number((v / 1.2).round().min(100.0)));
                 }
             }
             [0x16, 0x22, s] => push("rx1.nb", Value::Bool(*s != 0)),

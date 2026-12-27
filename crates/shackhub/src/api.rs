@@ -1756,6 +1756,9 @@ async fn ft8_session(
     let mut late = std::collections::VecDeque::new();
     let mut last = None;
     let mut check = tokio::time::interval(std::time::Duration::from_secs(2));
+    // The same sound that is decoded.
+    let mut sound = api.sounds.watch(&source).items;
+    let mut loud = crate::ft8_stream::Loudness::default();
     loop {
         let changed = async {
             match &mut qso {
@@ -1776,6 +1779,14 @@ async fn ft8_session(
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            },
+            packet = sound.recv() => match packet {
+                Ok(p) => match loud.push(&p) {
+                    Some(l) => Message::Text(serde_json::json!({ "level": l }).to_string().into()),
+                    None => continue,
+                },
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
             },
             Ok(()) = watching.says.changed() => {
                 let s = watching.says.borrow_and_update().to_string();
