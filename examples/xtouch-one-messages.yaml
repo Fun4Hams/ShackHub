@@ -1,0 +1,75 @@
+# Example profile: X-Touch One messages, Stop and FT8 bands: an addition.
+#
+# Goes together with the other mappings for the X-Touch One, on the buttons 11
+# to 17 (CC numbers), which those leave free. The Monitor tab shows the number
+# of a button when you press it.
+#
+# Texts go out in CW, or as RTTY if the radio is in DIGL. "Stop transmitting"
+# ends CW, RTTY, FT8, tuning and PTT. Set your callsign under Settings, Your
+# station. The texts are in the Mappings tab, under each button.
+#
+# Try it with a dummy load first: a message is sent as soon as you press.
+
+version: 1
+name: X-Touch One messages
+
+station:
+  call: DL1ABC            # yours: {mycall} in the messages
+  grid: JN58
+
+surfaces:
+  xtouch1:
+    kind: midi
+    port: "X-Touch One"
+    profile: xtouch-one
+
+endpoints:
+  thetis:
+    kind: tci
+    url: "ws://127.0.0.1:50001"
+
+mappings:
+  # A text goes out in CW, or as RTTY in DIGL. In voice modes nothing is sent.
+  - name: Send CQ
+    input: { surface: xtouch1, cc: 11 }
+    control: { kind: button }
+    action: { set: { key: "radio.thetis.text.send", value: "CQ CQ DE {mycall} {mycall} K" } }
+
+  - name: Send my call
+    input: { surface: xtouch1, cc: 12 }
+    control: { kind: button }
+    action: { set: { key: "radio.thetis.text.send", value: "{mycall}" } }
+
+  - name: Send TU 73
+    input: { surface: xtouch1, cc: 13 }
+    control: { kind: button }
+    action: { set: { key: "radio.thetis.text.send", value: "TU 73 DE {mycall}" } }
+
+  - name: Send Again?
+    input: { surface: xtouch1, cc: 14 }
+    control: { kind: button }
+    action: { set: { key: "radio.thetis.text.send", value: "AGN?" } }
+
+  - name: Previous FT8 band
+    input: { surface: xtouch1, cc: 15 }
+    control: { kind: button }
+    action: { set: { key: "radio.thetis.ft8.band", value: "previous" } }
+
+  - name: Next FT8 band
+    input: { surface: xtouch1, cc: 16 }
+    control: { kind: button }
+    action: { set: { key: "radio.thetis.ft8.band", value: "next" } }
+
+  - name: Stop transmitting
+    input: { surface: xtouch1, cc: 17 }
+    control: { kind: button }
+    action: { set: { key: "radio.thetis.tx.stop", value: "true" } }
+
+feedback:
+  # Lit while the radio transmits or FT8 QSOs are running.
+  - key: "radio.thetis.tx.ptt"
+    output:
+      surface: xtouch1
+      led:
+        cc: 17
+        on_when: "= (has({radio.thetis.tx.ptt}) and {radio.thetis.tx.ptt}) or (has({radio.thetis.tx.tune}) and {radio.thetis.tx.tune}) or (has({radio.thetis.tx.cw}) and {radio.thetis.tx.cw}) or (has({radio.thetis.ft8.active}) and {radio.thetis.ft8.active})"

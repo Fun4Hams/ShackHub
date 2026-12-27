@@ -25,9 +25,15 @@ pub fn rtty_sender(key: &str) -> Option<&str> {
         .filter(|r| r.starts_with("radio."))
 }
 
+/// The same for text in the mode the radio is in: `radio.x.text.send`.
+pub fn text_sender(key: &str) -> Option<&str> {
+    key.strip_suffix(".text.send")
+        .filter(|r| r.starts_with("radio."))
+}
+
 /// Whether a key takes text to send.
 pub fn takes_text(key: &str) -> bool {
-    sender(key).is_some() || rtty_sender(key).is_some()
+    sender(key).is_some() || rtty_sender(key).is_some() || text_sender(key).is_some()
 }
 
 /// Whether setting this key would make a radio transmit.

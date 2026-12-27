@@ -26,6 +26,11 @@ named at the top of each profile file, without the hardware at hand. Please
 check the numbers with `shackhub monitor --port "<name>"` and report
 differences.
 
+Two more examples add buttons for messages in CW and RTTY, FT8 bands and
+**Stop transmitting** to the mappings above: `xtouch-one-messages.yaml` and
+`xtouch-universal-messages.yaml`. See
+[Buttons for messages, Stop and FT8 bands](../README.md#buttons-for-messages-stop-and-ft8-bands).
+
 ## Colour pads and LEDs with other values
 
 LED feedback sends 127 for on, 0 for off and the surface's blink value by

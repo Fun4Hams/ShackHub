@@ -275,9 +275,10 @@ impl Automation {
 
 /// Whether setting this key can make a radio transmit.
 fn would_key(k: &str) -> bool {
-    [".tx.ptt", ".tx.tune", ".tx.cw", ".cw.send"]
+    [".tx.ptt", ".tx.tune", ".tx.cw"]
         .iter()
         .any(|end| k.ends_with(end))
+        || crate::cw_keyer::takes_text(k)
 }
 
 /// Actions that may not run without a hand on a control: anything that

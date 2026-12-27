@@ -22,6 +22,7 @@ pub mod engine;
 pub mod expr;
 pub mod formula;
 pub mod ft8;
+pub mod ft8_bands;
 pub mod ft8_qso;
 pub mod icom;
 pub mod kenwood;

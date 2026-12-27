@@ -46,6 +46,9 @@ not support simply does nothing.
 | `rx1.tx_enable`, `tx.freq` | `tx_enable`, `tx_frequency` | read only |
 | `tx.ptt`, `tx.tune` | `trx`, `tune` | |
 | `ft8.halt`, `ft8.active`, `ft8.status` | | from ShackHub itself, for every radio: set `ft8.halt` to stop sending FT8; the others are read only |
+| `ft8.band`, `ft4.band` | | tunes to where the stations are: a band such as `20m`, `next` or `previous`; `next 80m 40m 20m` visits only those bands |
+| `text.send` | | sends a text in CW, or as RTTY in DIGL |
+| `tx.stop` | | set to `true` to stop whatever the radio transmits: CW, RTTY, FT8, tuning, PTT |
 | `tx.drive`, `tx.tune_drive` | `drive`, `tune_drive` | 0..100 |
 | `tx.monitor`, `tx.monitor_volume` | `mon_enable`, `mon_volume` | volume 0..1 |
 | `cw.speed`, `cw.macro_speed`, `cw.macro_stop` | `cw_keyer_speed`, `cw_macros_speed`, `cw_macros_stop` | WPM |
