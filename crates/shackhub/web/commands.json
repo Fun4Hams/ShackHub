@@ -607,6 +607,15 @@
 ]
 },
 {
+"key": "cw.pitch",
+"desc": "Tone of a tuned CW station (Yaesu and Icom, read only)",
+"values": "Hz",
+"kinds": [
+"kenwood",
+"icom"
+]
+},
+{
 "key": "cw.macro_speed",
 "desc": "CW macro speed",
 "values": "WPM",

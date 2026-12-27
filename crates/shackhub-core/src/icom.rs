@@ -185,6 +185,7 @@ impl IcomCodec {
                 &[0x1A, 0x06],
                 &[0x14, 0x01],
                 &[0x14, 0x02],
+                &[0x14, 0x09],
                 &[0x14, 0x0A],
                 &[0x16, 0x22],
                 &[0x16, 0x40],
@@ -285,6 +286,13 @@ impl IcomCodec {
             [0x14, 0x02, d @ ..] => {
                 if let Some(v) = parse_level(d) {
                     push("rx1.rf_gain", Value::Number(v / 255.0));
+                }
+            }
+            // 0..255: 300 to 900 Hz
+            [0x14, 0x09, d @ ..] => {
+                if let Some(v) = parse_level(d) {
+                    let hz = 300.0 + (v * 600.0 / 255.0 / 5.0).round() * 5.0;
+                    push("cw.pitch", Value::Number(hz));
                 }
             }
             [0x14, 0x0A, d @ ..] => {

@@ -183,7 +183,7 @@ impl KenwoodCodec {
             (KenwoodDialect::Yaesu, true) => vec!["FA;", "SM0;", "TX;"],
             (KenwoodDialect::Yaesu, false) => vec![
                 "FB;", "MD0;", "MD1;", "AG0;", "RG0;", "NL0;", "RL0;", "BC0;", "PC;", "FT;", "LK;",
-                "KS;",
+                "KS;", "KP;",
             ],
         }
     }
@@ -408,6 +408,10 @@ impl KenwoodCodec {
                     "KS" => num(arg)
                         .into_iter()
                         .for_each(|n| push("cw.speed", Value::Number(n))),
+                    // 0..75: 300 to 1050 Hz
+                    "KP" => num(arg)
+                        .into_iter()
+                        .for_each(|n| push("cw.pitch", Value::Number(300.0 + 10.0 * n))),
                     "LK" => push("rx1.lock", Value::Bool(arg != "0")),
                     // SM0nnn: 0..255, S9 at about 130
                     "SM" => {
@@ -775,6 +779,10 @@ mod tests {
         assert_eq!(
             c.decode("KS024"),
             [("cw.speed".to_string(), Value::Number(24.0))]
+        );
+        assert_eq!(
+            c.decode("KP40"),
+            [("cw.pitch".to_string(), Value::Number(700.0))]
         );
         // Other radios are not asked to do this.
         let c = KenwoodCodec::new(KenwoodDialect::Ts2000);

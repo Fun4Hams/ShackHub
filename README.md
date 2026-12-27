@@ -777,7 +777,9 @@ If you hear nothing:
 ### CW skimmer
 
 ShackHub reads the Morse code of all stations on a band at once, and shows who they
-are: with a radio connected over TCI that sends its signal data (IQ), such as Thetis.
+are: with a radio connected over TCI that sends its signal data (IQ), such as Thetis. With
+any other radio whose sound ShackHub gets, such as an FTX-1 over USB, it reads
+[what the receive filter lets through](#cw-from-a-radios-sound).
 
 1. Add **CW skimmer** to a panel: **Panels → Edit**, it is in the list.
 2. Tune to a band and press **Listen**.
@@ -802,6 +804,21 @@ same page too.
 
 To try it without a radio, start `cargo run --release --example cw_band` and add a TCI radio
 with the address `ws://127.0.0.1:50992`.
+
+#### CW from a radio's sound
+
+The radio needs sound in ShackHub, as for [Receive audio](#receive-audio), and has to be in CW,
+USB or LSB.
+
+- **The tuned station** is read along above the list, also without a callsign, about three
+  seconds late. In CW only: that is the signal near the CW pitch.
+- **The list** has all stations in the receive filter: with 500 Hz that is mostly one, with 3 kHz
+  it is a small skimmer. Open the filter to see more.
+- **The frequencies** need the CW pitch, which ShackHub reads from Yaesu and Icom radios, and
+  takes as 700 Hz with others. They are right if the radio shows the frequency on which a tuned
+  station sends, and not one that is off by the pitch.
+- Turning the dial starts the reading again, and it stops while the radio transmits.
+- Noise reduction, a notch or a sound that is too loud make it worse.
 
 ### CW sending
 
