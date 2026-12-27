@@ -142,8 +142,8 @@ program change, sysex prefix), channel, number. MIDI-learn fills this in.
   with the radio.
 - `absolute` (faders, knobs, pitch-bend faders): input range → output range,
   `curve` (`linear`, `log`/audio taper with configurable dB range,
-  `exp`, or a custom point table), `invert`, `deadzone`, and `takeover`
-  (`jump`, `pickup`, `scale`) for knobs without motors.
+  `exp`, or a custom point table), `invert`, and `takeover`
+  (`jump`, `pickup`) for knobs without motors.
 - `relative` (encoders, jog wheels), see 3.5.
 
 **Actions**
@@ -153,9 +153,9 @@ program change, sysex prefix), channel, number. MIDI-learn fills this in.
 - `toggle` a bool key, `cycle` through a list (modes, filters, antennas).
 - `raw`: send a raw templated command to a radio endpoint.
 - `mqtt_publish`, `http_request` (method, URL path and body templates; e.g. `path: "/set?value={var.light:bool}"`, where `:bool` writes `true`/`false`).
-- `macro`: a list of actions, optionally with delays.
-- `script`: call a Rhai function (sandboxed, time-limited).
-- `layer`: set, toggle or hold (shift) a layer variable.
+- `macro`: a list of actions.
+- `script`: reserved for scripts; does nothing yet.
+- `layer`: set the variable `var.layer`.
 
 **Conditions** are simple expressions over state
 (`var.layer == "shift"`, `radio.main.rx1.mode in [CW, CWR]`), which gives

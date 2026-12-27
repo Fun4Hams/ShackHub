@@ -2390,6 +2390,122 @@ fn migrate(value: &mut serde_yaml_ng::Value, from: u32, steps: &[Migration]) -> 
     Ok(())
 }
 
+/// docs/PROFILE.md names every setting, and its examples are valid.
+#[cfg(test)]
+mod documented {
+    use super::*;
+    use serde_yaml_ng::Value;
+
+    const DOC: &str = include_str!("../../../docs/PROFILE.md");
+    const HOW_TO: &str = include_str!("../../../docs/HOW-TO.md");
+
+    /// Fields and variants of the types that are read from a profile.
+    fn settings(source: &str) -> Vec<String> {
+        let source = source.split("#[cfg(test)]").next().unwrap();
+        let (mut out, mut inside, mut derive) = (vec![], false, false);
+        for line in source.lines() {
+            if line.starts_with("#[derive(") {
+                derive = line.contains("Deserialize");
+            } else if line.starts_with("pub struct ") || line.starts_with("pub enum ") {
+                // A tuple struct on one line has no names.
+                inside = derive && line.ends_with('{');
+            } else if line == "}" {
+                inside = false;
+            }
+            let text = line.trim();
+            if !inside || !line.starts_with("    ") || text.starts_with(['#', '/']) {
+                continue;
+            }
+            let text = text.strip_prefix("pub ").unwrap_or(text);
+            let name: String = text
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            // Not the lines of a longer attribute.
+            if name.is_empty() || text[name.len()..].starts_with(" =") {
+                continue;
+            }
+            let mut snake = String::new();
+            for (i, c) in name.chars().enumerate() {
+                if c.is_ascii_uppercase() && i > 0 {
+                    snake.push('_');
+                }
+                snake.push(c.to_ascii_lowercase());
+            }
+            out.push(snake);
+        }
+        out
+    }
+
+    #[test]
+    fn every_setting() {
+        let words: BTreeSet<&str> = DOC
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .collect();
+        // Not in the file, or written differently there.
+        let other = [
+            "builtin_panel", // added by ShackHub itself
+            "disabled",      // `enabled: false`
+            "actions",       // `do`
+            // Shapes of a value, without a name in the file.
+            "fixed",
+            "single",
+            "per_mode",
+        ];
+        let mut missing: Vec<String> = [
+            include_str!("config.rs"),
+            include_str!("curve.rs"),
+            include_str!("encoder.rs"),
+            include_str!("commands.rs"),
+        ]
+        .iter()
+        .flat_map(|s| settings(s))
+        .filter(|n| !words.contains(n.as_str()) && !other.contains(&n.as_str()))
+        .collect();
+        missing.dedup();
+        assert!(missing.is_empty(), "not in docs/PROFILE.md: {missing:?}");
+    }
+
+    #[test]
+    fn examples() {
+        let base = r#"
+surfaces:
+  x1: { kind: midi, port: "X-Touch One", profile: xtouch-one }
+  desk: { kind: xctl, address: "192.168.1.50", profile: xtouch-universal }
+endpoints:
+  sdr: { kind: tci, url: "ws://127.0.0.1:50001" }
+  ftx1: { kind: kenwood, dialect: yaesu, address: "127.0.0.1:4533" }
+  shack: { kind: mqtt, url: "mqtt://192.168.1.10:1883" }
+  home: { kind: http, base_url: "http://192.168.1.20" }
+  rotor: { kind: rotctld, address: "127.0.0.1:4533" }
+selectors: { radio: [sdr, ftx1] }
+"#;
+        let mut count = 0;
+        // Without the line end: on Windows git may check the file out with \r\n.
+        let blocks = |doc: &'static str| doc.split("```yaml").skip(1);
+        for block in blocks(DOC).chain(blocks(HOW_TO)) {
+            let block = block.split("```").next().unwrap();
+            let mut all: Value = serde_yaml_ng::from_str(base).unwrap();
+            let own: Value = serde_yaml_ng::from_str(block).unwrap();
+            for (section, entries) in own.as_mapping().unwrap() {
+                match (all.get_mut(section), entries) {
+                    (Some(Value::Mapping(m)), Value::Mapping(e)) => m.extend(e.clone()),
+                    _ => {
+                        let all = all.as_mapping_mut().unwrap();
+                        all.insert(section.clone(), entries.clone());
+                    }
+                }
+            }
+            let text = serde_yaml_ng::to_string(&all).unwrap();
+            if let Err(e) = Profile::from_yaml(&text) {
+                panic!("{e} in the example:\n{block}");
+            }
+            count += 1;
+        }
+        assert!(count > 10, "only {count} examples found");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -20,6 +20,7 @@
     <button data-tab="panels">Panels</button>
     <button data-tab="devices" class="admin-only">Devices</button>
     <button data-tab="mappings">Mappings</button>
+    <button data-tab="rules" class="admin-only">Automations</button>
     <button data-tab="monitor">Monitor</button>
     <button data-tab="state">State</button>
     <button data-tab="profile" class="admin-only">Profile</button>
@@ -156,6 +157,22 @@
         </form>
         <span id="qrz-msg" class="msg"></span>
       </div>
+      <div class="card wide admin-only" id="safety-card">
+        <h2>Transmit limits</h2>
+        <p class="muted small">They hold for controllers, panels, programs and MQTT.</p>
+        <form id="safety-form" class="form-grid" autocomplete="off">
+          <label>Highest drive (%, empty = no limit)
+            <input name="max_drive" type="number" min="0" max="100" step="any"></label>
+          <label>Release PTT and TUNE after (seconds, empty = never)
+            <input name="ptt_timeout_s" type="number" min="1" step="any"></label>
+          <label>No PTT after switching the antenna for (ms)
+            <input name="antenna_settle_ms" type="number" min="0" max="60000" step="1" placeholder="500"></label>
+          <label class="check"><input type="checkbox" name="interlock"> Only one radio transmits at a time</label>
+          <div class="btns"><button class="primary">Save</button></div>
+        </form>
+        <span id="safety-msg" class="msg"></span>
+        <p class="muted small">The time limit ends only what ShackHub keyed, not a transmission started at the radio.</p>
+      </div>
       <div class="card wide admin-only" id="ports-card">
         <h2>Antenna switches and PTT</h2>
         <p class="muted small">Tell ShackHub which radio is connected to which port of your antenna switches. It then doesn't switch a port while its radio transmits, and doesn't key the radio while its port is switching, whether you use a panel, a controller, an automation or a program. A radio's own PTT (microphone, foot switch) can't be blocked from here, so keep the switch's own lockout.</p>
@@ -201,9 +218,16 @@
           <label data-for="button">Mode
             <select name="mode"><option value="momentary">Momentary</option><option value="latching">Latching</option></select>
           </label>
-          <label data-for="absolute">Curve
-            <select name="curve"><option value="linear">Linear</option><option value="log">Logarithmic (volume, 60 dB)</option></select>
+          <label data-for="button">Acts on
+            <select name="on"><option value="press">Press</option><option value="short">Short press</option><option value="long">Long press</option><option value="double">Double press</option><option value="release">Release</option></select>
           </label>
+          <label data-for="held">A press is long after (ms) <input name="long_ms" type="number" min="100" max="10000" step="50" value="500"></label>
+          <label data-for="absolute">Curve
+            <select name="curve"><option value="linear">Linear</option><option value="log">Logarithmic (volume)</option></select>
+          </label>
+          <label data-for="log">Range of the curve (dB) <input name="range_db" type="number" min="10" max="120" value="60"></label>
+          <label data-for="absolute" class="check"><input type="checkbox" name="invert"> Turned round: the other end is the highest</label>
+          <label data-for="absolute" class="check"><input type="checkbox" name="pickup"> Wait until the knob passes the present value, so that nothing jumps</label>
           <label data-for="absolute">Range <span class="pair"><input name="range_min" type="number" step="any" placeholder="0"> to <input name="range_max" type="number" step="any" placeholder="1"></span></label>
           <label data-for="relative">Encoding
             <select name="encoding">
@@ -215,6 +239,8 @@
             </select>
           </label>
           <label data-for="inc_dec">Up / down values <span class="pair"><input name="up" type="number" min="0" max="127"> / <input name="down" type="number" min="0" max="127"></span></label>
+
+          <label>Only while (optional) <input name="when" list="key-list" spellcheck="false" placeholder="var.shift, !var.shift or radio.sdr.rx1.mode == CWU"></label>
 
           <h3>Action</h3>
           <label>Do
@@ -274,6 +300,25 @@
       <thead><tr><th>Name</th><th>Input</th><th>Control</th><th>Action</th><th></th></tr></thead>
       <tbody id="map-body"></tbody>
     </table>
+    <div class="card admin-only" data-rules="feedback">
+      <h2>Lights and displays</h2>
+      <p class="muted small">What your controllers show: any value from the <b>State</b> tab, also one from MQTT or HTTP. Web panels have theirs in the panel editor.</p>
+      <div class="rules-body"></div>
+    </div>
+  </section>
+
+  <!-- Automations and sync -->
+  <section id="tab-rules" class="tab">
+    <div class="card" data-rules="automations">
+      <h2>Automations</h2>
+      <p class="muted small">Something happens by itself when a value changes: the antenna when the band changes, or a fan when you transmit. An automation can't make a radio transmit.</p>
+      <div class="rules-body"></div>
+    </div>
+    <div class="card" data-rules="sync">
+      <h2>Keep values the same</h2>
+      <p class="muted small">Copies a value from one radio to another, such as frequency and mode.</p>
+      <div class="rules-body"></div>
+    </div>
   </section>
 
   <!-- Monitor -->
@@ -352,6 +397,7 @@
 <datalist id="cmd-list"></datalist>
 <script src="panels.js"></script>
 <script src="panel-editor.js"></script>
+<script src="rules.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -29,6 +29,8 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
 > The profile format is
 > stable (`version: 1`); later releases update older profiles by themselves.
 > New here? Start with [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md).
+> Short answers with examples to copy are in [docs/HOW-TO.md](docs/HOW-TO.md),
+> every setting is in [docs/PROFILE.md](docs/PROFILE.md).
 
 ## What it does
 
@@ -544,6 +546,14 @@ In the web UI: **Devices → Add radio or service → HTTP service** (URL, login
 headers such as `Authorization: Bearer …`, values to read), and in a mapping
 **Do: HTTP request** with **Switch first** set to e.g. `var.light1`.
 
+### Reading values over MQTT
+
+Enter the topics under **Devices → MQTT broker → Topics to read**, one per
+line. `shack/antenna/state` on a broker named `home` then becomes the key
+`mqtt.home.shack.antenna.state`, which a display, a light or a condition can
+use. The **State** tab shows it with the first message.
+[docs/COMMANDS.md](docs/COMMANDS.md#mqtt-broker-kind-mqtt) has examples.
+
 ## Web UI
 
 While `shackhub run` is running, open <http://127.0.0.1:8737/>.
@@ -576,9 +586,14 @@ While `shackhub run` is running, open <http://127.0.0.1:8737/>.
   *Learn new mapping* waits for a control on your controller (turn knobs
   and wheels clockwise), guesses the control type and encoding, and adds
   the mapping, plus an LED or motor fader feedback, to your profile file.
+  *Lights and displays* below it sets what your controllers show.
+- **Automations:** what happens by itself when a value changes, and which
+  values two radios keep the same.
 - **Monitor:** MIDI in and out, state changes, protocol traffic, messages.
 - **State:** all values; click one to change it.
 - **Profile:** edit the YAML file, check it and apply it without a restart.
+- **Settings:** access and accounts, your station, transmit limits (highest
+  drive, PTT timeout, one radio at a time), antenna ports.
 - **Commands:** a searchable list of every ShackHub key and the raw TCI,
   Thetis/Kenwood CAT, Yaesu CAT, Icom CI-V and rigctld commands; click a row to copy it.
 
