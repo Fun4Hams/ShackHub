@@ -1291,6 +1291,15 @@ const panels = (() => {
       psk: null, // what went to PSK Reporter
       send(m) { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); },
       check() { if (source() !== path) connect(); },
+      // Whoever ends it at the button does not want to transmit any more.
+      // Closed at once, the connection could lose the message.
+      halt() {
+        d.send({ t: "halt" });
+        const w = ws;
+        ws = null;
+        if (w) { w.onclose = w.onmessage = null; setTimeout(() => w.close(), 1000); }
+        d.stop();
+      },
       stop() { over = true; clearTimeout(timer); drop(); decoders.delete(id); },
     };
     const drop = () => { if (ws) { ws.onclose = ws.onmessage = null; ws.close(); ws = null; } };
@@ -1332,7 +1341,7 @@ const panels = (() => {
     const own = el("label", "", "TX"), cq = btn("Call CQ", "Calls CQ until someone answers, at most 10 times", () => { settings(); tell({ t: "cq" }); });
     own.append(hz, "Hz");
     const free = btn("Free", "Look for a free frequency", () => { hz.value = quiet(); settings(); });
-    const halt = btn("Halt TX", "Stops at once", () => tell({ t: "halt" }));
+    const halt = btn("Halt TX", "Stops at once, and switches PTT off in any case", () => tell({ t: "halt" }));
     halt.classList.add("danger");
     // The automatic ones are never kept: they are off when the page opens.
     const auto = { auto_cq: false, auto_call: false };
@@ -1384,7 +1393,6 @@ const panels = (() => {
         if (q && !q.active) auto[k] = false; else if (q) auto[k] = q[k];
         boxes[k].checked = auto[k];
       }
-      halt.disabled = !q?.active;
       e.classList.toggle("sending", !!q?.sending.length);
       now.replaceChildren(...(q?.qsos || []).map((x) => {
         const row = el("div", q.sending.includes(x.text) ? "on" : ""), drop = btn("×", "Give up this station", () => tell({ t: "drop", call: x.call }));
@@ -1659,7 +1667,7 @@ const panels = (() => {
     run.addEventListener("click", () => {
       if (editor) return;
       const d = decoders.get(id);
-      if (d) d.stop(); else start();
+      if (d) { if (target()) d.halt(); else d.stop(); } else start();
       kept.on = !d;
       ft8Kept.set(key, kept);
       draw();
@@ -1675,7 +1683,7 @@ const panels = (() => {
       ft8Kept.set(key, kept);
       // The running decoder may have been started by an earlier drawing.
       const d = decoders.get(id);
-      if (d) { d.stop(); start(); }
+      if (d) { if (d.qso?.active && target()) d.halt(); else d.stop(); start(); }
       draw();
     });
     only.addEventListener("change", () => { kept.cq = only.checked; ft8Kept.set(key, kept); fill(true); });

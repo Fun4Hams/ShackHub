@@ -149,6 +149,8 @@ pub struct Engine {
     bridges: Vec<BridgeRt>,
     /// PTT/TUNE keys the bridge keyed, and since when.
     keyed_since: HashMap<String, f64>,
+    /// PTT keys switched off that the radio has not confirmed yet.
+    released: HashMap<String, Released>,
     /// When a radio (`radio.x`) will have sent its CW text.
     cw_until: HashMap<String, f64>,
     /// False while an input runs that may not key a transmitter.
@@ -267,6 +269,27 @@ const CW_PAUSE_MS: f64 = 1500.0;
 /// So much later than expected something is wrong.
 const CW_LATE_MS: f64 = 20_000.0;
 
+/// A radio that still reports transmitting is told again after so long.
+const RELEASE_AGAIN_MS: f64 = 700.0;
+/// So long the radio is watched after a release. A lost connection has to
+/// come back within it.
+const RELEASE_WATCH_MS: f64 = 60_000.0;
+/// Reports this soon after a release may still be from before it.
+const RELEASE_SETTLE_MS: f64 = 300.0;
+
+/// A transmit key that was switched off, until the radio confirms it.
+#[derive(Debug, Clone, Copy)]
+struct Released {
+    since: f64,
+    /// When it was told last.
+    told: f64,
+    /// The radio said that it still transmits.
+    still_on: bool,
+    /// The radio said that it stopped.
+    confirmed: bool,
+    warned: bool,
+}
+
 /// `radio.x` for a key that keys its transmitter.
 fn keyed_radio(key: &str) -> Option<&str> {
     let radio = key
@@ -377,6 +400,7 @@ impl Engine {
         Self {
             bridges,
             keyed_since: HashMap::new(),
+            released: HashMap::new(),
             cw_until: HashMap::new(),
             tx_allowed: true,
             tx_refused: false,
@@ -598,6 +622,7 @@ impl Engine {
                 return fx;
             }
         }
+        self.release_reported(key, &value, now);
         let known = self.state.get(key).is_some();
         if self.state.set(key, value) {
             self.antenna_reported(key, known, now, &mut fx);
@@ -959,6 +984,7 @@ impl Engine {
     pub fn tick(&mut self, now: f64) -> Vec<Effect> {
         let mut fx = Vec::new();
         self.tick_safety(now, &mut fx);
+        self.tick_released(now, &mut fx);
         self.tick_cw(now, &mut fx);
         self.tick_antennas(now, &mut fx);
         self.tick_bridges(now, &mut fx);
@@ -1006,6 +1032,60 @@ impl Engine {
             )));
             self.set_key(&k, Value::Bool(false), now, fx);
         }
+    }
+
+    /// What the radio says about a PTT that was switched off.
+    fn release_reported(&mut self, key: &str, value: &Value, now: f64) {
+        let Some(r) = self.released.get_mut(key) else {
+            return;
+        };
+        r.still_on = value.as_bool();
+        r.confirmed = !r.still_on;
+        if r.confirmed && now - r.since >= RELEASE_SETTLE_MS {
+            self.released.remove(key);
+        }
+    }
+
+    /// One "PTT off" can get lost, for example when the connection breaks.
+    /// A radio that still transmits is told again until it stops.
+    fn tick_released(&mut self, now: f64, fx: &mut Vec<Effect>) {
+        self.released.retain(|_, r| {
+            let watch = if r.confirmed {
+                RELEASE_SETTLE_MS
+            } else {
+                RELEASE_WATCH_MS
+            };
+            r.still_on || now - r.since < watch
+        });
+        for (key, r) in &mut self.released {
+            if !r.still_on || now - r.told < RELEASE_AGAIN_MS {
+                continue;
+            }
+            if !r.warned {
+                r.warned = true;
+                fx.push(Effect::Log(format!(
+                    "safety: the radio still transmits after {key} was switched off, telling it again until it stops"
+                )));
+            }
+            r.told = now;
+            if let Some(radio) = key.split('.').nth(1) {
+                fx.push(Effect::Set {
+                    endpoint: radio.to_string(),
+                    key: key.clone(),
+                    value: Value::Bool(false),
+                });
+            }
+        }
+    }
+
+    /// Switch off every transmitter that ShackHub keyed, because it ends.
+    pub fn unkey_all(&mut self, now: f64) -> Vec<Effect> {
+        let keys: Vec<String> = self.keyed_since.keys().cloned().collect();
+        let mut fx = Vec::new();
+        for key in keys {
+            self.set_key(&key, Value::Bool(false), now, &mut fx);
+        }
+        fx
     }
 
     /// Antenna switching that had to wait, and switches that did not move.
@@ -1596,8 +1676,21 @@ impl Engine {
         if is_tx_key(key) {
             if value.as_bool() {
                 self.keyed_since.entry(key.to_string()).or_insert(now);
+                if let Some(radio) = keyed_radio(key) {
+                    self.released.remove(&format!("{radio}.tx.ptt"));
+                }
             } else {
                 self.keyed_since.remove(key);
+                if key.ends_with(".tx.ptt") {
+                    let r = Released {
+                        since: now,
+                        told: now,
+                        still_on: false,
+                        confirmed: false,
+                        warned: false,
+                    };
+                    self.released.insert(key.to_string(), r);
+                }
                 // PTT off stops everything.
                 let cw = key.replace(".tx.ptt", ".tx.cw");
                 if cw != key && self.state.get(&cw).is_some_and(Value::as_bool) {
@@ -1700,6 +1793,7 @@ impl Engine {
         if let Some(why) = self.refusal.take() {
             return Err(why);
         }
+        self.released.remove(&format!("{radio}.tx.ptt"));
         let until = self.cw_until.entry(radio.to_string()).or_insert(now);
         *until = until.max(now) + long * 1.1 + CW_PAUSE_MS;
         fx.push(Effect::Set {
@@ -1939,6 +2033,8 @@ impl Engine {
     pub fn continue_from(&mut self, old: &mut Engine) {
         self.band_spots = std::mem::take(&mut old.band_spots);
         self.antennas.continue_from(&mut old.antennas);
+        self.keyed_since = std::mem::take(&mut old.keyed_since);
+        self.released = std::mem::take(&mut old.released);
     }
 
     /// Another radio's PTT or TUNE key that is on, if any.
@@ -3725,6 +3821,43 @@ endpoints:
         cw_send(&mut e, "sdr", "E", 20_000.0).unwrap();
         e.tick(23_000.0);
         assert!(!on(&e));
+    }
+
+    #[test]
+    fn a_lost_ptt_off_is_sent_again_until_the_radio_stops() {
+        const PTT: &str = "radio.ftx1.tx.ptt";
+        let off = vec![(PTT.to_string(), Value::Bool(false))];
+        let mut e = cw_engine("");
+        e.set_external(PTT, Value::Bool(true), 0.0);
+        e.handle_state(PTT, Value::Bool(true), 100.0);
+        assert_eq!(sets(&e.set_external(PTT, Value::Bool(false), 5000.0)), off);
+        // An answer from before the release changes nothing yet.
+        e.handle_state(PTT, Value::Bool(true), 5050.0);
+        assert!(sets(&e.tick(5100.0)).is_empty());
+        for t in [5700.0, 6400.0, 7100.0] {
+            e.handle_state(PTT, Value::Bool(true), t - 10.0);
+            assert_eq!(sets(&e.tick(t)), off);
+            assert!(sets(&e.tick(t + 20.0)).is_empty());
+        }
+        e.handle_state(PTT, Value::Bool(false), 7200.0);
+        assert!(sets(&e.tick(9000.0)).is_empty());
+        // The hand microphone afterwards is nobody's business.
+        e.handle_state(PTT, Value::Bool(true), 9100.0);
+        assert!(sets(&e.tick(12_000.0)).is_empty());
+        // Also if the radio confirmed at once and reports only changes.
+        e.set_external(PTT, Value::Bool(false), 12_100.0);
+        e.handle_state(PTT, Value::Bool(false), 12_150.0);
+        e.tick(12_500.0);
+        e.handle_state(PTT, Value::Bool(true), 12_600.0);
+        assert!(sets(&e.tick(12_900.0)).is_empty());
+        // Nor is a new transmission of our own.
+        e.set_external(PTT, Value::Bool(false), 13_000.0);
+        e.set_external(PTT, Value::Bool(true), 13_100.0);
+        e.handle_state(PTT, Value::Bool(true), 13_200.0);
+        assert!(sets(&e.tick(20_000.0)).is_empty());
+        // When ShackHub ends, nothing stays on.
+        assert_eq!(sets(&e.unkey_all(21_000.0)), off);
+        assert!(sets(&e.unkey_all(21_100.0)).is_empty());
     }
 
     #[test]
