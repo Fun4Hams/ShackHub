@@ -28,7 +28,9 @@ pub fn coalesce(cmds: impl IntoIterator<Item = EndpointCmd>) -> Batch {
     for c in cmds {
         match c {
             EndpointCmd::Set { key, value } => {
-                let each = key.ends_with(".cw.send") || key.ends_with(".tx.cw");
+                let each = key.ends_with(".cw.send")
+                    || key.ends_with(".cw.wake")
+                    || key.ends_with(".tx.cw");
                 match place.get(&key).filter(|_| !each) {
                     Some(i) => sets[*i].1 = value,
                     None => {

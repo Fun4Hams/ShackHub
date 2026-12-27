@@ -214,6 +214,7 @@ async fn client(socket: TcpStream, band: &'static [f32], radio: &'static Radio) 
                         "iq_start" => { on = true; tick.reset(); continue }
                         "iq_stop" => { on = false; continue }
                         "cw_macros_speed" => {
+                            println!("CW: speed {args}");
                             wpm = args.parse().unwrap_or(wpm);
                             format!("{c};")
                         }
