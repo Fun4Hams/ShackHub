@@ -66,6 +66,7 @@ use shackhub_core::config::{
     Endpoint, Feedback, LogFormat, Mapping, Memory, Profile, PskReporter, Qrz, Role, Station,
     Surface, User,
 };
+use shackhub_core::cw_keyer;
 use shackhub_core::dxcluster::NewSpot;
 use shackhub_core::engine::PanelInput;
 use shackhub_core::panel::Rights;
@@ -2120,9 +2121,13 @@ async fn set_state(
     Path(key): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response, StatusCode> {
-    let value = json_to_value(&body).ok_or(StatusCode::BAD_REQUEST)?;
+    let value = match &body {
+        // As it is: a serial number keeps its zeros.
+        serde_json::Value::String(s) if cw_keyer::sender(&key).is_some() => Value::Text(s.clone()),
+        _ => json_to_value(&body).ok_or(StatusCode::BAD_REQUEST)?,
+    };
     // Letting go of PTT is always allowed; keying needs the TX right.
-    if shackhub_core::engine::is_tx_key(&key) && value.as_bool() && !who.tx {
+    if cw_keyer::would_transmit(&key, &value) && !who.tx {
         return Err(StatusCode::FORBIDDEN);
     }
     let done = api

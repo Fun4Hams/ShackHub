@@ -591,6 +591,12 @@ impl TciCodec {
             "mute" => Some(format!("MUTE:{};", b(value))),
             "tx.ptt" => Some(format!("TRX:0,{};", b(value))),
             "tx.tune" => Some(format!("TUNE:0,{};", b(value))),
+            "cw.send" => {
+                let text = crate::cw_keyer::for_tci(&value.to_string());
+                (!text.is_empty()).then(|| format!("cw_macros:0,{text};"))
+            }
+            // Text is on its way already; this can only stop it.
+            "tx.cw" => (!value.as_bool()).then(|| "cw_macros_stop;".into()),
             "tx.drive" | "tx.tune_drive" => {
                 let cmd = if k == "tx.drive" {
                     "DRIVE"
@@ -737,6 +743,21 @@ mod tests {
         let out = c.decode("tx_sensors:0,-5.1,47.5,52.2,1.6;rx_smeter:0,0,-72;");
         assert!(out.contains(&("radio.sdr.tx.meter.swr".into(), Value::Number(1.6))));
         assert!(out.contains(&("radio.sdr.rx1.meter.s".into(), Value::Number(-72.0))));
+    }
+
+    #[test]
+    fn cw_text() {
+        let c = TciCodec::new("sdr");
+        let e = |k: &str, v: Value| c.encode(k, &v);
+        assert_eq!(
+            e("radio.sdr.cw.send", Value::Text("tu, 73;TRX:0".into())).unwrap(),
+            "cw_macros:0,TU~ 73TRX0;"
+        );
+        assert_eq!(
+            e("radio.sdr.tx.cw", Value::Bool(false)).unwrap(),
+            "cw_macros_stop;"
+        );
+        assert_eq!(e("radio.sdr.tx.cw", Value::Bool(true)), None);
     }
 
     #[test]

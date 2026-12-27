@@ -9,10 +9,11 @@
 use crate::antenna_lock::{Lock, Verdict};
 use crate::config::mode_family;
 use crate::config::{
-    Action, ButtonMode, Control, Endpoint, Feedback, Input, Mapping, MqttBridge, PanelControlType,
-    PressType, Profile, Surface, Surfaces,
+    Action, ButtonMode, Control, Endpoint, Feedback, Input, KenwoodDialect, Mapping, MqttBridge,
+    PanelControlType, PressType, Profile, Surface, Surfaces,
 };
 use crate::curve::{Takeover, TakeoverState};
+use crate::cw_keyer;
 #[cfg(test)]
 use crate::encoder::StepRange;
 use crate::encoder::{snap, AccelerationConfig, Accelerator, RelativeDecoder};
@@ -148,6 +149,8 @@ pub struct Engine {
     bridges: Vec<BridgeRt>,
     /// PTT/TUNE keys the bridge keyed, and since when.
     keyed_since: HashMap<String, f64>,
+    /// When a radio (`radio.x`) will have sent its CW text.
+    cw_until: HashMap<String, f64>,
     /// False while an input runs that may not key a transmitter.
     tx_allowed: bool,
     /// Something was refused because of that.
@@ -253,14 +256,23 @@ pub fn band_of(hz: f64) -> &'static str {
 
 /// A key that keys the transmitter (PTT or tune).
 pub fn is_tx_key(key: &str) -> bool {
-    key.starts_with("radio.") && (key.ends_with(".tx.ptt") || key.ends_with(".tx.tune"))
+    key.starts_with("radio.")
+        && [".tx.ptt", ".tx.tune", ".tx.cw"]
+            .iter()
+            .any(|end| key.ends_with(end))
 }
+
+/// A radio that stops transmitting for this long has sent its CW text.
+const CW_PAUSE_MS: f64 = 1500.0;
+/// So much later than expected something is wrong.
+const CW_LATE_MS: f64 = 20_000.0;
 
 /// `radio.x` for a key that keys its transmitter.
 fn keyed_radio(key: &str) -> Option<&str> {
     let radio = key
         .strip_suffix(".tx.ptt")
-        .or(key.strip_suffix(".tx.tune"))?;
+        .or(key.strip_suffix(".tx.tune"))
+        .or(key.strip_suffix(".tx.cw"))?;
     is_tx_key(key).then_some(radio)
 }
 
@@ -365,6 +377,7 @@ impl Engine {
         Self {
             bridges,
             keyed_since: HashMap::new(),
+            cw_until: HashMap::new(),
             tx_allowed: true,
             tx_refused: false,
             tx_untouched: false,
@@ -637,7 +650,11 @@ impl Engine {
     /// only asked for them while transmitting, so the last reading would stay
     /// on every display. An answer still on its way is held back like an echo.
     fn rest_tx_meters(&mut self, tx_key: &str, now: f64, fx: &mut Vec<Effect>) {
-        let Some(tx) = tx_key.strip_suffix("ptt").or(tx_key.strip_suffix("tune")) else {
+        let Some(tx) = tx_key
+            .strip_suffix("ptt")
+            .or(tx_key.strip_suffix("tune"))
+            .or(tx_key.strip_suffix("cw"))
+        else {
             return;
         };
         let on = |k: &str| {
@@ -645,7 +662,7 @@ impl Engine {
                 .get(&format!("{tx}{k}"))
                 .is_some_and(Value::as_bool)
         };
-        if on("ptt") || on("tune") {
+        if on("ptt") || on("tune") || on("cw") {
             return;
         }
         for (meter, rest) in [("power", 0.0), ("power_peak", 0.0), ("swr", 1.0)] {
@@ -675,6 +692,13 @@ impl Engine {
         }
         if is_tx_key(key) && !self.state.get(key).is_some_and(Value::as_bool) {
             self.keyed_since.remove(key);
+            // The radio is done with its CW text, or pauses only.
+            if let Some(until) = key
+                .strip_suffix(".tx.ptt")
+                .and_then(|r| self.cw_until.get_mut(r))
+            {
+                *until = until.min(now + CW_PAUSE_MS);
+            }
             if let Some(radio) = keyed_radio(key).filter(|r| !self.radio_transmits(r)) {
                 self.antennas.quiet(radio, now);
             }
@@ -935,6 +959,7 @@ impl Engine {
     pub fn tick(&mut self, now: f64) -> Vec<Effect> {
         let mut fx = Vec::new();
         self.tick_safety(now, &mut fx);
+        self.tick_cw(now, &mut fx);
         self.tick_antennas(now, &mut fx);
         self.tick_bridges(now, &mut fx);
         self.set_late_filters(now, &mut fx);
@@ -1011,7 +1036,7 @@ impl Engine {
     fn antenna_reported(&mut self, key: &str, known: bool, now: f64, fx: &mut Vec<Effect>) {
         let radios = self.antennas.reported(key, known, now, &self.state);
         for radio in radios {
-            for k in ["ptt", "tune"] {
+            for k in ["ptt", "tune", "cw"] {
                 let k = format!("{radio}.tx.{k}");
                 if self.keyed_since.contains_key(&k) {
                     fx.push(Effect::Log(format!(
@@ -1511,6 +1536,10 @@ impl Engine {
             self.recall(rx, &value.to_string(), now, fx);
             return;
         }
+        if let Some(radio) = cw_keyer::sender(key) {
+            self.send_cw(radio, &value.to_string(), now, fx);
+            return;
+        }
         if self.tx_untouched && is_tx_key(key) {
             return;
         }
@@ -1569,6 +1598,14 @@ impl Engine {
                 self.keyed_since.entry(key.to_string()).or_insert(now);
             } else {
                 self.keyed_since.remove(key);
+                // PTT off stops everything.
+                let cw = key.replace(".tx.ptt", ".tx.cw");
+                if cw != key && self.state.get(&cw).is_some_and(Value::as_bool) {
+                    self.set_key(&cw, Value::Bool(false), now, fx);
+                }
+                if let Some(radio) = key.strip_suffix(".tx.cw") {
+                    self.cw_until.remove(radio);
+                }
             }
         }
         self.local_set_ms.insert(key.to_string(), now);
@@ -1596,6 +1633,116 @@ impl Engine {
         self.show_locks(now, fx);
         if changed {
             self.state_changed(key, now, fx);
+        }
+    }
+
+    /// Have a radio send text in CW, if it may transmit now. `{mycall}` is
+    /// the callsign of the station, `{var.x}` the value of a key.
+    fn send_cw(&mut self, radio: &str, text: &str, now: f64, fx: &mut Vec<Effect>) {
+        if self.tx_untouched {
+            return;
+        }
+        if !self.tx_allowed {
+            self.tx_refused = true;
+            return;
+        }
+        self.refusal = None;
+        if let Err(why) = self.try_send_cw(radio, text, now, fx) {
+            fx.push(Effect::Log(format!("CW not sent: {why}")));
+            self.refusal = Some(why);
+        }
+    }
+
+    fn try_send_cw(
+        &mut self,
+        radio: &str,
+        text: &str,
+        now: f64,
+        fx: &mut Vec<Effect>,
+    ) -> Result<(), String> {
+        let name = radio.strip_prefix("radio.").unwrap_or(radio);
+        let (longest, queues, speed) = match self.profile.endpoints.get(name) {
+            Some(Endpoint::Tci { .. }) => (cw_keyer::LONGEST, true, "cw.macro_speed"),
+            Some(Endpoint::Kenwood {
+                dialect: KenwoodDialect::Yaesu,
+                ..
+            }) => (cw_keyer::LONGEST_YAESU, false, "cw.speed"),
+            _ => return Err(format!("ShackHub cannot send CW text with {name}")),
+        };
+        let mut text = text.to_string();
+        if text.contains("{mycall}") {
+            let call = self.profile.station.as_ref().map(|s| s.call.as_str());
+            let call = call.filter(|c| !c.is_empty());
+            text = text.replace("{mycall}", call.ok_or("set your callsign first")?);
+        }
+        let text = cw_keyer::clean(&render_template(&text, &self.state));
+        if text.is_empty() {
+            return Err("there is nothing to send".into());
+        }
+        if text.len() > longest {
+            return Err(format!("{name} takes at most {longest} characters at once"));
+        }
+        let get = |k: &str| self.state.get(&format!("{radio}.{k}"));
+        if let Some(mode) = get("rx1.mode").map(|m| m.to_string()) {
+            if mode_family(&mode) != "CW" {
+                return Err(format!("{name} is in {mode}, not in CW"));
+            }
+        }
+        let on = format!("{radio}.tx.cw");
+        let sending = self.state.get(&on).is_some_and(Value::as_bool);
+        if sending && !queues {
+            return Err(format!("{name} is still sending"));
+        }
+        let wpm = get(speed).and_then(Value::as_f64).filter(|n| *n > 0.0);
+        let long = cw_keyer::duration_ms(&text, wpm.unwrap_or(12.0));
+        // The same checks as for PTT.
+        self.set_key(&on, Value::Bool(true), now, fx);
+        if let Some(why) = self.refusal.take() {
+            return Err(why);
+        }
+        let until = self.cw_until.entry(radio.to_string()).or_insert(now);
+        *until = until.max(now) + long * 1.1 + CW_PAUSE_MS;
+        fx.push(Effect::Set {
+            endpoint: name.to_string(),
+            key: format!("{radio}.cw.send"),
+            value: Value::Text(text),
+        });
+        Ok(())
+    }
+
+    /// Radios do not say when their text is out, only when they stop
+    /// transmitting; some not even that.
+    fn tick_cw(&mut self, now: f64, fx: &mut Vec<Effect>) {
+        let over: Vec<(String, f64)> = self
+            .cw_until
+            .iter()
+            .filter(|(_, t)| now >= **t)
+            .map(|(r, t)| (r.clone(), now - t))
+            .collect();
+        for (radio, late) in over {
+            let on = |k: &str| {
+                self.state
+                    .get(&format!("{radio}.tx.{k}"))
+                    .is_some_and(Value::as_bool)
+            };
+            let key = format!("{radio}.tx.cw");
+            if on("ptt") {
+                if late > CW_LATE_MS {
+                    fx.push(Effect::Log(format!(
+                        "safety: {radio} should have sent its CW text by now, stopped"
+                    )));
+                    self.set_key(&key, Value::Bool(false), now, fx);
+                }
+                continue;
+            }
+            self.cw_until.remove(&radio);
+            if self.state.set(&key, Value::Bool(false)) {
+                fx.push(Effect::Local {
+                    key: key.clone(),
+                    value: Value::Bool(false),
+                });
+                self.state_changed(&key, now, fx);
+            }
         }
     }
 
@@ -1661,7 +1808,7 @@ impl Engine {
 
     /// The same for the radio itself, e.g. `radio.sdr`.
     pub(crate) fn radio_transmits(&self, radio: &str) -> bool {
-        ["ptt", "tune"].iter().any(|k| {
+        ["ptt", "tune", "cw"].iter().any(|k| {
             self.state
                 .get(&format!("{radio}.tx.{k}"))
                 .is_some_and(Value::as_bool)
@@ -3517,5 +3664,151 @@ automations:
         e.handle_state(ptt, Value::Bool(true), 5000.0);
         e.handle_state(pwr, Value::Number(50.0), 5100.0);
         assert_eq!(e.state.get(pwr), Some(&Value::Number(50.0)));
+    }
+
+    fn cw_engine(more: &str) -> Engine {
+        let yaml = format!(
+            r#"
+version: 1
+station: {{ call: DL1ABC, grid: JN58 }}
+endpoints:
+  sdr: {{ kind: tci, url: "ws://127.0.0.1:50001" }}
+  ftx1: {{ kind: kenwood, dialect: yaesu, address: "127.0.0.1:1" }}
+  rig: {{ kind: rigctld, address: "127.0.0.1:4532" }}
+{more}"#
+        );
+        let mut e = Engine::new(Profile::from_yaml(&yaml).unwrap());
+        for r in ["sdr", "ftx1", "rig"] {
+            e.handle_state(
+                &format!("radio.{r}.rx1.mode"),
+                Value::Text("CWU".into()),
+                0.0,
+            );
+        }
+        e
+    }
+
+    fn cw_send(e: &mut Engine, radio: &str, text: &str, now: f64) -> Result<Vec<String>, String> {
+        let key = format!("radio.{radio}.cw.send");
+        let fx = e.set_external(&key, Value::Text(text.into()), now);
+        match e.take_refusal() {
+            Some(why) => {
+                assert!(sets(&fx).iter().all(|(k, _)| *k != key), "{fx:?}");
+                Err(why)
+            }
+            None => Ok(sets(&fx).iter().map(|(k, v)| format!("{k}={v}")).collect()),
+        }
+    }
+
+    #[test]
+    fn cw_text_is_sent_and_ends() {
+        let mut e = cw_engine("");
+        let on = |e: &Engine| e.state().get("radio.sdr.tx.cw").unwrap().as_bool();
+        e.handle_state("radio.sdr.cw.macro_speed", Value::Number(24.0), 0.0);
+        assert_eq!(
+            cw_send(&mut e, "sdr", "cq de {mycall} k", 0.0).unwrap(),
+            ["radio.sdr.tx.cw=ON", "radio.sdr.cw.send=CQ DE DL1ABC K"]
+        );
+        e.handle_state("radio.sdr.tx.ptt", Value::Bool(true), 200.0);
+        // More is queued.
+        assert!(cw_send(&mut e, "sdr", "TEST", 1000.0).is_ok());
+        e.tick(5000.0);
+        assert!(on(&e));
+        // The radio is done.
+        e.handle_state("radio.sdr.tx.ptt", Value::Bool(false), 9000.0);
+        e.tick(9100.0);
+        assert!(on(&e));
+        let fx = e.tick(10_600.0);
+        assert!(!on(&e));
+        assert!(sets(&fx).is_empty(), "no stop for what has ended: {fx:?}");
+        // One that never says that it transmits.
+        cw_send(&mut e, "sdr", "E", 20_000.0).unwrap();
+        e.tick(23_000.0);
+        assert!(!on(&e));
+    }
+
+    #[test]
+    fn cw_text_stops() {
+        let mut e = cw_engine("safety: { ptt_timeout_s: 30 }\n");
+        let stop = [("radio.sdr.tx.cw".to_string(), Value::Bool(false))];
+        let long = "CQ CQ CQ DE DL1ABC DL1ABC DL1ABC ".repeat(4);
+        cw_send(&mut e, "sdr", &long, 0.0).unwrap();
+        let fx = e.set_external("radio.sdr.tx.cw", Value::Bool(false), 100.0);
+        assert_eq!(sets(&fx), stop);
+        // PTT off stops it too.
+        cw_send(&mut e, "sdr", &long, 1000.0).unwrap();
+        let fx = e.set_external("radio.sdr.tx.ptt", Value::Bool(false), 1100.0);
+        assert!(sets(&fx).contains(&stop[0]), "{fx:?}");
+        // The PTT timeout holds for CW.
+        cw_send(&mut e, "sdr", &long, 2000.0).unwrap();
+        e.handle_state("radio.sdr.tx.ptt", Value::Bool(true), 2100.0);
+        assert!(sets(&e.tick(31_000.0)).is_empty());
+        assert!(sets(&e.tick(32_100.0)).contains(&stop[0]));
+    }
+
+    #[test]
+    fn a_radio_that_stays_on_after_its_cw_text_is_stopped() {
+        let mut e = cw_engine("");
+        cw_send(&mut e, "sdr", "TU", 0.0).unwrap();
+        e.handle_state("radio.sdr.tx.ptt", Value::Bool(true), 100.0);
+        assert!(sets(&e.tick(10_000.0)).is_empty());
+        let fx = e.tick(40_000.0);
+        assert_eq!(sets(&fx)[0].0, "radio.sdr.tx.cw");
+        assert_eq!(sets(&fx)[0].1, Value::Bool(false));
+    }
+
+    #[test]
+    fn cw_text_is_refused() {
+        let mut e = cw_engine("safety: { interlock: true }\n");
+        let no = |e: &mut Engine, radio: &str, text: &str, why: &str| {
+            let got = cw_send(e, radio, text, 0.0).unwrap_err();
+            assert!(got.contains(why), "{got}");
+        };
+        no(&mut e, "rig", "CQ", "cannot send CW");
+        no(&mut e, "sdr", " ; ", "nothing to send");
+        no(&mut e, "sdr", &"CQ ".repeat(80), "at most 200");
+        no(&mut e, "ftx1", &"CQ ".repeat(20), "at most 50");
+        e.handle_state("radio.sdr.rx1.mode", Value::Text("USB".into()), 0.0);
+        no(&mut e, "sdr", "CQ", "not in CW");
+        // A Yaesu would begin again from the start.
+        cw_send(&mut e, "ftx1", "CQ", 0.0).unwrap();
+        no(&mut e, "ftx1", "CQ", "still sending");
+        // It transmits, so nobody else may.
+        e.handle_state("radio.sdr.rx1.mode", Value::Text("CWL".into()), 0.0);
+        no(&mut e, "sdr", "CQ", "interlock");
+        let ((), refused) = e.with_tx_right(false, |e| {
+            let fx = e.set_external("radio.sdr.cw.send", Value::Text("CQ".into()), 90_000.0);
+            assert!(sets(&fx).is_empty());
+        });
+        assert!(refused);
+    }
+
+    #[test]
+    fn a_button_sends_and_stops_cw() {
+        let mut e = cw_engine(
+            r#"
+surfaces:
+  c: { kind: midi, port: X, profile: xtouch-one }
+mappings:
+  - input: { surface: c, note: 1 }
+    control: { kind: button }
+    action: { set: { key: radio.sdr.cw.send, value: "CQ DE {mycall} K" } }
+  - input: { surface: c, note: 2 }
+    control: { kind: button }
+    action: { set: { key: radio.sdr.tx.cw, value: "false" } }
+"#,
+        );
+        let mut press = |n: u8, now: f64| {
+            let mut fx = e.handle_midi("c", &note(n, true), now);
+            fx.extend(e.handle_midi("c", &note(n, false), now + 50.0));
+            sets(&fx)
+        };
+        let sent = press(1, 0.0);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[1].1, Value::Text("CQ DE DL1ABC K".into()));
+        assert_eq!(
+            press(2, 500.0),
+            [("radio.sdr.tx.cw".to_string(), Value::Bool(false))]
+        );
     }
 }

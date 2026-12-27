@@ -120,7 +120,7 @@ fn full(key: &str, state: &StateStore) -> String {
 }
 
 fn transmits(radio: &str, state: &StateStore) -> bool {
-    ["ptt", "tune"].iter().any(|k| {
+    ["ptt", "tune", "cw"].iter().any(|k| {
         state
             .get(&format!("{radio}.tx.{k}"))
             .is_some_and(Value::as_bool)

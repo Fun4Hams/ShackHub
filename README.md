@@ -732,6 +732,7 @@ changes until you press **Save**.
   [Receive audio](#receive-audio).
 - **CW skimmer:** who sends CW on the band, see [CW skimmer](#cw-skimmer).
 - **RTTY skimmer:** the same for RTTY, see [RTTY skimmer](#rtty-skimmer).
+- **CW sending:** text and stored messages in CW, see [CW sending](#cw-sending).
 - **FT8 decodes:** what stations send in FT8 and FT4, see [FT8 and FT4](#ft8-and-ft4).
 - **Microphone:** talk through the browser, see
   [Transmit audio](#transmit-audio).
@@ -786,7 +787,8 @@ same page too.
 
 - **A callsign appears** when it was read twice and came after DE, CQ, TEST or the like.
   That takes 10 to 30 seconds, and keeps most wrong ones out. A callsign can still be
-  wrong, so listen before you call. It goes away after three minutes of silence.
+  wrong, so listen before you call. It goes away after three minutes of silence. **Clear**
+  empties the list, and whoever still sends comes back.
 - **It covers** the CW parts of the bands from 160 m to 70 cm, as far as the radio sends
   them: with 192 kHz that is all of it on most bands.
 - **It runs** only while a page has it on, in one thread. If the computer is too slow, the
@@ -796,6 +798,45 @@ same page too.
 
 To try it without a radio, start `cargo run --release --example cw_band` and add a TCI radio
 with the address `ws://127.0.0.1:50992`.
+
+### CW sending
+
+Send text and stored messages in CW. The radio or its software makes the code, so the
+connection to ShackHub does not affect the timing. It works with radios connected over TCI, such as Thetis from
+version 2.10.3.13, and with the Yaesu FTX-1.
+
+1. Add **CW sending** to a panel: **Panels → Edit**, it is in the list.
+2. Set the radio to CW, with break-in on.
+3. Click a message, or type a text and press Enter.
+
+![Sending CW, with a station picked from the CW skimmer](docs/images/panel-cw-sending.png)
+
+- **Stop** ends it at once. So does Escape, and PTT off.
+- **Messages** can be changed in the panel editor, one in each line, such as
+  `CQ = CQ CQ DE {mycall} {mycall} K`. `{mycall}` is your callsign from the profile, `{call}`
+  and `{rst}` are what is typed in the panel. While something in the control has the focus,
+  F1 to F12 send the first twelve.
+- **A click in the CW skimmer** on the same panel fills in the callsign, here and in **Log
+  QSO**. **Log QSO…** opens the log form with callsign and report.
+- **It is transmitting:** it needs the right to transmit, and antenna lock, interlock and PTT
+  timeout hold for it as they do for PTT. A radio that is not in CW gets no text.
+- **Thetis** keys the radio from its PC, as from its own CWX window. If the code sounds wrong,
+  send the same text from CWX: if that is wrong too, the cause is not ShackHub. With a Hermes
+  Lite 2, dits and dahs can run together if **TX Latency** (Thetis setup, **HL2 Options**) is
+  too high: at 30 WPM, up to 10 ms was fine and the usual 20 ms was not.
+- **FTX-1:** a text has at most 50 characters and goes through text memory 5, whose content
+  is overwritten. The next text has to wait until the last one is sent.
+
+A button on a controller sends a message too:
+
+```yaml
+- input: { surface: xtouch, control: f1 }
+  control: { kind: button }
+  action: { set: { key: radio.sdr.cw.send, value: "CQ CQ DE {mycall} K" } }
+- input: { surface: xtouch, control: f2 }
+  control: { kind: button }
+  action: { set: { key: radio.sdr.tx.cw, value: "false" } }   # stop
+```
 
 ### RTTY skimmer
 

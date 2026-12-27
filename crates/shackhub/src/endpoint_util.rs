@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 /// Commands after coalescing: newest value per key (in order of first
-/// appearance), then raw commands in order.
+/// appearance), then raw commands in order. CW text and its stop are all
+/// kept, in order.
 #[derive(Debug, Default)]
 pub struct Batch {
     pub sets: Vec<(String, Value)>,
@@ -21,16 +22,20 @@ impl Batch {
 }
 
 pub fn coalesce(cmds: impl IntoIterator<Item = EndpointCmd>) -> Batch {
-    let mut order: Vec<String> = Vec::new();
-    let mut latest: HashMap<String, Value> = HashMap::new();
+    let mut sets: Vec<(String, Value)> = Vec::new();
+    let mut place: HashMap<String, usize> = HashMap::new();
     let mut raws = Vec::new();
     for c in cmds {
         match c {
             EndpointCmd::Set { key, value } => {
-                if !latest.contains_key(&key) {
-                    order.push(key.clone());
+                let each = key.ends_with(".cw.send") || key.ends_with(".tx.cw");
+                match place.get(&key).filter(|_| !each) {
+                    Some(i) => sets[*i].1 = value,
+                    None => {
+                        place.insert(key.clone(), sets.len());
+                        sets.push((key, value));
+                    }
                 }
-                latest.insert(key, value);
             }
             EndpointCmd::Raw(r) => raws.push(r),
             // Not used by the radio endpoints.
@@ -42,13 +47,6 @@ pub fn coalesce(cmds: impl IntoIterator<Item = EndpointCmd>) -> Batch {
             | EndpointCmd::Talk(_) => {}
         }
     }
-    let sets = order
-        .into_iter()
-        .map(|k| {
-            let v = latest.remove(&k).expect("key present");
-            (k, v)
-        })
-        .collect();
     Batch { sets, raws }
 }
 
@@ -193,6 +191,28 @@ mod tests {
                 (".POWER".into(), Value::Bool(false)),
                 (".ENERGY.Power".into(), Value::Number(12.0))
             ]
+        );
+    }
+
+    #[test]
+    fn all_cw_text_is_kept() {
+        let set = |k: &str, v: Value| EndpointCmd::Set {
+            key: format!("radio.a.{k}"),
+            value: v,
+        };
+        let text = |s: &str| Value::Text(s.into());
+        let b = coalesce([
+            set("tx.cw", Value::Bool(true)),
+            set("cw.send", text("CQ")),
+            set("volume", Value::Number(0.1)),
+            set("tx.cw", Value::Bool(false)),
+            set("cw.send", text("TEST")),
+            set("volume", Value::Number(0.2)),
+        ]);
+        let all: Vec<String> = b.sets.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        assert_eq!(
+            all.join(" "),
+            "radio.a.tx.cw=ON radio.a.cw.send=CQ radio.a.volume=0.2 radio.a.tx.cw=OFF radio.a.cw.send=TEST"
         );
     }
 }

@@ -123,6 +123,13 @@ const panelEditor = (() => {
       const more = each || talks.length < 2 ? "" : ` ${r.slice(6)}`;
       ready.push(["Microphone" + more, { type: "microphone", size: [3, 1], label: "Microphone" + more }, null, { key: `${r}.tx.ptt` }]);
     }
+    // Radios that take text to send in CW.
+    const keys = radios().filter((r) => { const x = app.profile.endpoints[r]; return x.kind === "tci" || (x.kind === "kenwood" && x.dialect === "yaesu"); });
+    const any = keys.length === radios().length;
+    for (const r of any && keys.length ? [R] : keys.map((r) => "radio." + r)) {
+      const more = any || keys.length < 2 ? "" : ` ${r.slice(6)}`;
+      ready.push(["CW sending" + more, { type: "cw_keyer", size: [6, 4], label: "CW" + more }, null, { key: `${r}.tx.cw` }]);
+    }
     // Radios that report to Wavelog can log there too; other logging programs
     // take QSOs from any radio.
     const programs = endpointsOf("logger").some((l) => app.profile.endpoints[l].send_to);
@@ -695,6 +702,16 @@ const panelEditor = (() => {
       s.append(field("Sound", pick, "Automatic: Opus over the network if the browser has it, uncompressed on this computer"));
     }
 
+    if (c.type === "cw_keyer") {
+      const t = el("textarea");
+      Object.assign(t, { rows: 8, spellcheck: false, value: (c.messages?.length ? c.messages : panels.cwMessages).map((m) => `${m.name} = ${m.text}`).join("\n") });
+      t.addEventListener("change", () => edit("messages", () => {
+        const list = t.value.split("\n").map((x) => x.match(/^\s*([^=]*?)\s*=\s*(.*?)\s*$/)).filter((m) => m && m[1] && m[2]).map(([, name, text]) => ({ name, text }));
+        setOr(c, "messages", list.length ? list : undefined);
+      }));
+      s.append(field("Messages", t, "One in each line: name = text. {mycall} is your callsign, {call} and {rst} are typed in the panel. The first twelve are on F1 to F12."));
+    }
+
     if (["spectrum", "cw_skimmer", "rtty_skimmer"].includes(c.type)) {
       const m = el("input");
       m.type = "checkbox";
@@ -821,7 +838,7 @@ const panelEditor = (() => {
       // Refreshing the sheet on leaving the field keeps `f` up to date.
       const i = text(now, set, { list: "key-list", spellcheck: false, placeholder: c.type === "display" ? "key, or text with {key}" : "key" });
       i.addEventListener("change", resheet);
-      if (typed) s.append(field(c.type === "audio" ? "Which receiver it plays" : ["ft8", "cw_skimmer", "rtty_skimmer"].includes(c.type) ? "Which receiver it decodes" : ["microphone", "log_qso", "send_spot"].includes(c.type) ? "Which radio it is for" : ask ? "Key" : what, i, ["audio", "ft8", "cw_skimmer", "rtty_skimmer"].includes(c.type) ? "Any key of that receiver, like radio.….rx1.vfo.a.freq" : ["microphone", "log_qso", "send_spot"].includes(c.type) ? "Any key of that radio, like radio.….tx.ptt" : c.type === "display" ? "For example: {radio.….rx1.band} {radio.….rx1.mode}" : ask ? "A key from the State or Commands tab" : ""));
+      if (typed) s.append(field(c.type === "audio" ? "Which receiver it plays" : ["ft8", "cw_skimmer", "rtty_skimmer"].includes(c.type) ? "Which receiver it decodes" : ["microphone", "log_qso", "send_spot", "cw_keyer"].includes(c.type) ? "Which radio it is for" : ask ? "Key" : what, i, ["audio", "ft8", "cw_skimmer", "rtty_skimmer"].includes(c.type) ? "Any key of that receiver, like radio.….rx1.vfo.a.freq" : ["microphone", "log_qso", "send_spot", "cw_keyer"].includes(c.type) ? "Any key of that radio, like radio.….tx.ptt" : c.type === "display" ? "For example: {radio.….rx1.band} {radio.….rx1.mode}" : ask ? "A key from the State or Commands tab" : ""));
       if (["led", "button"].includes(c.type)) {
         const lit = text(f?.output.led?.on_when, (v) => edit("lit", () => {
           let g = showOf(id)[0];
@@ -863,7 +880,7 @@ const panelEditor = (() => {
     spectrum: "waterfall panorama dx cluster spots", band_map: "band plan", audio: "sound listen speaker receive", microphone: "mic transmit audio sound talk",
     memories: "memory channels stored", rotator: "antenna compass azimuth", antenna_switch: "matrix", analog_meter: "needle s-meter swr power",
     meter: "bar s-meter swr power", frequency: "vfo tune dial mhz", selector: "choice list", knob: "dial encoder", fader: "slider", led: "light lamp", display: "text",
-    log_qso: "wavelog logbook n1mm contact", send_spot: "dx cluster", ft8: "ft4 digital decoder wsjt-x jtdx skimmer", cw_skimmer: "morse telegraphy decoder cq", rtty_skimmer: "fsk teletype baudot decoder digital cq",
+    cw_keyer: "morse telegraphy keyer macros transmit text", log_qso: "wavelog logbook n1mm contact", send_spot: "dx cluster", ft8: "ft4 digital decoder wsjt-x jtdx skimmer", cw_skimmer: "morse telegraphy decoder cq", rtty_skimmer: "fsk teletype baudot decoder digital cq",
   };
   const wordsOf = ([title, c, map, show]) => {
     const keys = [...Object.values(map?.[1] || {}).map((v) => (typeof v === "string" ? v : v?.key)), show?.key];

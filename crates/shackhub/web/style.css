@@ -446,6 +446,24 @@ dialog.voice p { min-height: 20px; margin: 14px 0; }
 .pc-qso .pc-actions button, .pc-qso .pc-actions a { padding: 5px 12px; font-size: 14px; }
 .pc-qso .pc-actions a { color: inherit; }
 .pc-qso .hidden { display: none; }
+dialog.qsos .pc-qso { min-height: 330px; margin-bottom: 12px; }
+.pc-keyer { gap: 8px; }
+.pc-keyer .cw-air { visibility: hidden; margin-left: auto; padding: 1px 8px; border-radius: 4px; background: #d92d2d; color: #fff; font-size: 12px; }
+.pc-keyer.on .cw-air { visibility: visible; }
+.cw-row1, .cw-line { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: flex-end; }
+.pc-keyer label { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 11px; color: var(--muted); }
+.pc-keyer input { width: 100%; min-width: 0; padding: 5px 8px; font-size: 14px; user-select: text; -webkit-user-select: text; }
+.pc-keyer .cw-call input, .pc-keyer .cw-text input { font-family: var(--mono); text-transform: uppercase; }
+.pc-keyer .cw-call { flex: 1 1 110px; max-width: 200px; }
+.pc-keyer .cw-call input { font-weight: 700; font-size: 16px; }
+.pc-keyer .cw-rst, .pc-keyer .cw-wpm { width: 64px; }
+.pc-keyer .cw-text { flex: 1 1 160px; }
+.pc-keyer button { padding: 6px 12px; font-size: 14px; }
+.pc-keyer .danger { margin-left: auto; min-width: 84px; }
+.pc-keyer.on .danger { background: #d92d2d; border-color: #d92d2d; color: #fff; }
+.cw-messages { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
+.cw-messages button { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; white-space: nowrap; overflow: hidden; }
+.cw-messages small { color: var(--muted); font-size: 11px; }
 @container (max-width: 420px) {
   .q-rows .q-call { grid-column: span 6; }
   .q-rows .q-rst_sent, .q-rows .q-rst_rcvd { grid-column: span 3; }
