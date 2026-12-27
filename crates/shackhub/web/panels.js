@@ -541,6 +541,15 @@ const panels = (() => {
     };
   }
 
+  // Edges of the filter beside the frequency, in Hz. In CW the frequency is
+  // where the signal is, but Thetis gives the edges as tones: -850 to -350.
+  function heardAt(low, high, mode, pitch) {
+    const middle = (low + high) / 2;
+    if (!/^CW/i.test(mode ?? "") || !(Math.abs(middle) >= 300)) return [low, high];
+    const tone = pitch > 0 && low < Math.sign(middle) * pitch && Math.sign(middle) * pitch < high ? Math.sign(middle) * pitch : middle;
+    return [low - tone, high - tone];
+  }
+
   // The band the radio is on, with its segments: click or tap to tune.
   const USES = { cw: "CW", digital: "Digital", all: "All modes", beacon: "Beacons", satellite: "Satellite", fm: "FM" };
   const mhz = (khz) => (khz / 1000).toFixed(khz % 1 ? 4 : 3);
@@ -813,7 +822,8 @@ const panels = (() => {
       if (!on) return;
       needle.style.left = part(at) + "%";
       const r = rx(), lim = (k) => Number(app.state.get(`${r?.[0]}filter.${k}`));
-      const cut = (p) => (goal ? p : Math.max(0, Math.min(100, p))), a = cut(part(at + lim("low"))), b = cut(part(at + lim("high")));
+      const cut = (p) => (goal ? p : Math.max(0, Math.min(100, p))), [low, high] = heardAt(lim("low"), lim("high"), app.state.get(`${r?.[0]}mode`), app.state.get(`radio.${r?.[1]}.cw.pitch`));
+      const a = cut(part(at + low)), b = cut(part(at + high));
       band.classList.toggle("hidden", !(b > a));
       band.style.left = a + "%";
       band.style.width = b - a + "%";

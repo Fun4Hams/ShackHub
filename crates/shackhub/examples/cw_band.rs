@@ -171,7 +171,7 @@ async fn client(socket: TcpStream, band: &'static [f32], radio: &'static Radio) 
     };
     let hello = format!(
         "protocol:Demo,1.9;device:Demo;trx_count:1;dds:0,{};vfo:0,0,{};\
-         modulation:0,cwu;rx_ctun_ex:0,{};split_enable:0,false;trx:0,false;\
+         modulation:0,cwu;rx_filter_band:0,350,850;rx_ctun_ex:0,{};split_enable:0,false;trx:0,false;\
          cw_macros_speed:25;start;ready;",
         radio.middle.load(Relaxed),
         radio.vfo.load(Relaxed),
@@ -262,7 +262,17 @@ async fn client(socket: TcpStream, band: &'static [f32], radio: &'static Radio) 
                             }
                             format!("{c};dds:0,{};", now())
                         }
-                        "modulation" if args.contains(',') => format!("{c};"),
+                        // Like Thetis: the filter around the tone of 600 Hz.
+                        "modulation" if args.contains(',') => {
+                            let filter = match args.to_ascii_lowercase().rsplit(',').next() {
+                                Some("cwu") => "350,850",
+                                Some("cwl") => "-850,-350",
+                                Some("lsb" | "digl") => "-2800,-200",
+                                _ => "200,2800",
+                            };
+                            format!("{c};rx_filter_band:0,{filter};")
+                        }
+                        "rx_filter_band" if args.contains(',') => format!("{c};"),
                         _ => continue,
                     };
                     if ws.send(Message::text(answer)).await.is_err() {
