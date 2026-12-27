@@ -731,6 +731,7 @@ changes until you press **Save**.
 - **Receive audio:** press **Listen** to hear the radio in the browser, see
   [Receive audio](#receive-audio).
 - **CW skimmer:** who sends CW on the band, see [CW skimmer](#cw-skimmer).
+- **RTTY skimmer:** the same for RTTY, see [RTTY skimmer](#rtty-skimmer).
 - **FT8 decodes:** what stations send in FT8 and FT4, see [FT8 and FT4](#ft8-and-ft4).
 - **Microphone:** talk through the browser, see
   [Transmit audio](#transmit-audio).
@@ -795,6 +796,23 @@ same page too.
 
 To try it without a radio, start `cargo run --release --example cw_band` and add a TCI radio
 with the address `ws://127.0.0.1:50992`.
+
+### RTTY skimmer
+
+The same for RTTY: 45 baud with 170 Hz shift, which nearly everyone uses. Add **RTTY
+skimmer** to a panel, tune to a band and press **Listen**.
+So far it has only been tested with simulated stations, not on a real band.
+
+![RTTY stations in a list and in the spectrum](docs/images/panel-rtty-skimmer.png)
+
+- **The frequency** is that of the upper tone (mark), as in DX clusters. Stations that send
+  the tones the wrong way round are read as well.
+- **A click** tunes the radio so that you hear the upper tone at 2125 Hz, as programs for
+  RTTY expect it, and sets DIGL unless the radio is in LSB or DIGL already. Radios with a
+  mode for RTTY are tuned to the upper tone itself.
+- **It covers** the parts of the bands from 160 m to 70 cm where RTTY is sent in contests.
+
+To try it without a radio, start `cargo run --release --example cw_band rtty`, as above.
 
 ### FT8 and FT4
 

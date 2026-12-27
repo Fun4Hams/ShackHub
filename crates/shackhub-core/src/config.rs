@@ -463,6 +463,8 @@ pub enum PanelControlType {
     Ft8,
     /// The CW stations in a radio's signal stream.
     CwSkimmer,
+    /// The RTTY stations in a radio's signal stream.
+    RttySkimmer,
     /// The list of memories.
     Memories,
     /// A compass that shows and turns a rotator.
@@ -488,6 +490,7 @@ impl PanelControlType {
                 | Self::SendSpot
                 | Self::Ft8
                 | Self::CwSkimmer
+                | Self::RttySkimmer
         )
     }
 
@@ -511,7 +514,8 @@ impl PanelControlType {
             | Self::LogQso
             | Self::SendSpot
             | Self::Ft8
-            | Self::CwSkimmer => false,
+            | Self::CwSkimmer
+            | Self::RttySkimmer => false,
         }
     }
 }

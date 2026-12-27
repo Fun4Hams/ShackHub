@@ -50,6 +50,7 @@ use crate::hub::Hub;
 use crate::opus::Compressor;
 use crate::pskreporter_client::{Reporter, Setup};
 use crate::runtime::{Event, PanelMessage};
+use crate::skimmer_stream::Kind;
 use crate::spectrum_stream::Tuned;
 use crate::wavelog_client::{Answer, Ask};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -126,7 +127,7 @@ struct Api {
     sounds: crate::audio_stream::Streams,
     ft8: crate::ft8_stream::Streams,
     ft8_tx: Operators,
-    cw: crate::cw_stream::Streams,
+    skimmers: crate::skimmer_stream::Streams,
     qrz: crate::qrz_client::Client,
     psk: Reporter,
 }
@@ -251,6 +252,7 @@ pub async fn serve(
         .route("/api/audio/{endpoint}/{rx}", get(audio))
         .route("/api/ft8/{endpoint}/{rx}", get(ft8))
         .route("/api/cw/{endpoint}/{rx}", get(cw))
+        .route("/api/rtty/{endpoint}/{rx}", get(rtty))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))
@@ -271,7 +273,7 @@ pub async fn serve(
         sounds: Default::default(),
         ft8: Default::default(),
         ft8_tx: Default::default(),
-        cw: Default::default(),
+        skimmers: Default::default(),
         qrz: Default::default(),
         psk,
         path,
@@ -1998,17 +2000,40 @@ async fn spectrum_session(
 }
 
 #[derive(serde::Deserialize)]
-struct CwQuery {
+struct SkimmerQuery {
     #[serde(default)]
     mirror: bool,
 }
 
 /// The CW stations around a receiver, about once a second, see
-/// `cw_stream::Heard`; `{"says"}` tells why there are none.
+/// `skimmer_stream::Heard`; `{"says"}` tells why there are none.
 async fn cw(
     State(api): State<Api>,
     Path((endpoint, rx)): Path<(String, u32)>,
-    Query(q): Query<CwQuery>,
+    Query(q): Query<SkimmerQuery>,
+    headers: axum::http::HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    skimmer(api, Kind::Cw, endpoint, rx, q.mirror, headers, upgrade)
+}
+
+/// The same for RTTY.
+async fn rtty(
+    State(api): State<Api>,
+    Path((endpoint, rx)): Path<(String, u32)>,
+    Query(q): Query<SkimmerQuery>,
+    headers: axum::http::HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    skimmer(api, Kind::Rtty, endpoint, rx, q.mirror, headers, upgrade)
+}
+
+fn skimmer(
+    api: Api,
+    kind: Kind,
+    endpoint: String,
+    rx: u32,
+    mirror: bool,
     headers: axum::http::HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
@@ -2016,17 +2041,18 @@ async fn cw(
         return Err(StatusCode::NOT_FOUND);
     }
     let token = auth::token_of(&headers);
-    Ok(upgrade
-        .max_message_size(1024)
-        .on_upgrade(move |socket| cw_session(api, socket, token, endpoint, rx - 1, q.mirror)))
+    Ok(upgrade.max_message_size(1024).on_upgrade(move |socket| {
+        skimmer_session(api, socket, token, endpoint, rx - 1, kind, mirror)
+    }))
 }
 
-async fn cw_session(
+async fn skimmer_session(
     api: Api,
     mut socket: WebSocket,
     token: Option<String>,
     endpoint: String,
     receiver: u32,
+    kind: Kind,
     mirror: bool,
 ) {
     let says = |s: &str| Message::Text(serde_json::json!({ "says": s }).to_string().into());
@@ -2038,7 +2064,8 @@ async fn cw_session(
         }
     };
     let tuned = Tuned::new(&api.hub, &endpoint, receiver);
-    let mut watching = crate::cw_stream::watch(&api.cw, &url, receiver, mirror, tuned);
+    let mut watching =
+        crate::skimmer_stream::watch(&api.skimmers, &url, receiver, kind, mirror, tuned);
     watching.says.mark_changed();
     let mut check = tokio::time::interval(std::time::Duration::from_secs(2));
     loop {

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A radio that is not there, on a band full of CW stations: to try the CW
-//! skimmer without an antenna.
+//! A radio that is not there, on a band full of CW or RTTY stations: to try
+//! the skimmers without an antenna.
 //!
 //! ```text
-//! cargo run --release --example cw_band    # or: … cw_band -- 40 50001
+//! cargo run --release --example cw_band    # or: … cw_band -- rtty 40 50001
 //! ```
 //!
 //! Then add a TCI radio with the address `ws://127.0.0.1:50992` to ShackHub.
 //! The first number is how many stations there are.
 
 use futures_util::{SinkExt, StreamExt};
-use shackhub_core::cw::keyed;
+use shackhub_core::{cw, rtty};
 use std::f64::consts::TAU;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -19,6 +19,8 @@ use tokio_tungstenite::tungstenite::Message;
 const RATE: usize = 192_000;
 const BLOCK: usize = 2048;
 const CENTER: f64 = 14_050_000.0;
+/// Of the simulated noise, as a power over the whole rate.
+const NOISE: f64 = 2e-6 / 3.0;
 
 struct Station {
     /// Key down from and to, in samples, and when it starts again.
@@ -53,12 +55,12 @@ fn stations(count: usize) -> Vec<Station> {
             let hz = 14_002_000 + i * 66_000 / count + r(300);
             println!("{:.2} kHz, {wpm} wpm, {db} dB: {text}", hz as f64 / 1000.0);
             let dit = 1.2 / wpm as f64 * RATE as f64;
-            let keys: Vec<(f64, f64)> = keyed(&text, || 0.05 * (random(&mut seed) as f32 - 0.5))
-                .into_iter()
-                .map(|(a, b)| (a as f64 * dit, b as f64 * dit))
-                .collect();
-            // The noise has 2e-6 / 3 over the whole rate.
-            let noise = 2e-6 / 3.0 * 500.0 / RATE as f64;
+            let keys: Vec<(f64, f64)> =
+                cw::keyed(&text, || 0.05 * (random(&mut seed) as f32 - 0.5))
+                    .into_iter()
+                    .map(|(a, b)| (a as f64 * dit, b as f64 * dit))
+                    .collect();
+            let noise = NOISE * 500.0 / RATE as f64;
             Station {
                 long: keys.last().map_or(0.0, |k| k.1) + 25.0 * dit,
                 keys,
@@ -69,13 +71,54 @@ fn stations(count: usize) -> Vec<Station> {
         .collect()
 }
 
-/// 20 seconds of the band.
-fn band(count: usize) -> Vec<f32> {
+fn noise(seconds: usize) -> Vec<f32> {
+    let mut seed = 7;
+    (0..2 * seconds * RATE)
+        .map(|_| (random(&mut seed) as f32 * 2.0 - 1.0) * 0.001)
+        .collect()
+}
+
+/// 20 seconds of a band with RTTY stations.
+fn rtty_band(count: usize) -> Vec<f32> {
+    let mut out = noise(20);
+    let mut seed = 20_261_227;
+    for i in 0..count {
+        let mut r = |n: usize| (random(&mut seed) * n as f64) as usize;
+        let start = ["DL", "K", "G", "JA", "UA", "SP", "OK", "I", "F", "W"][r(10)];
+        let end: String = (0..3).map(|_| (b'A' + r(26) as u8) as char).collect();
+        let call = format!("{start}{}{end}", r(10));
+        let text = match r(3) {
+            0 => format!("CQ CQ DE {call} {call} K "),
+            1 => format!("CQ TEST {call} {call} CQ "),
+            _ => format!("K1ABC 599 001 TU {call} CQ "),
+        };
+        let db = 5 + r(28);
+        let hz = 14_071_000 + i * 24_000 / count + r(100);
+        println!("{:.2} kHz, RTTY, {db} dB: {text}", hz as f64 / 1000.0);
+        let bits = rtty::keyed(&text);
+        let half = RATE as f64 / rtty::BAUD as f64 / 2.0;
+        let long = bits.len() + 180 + r(200);
+        let after = r(long);
+        let a = (NOISE * 500.0 / RATE as f64 * 10f64.powf(db as f64 / 10.0)).sqrt();
+        let mut phase = 0.0f64;
+        for k in 0..out.len() / 2 {
+            let Some(mark) = bits.get(((k as f64 / half) as usize + after) % long) else {
+                continue;
+            };
+            let tone = hz as f64 - CENTER - if *mark { 0.0 } else { rtty::SHIFT };
+            phase = (phase + TAU * tone / RATE as f64) % TAU;
+            out[2 * k] += (a * phase.cos()) as f32;
+            out[2 * k + 1] += (a * phase.sin()) as f32;
+        }
+    }
+    out
+}
+
+/// 20 seconds of a band with CW stations.
+fn cw_band(count: usize) -> Vec<f32> {
     let n = 20 * RATE;
     let mut seed = 7;
-    let mut out: Vec<f32> = (0..2 * n)
-        .map(|_| (random(&mut seed) as f32 * 2.0 - 1.0) * 0.001)
-        .collect();
+    let mut out = noise(20);
     let edge = 0.005 * RATE as f64;
     for s in stations(count) {
         let mut from = random(&mut seed) * s.long;
@@ -148,12 +191,18 @@ async fn client(socket: TcpStream, band: &'static [f32]) {
 
 #[tokio::main]
 async fn main() {
+    let rtty = std::env::args().any(|a| a == "rtty");
     let mut args = std::env::args().skip(1).filter_map(|a| a.parse().ok());
     let count = args.next().unwrap_or(25usize).clamp(1, 200);
     let port = args.next().unwrap_or(50992);
-    let band: &'static [f32] = band(count).leak();
+    let band: &'static [f32] = if rtty {
+        rtty_band(count)
+    } else {
+        cw_band(count)
+    }
+    .leak();
     let listener = TcpListener::bind(("127.0.0.1", port as u16)).await.unwrap();
-    println!("simulated CW band at ws://127.0.0.1:{port}");
+    println!("simulated band at ws://127.0.0.1:{port}");
     while let Ok((socket, _)) = listener.accept().await {
         tokio::spawn(client(socket, band));
     }

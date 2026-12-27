@@ -3,27 +3,19 @@
 //! are. `cw.rs` reads the code of each one.
 
 use crate::cw::{self, FRAMES};
-use crate::ft8::plausible;
+use crate::skimmer::{Band, Cut, Heard, Skimmer, Station, Talk};
 use rustfft::num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
-use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 
 /// Width of a slice of the band, in Hz.
 const SLICE: f64 = 31.25;
 /// Slices overlap: the window lets this much noise through, in Hz.
 const NOISE_WIDTH: f32 = 54.0;
-/// Rows that are kept to notice new stations: 3 s.
-const ROWS: usize = (FRAMES * 3.0) as usize;
 /// Most stations read at once.
 const TRACKS: usize = 150;
 /// Average strength, in multiples of the noise, that is worth a try.
 const WORTH: f32 = 3.2;
 /// Characters less sure than this are not taken.
 const SURE: f32 = 1.0;
-/// A station is forgotten after this many seconds.
-const FORGET_S: f64 = 180.0;
 
 /// Where CW is sent, in kHz, all IARU regions together.
 const PARTS: &[(f64, f64)] = &[
@@ -43,22 +35,6 @@ const PARTS: &[(f64, f64)] = &[
     (432000.0, 432150.0),
 ];
 
-/// A station that was heard.
-#[derive(Debug, Clone, Serialize)]
-pub struct Station {
-    pub call: String,
-    pub hz: f64,
-    pub wpm: u32,
-    /// dB above the noise in 500 Hz.
-    pub snr: i32,
-    /// It called CQ, or for a contest.
-    pub cq: bool,
-    /// Seconds since it was last heard.
-    pub age: u32,
-    /// What it sent last.
-    pub text: String,
-}
-
 /// One signal.
 struct Track {
     slice: usize,
@@ -70,225 +46,67 @@ struct Track {
     gone: u32,
     /// Frames of a dit, once known.
     dit: Option<f32>,
-    text: String,
-    /// The last words, the newest last.
-    words: VecDeque<String>,
-    calls: HashMap<String, Call>,
+    talk: Talk,
     snr: f32,
 }
 
-#[derive(Default)]
-struct Call {
-    points: u32,
-    /// It came after DE, CQ and the like: this one is sending.
-    sends: bool,
-    cq: bool,
-}
-
-pub struct Skimmer {
-    rate: u32,
-    mirror: bool,
-    fft: Arc<dyn Fft<f32>>,
-    window: Vec<f32>,
-    hop: usize,
-    samples: Vec<Complex32>,
-    work: Vec<Complex32>,
-    center: f64,
-    /// Frequency and line of the FFT of each slice.
-    slices: Vec<(f64, usize)>,
-    rows: VecDeque<Vec<f32>>,
-    /// Of each slice, over some time.
-    noise: Vec<f32>,
+pub struct CwSkimmer {
+    band: Band,
     tracks: Vec<Track>,
-    frame: u64,
-    stations: HashMap<String, (Station, f64)>,
+    heard: Heard,
 }
 
-impl Skimmer {
+impl CwSkimmer {
     /// `mirror`: the radio sends the frequencies the wrong way round.
     pub fn new(rate: u32, mirror: bool) -> Self {
-        let hop = (rate as f32 / FRAMES).round().max(1.0) as usize;
-        let n = hop * 6;
-        let window: Vec<f32> = (0..n)
-            .map(|i| {
-                let x = std::f32::consts::TAU * i as f32 / n as f32;
-                0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos()
-            })
-            .collect();
-        Skimmer {
-            rate,
-            mirror,
-            fft: FftPlanner::new().plan_fft_forward(n),
-            window,
-            hop,
-            samples: Vec::new(),
-            work: Vec::new(),
-            center: f64::NAN,
-            slices: Vec::new(),
-            rows: VecDeque::new(),
-            noise: Vec::new(),
-            tracks: Vec::new(),
-            frame: 0,
-            stations: HashMap::new(),
-        }
-    }
-
-    pub fn rate(&self) -> u32 {
-        self.rate
-    }
-
-    /// Whether there is a part of a band for CW in what the radio sends.
-    pub fn listens(&self) -> bool {
-        !self.slices.is_empty()
-    }
-
-    /// How many signals are read now.
-    pub fn signals(&self) -> usize {
-        self.tracks.len()
-    }
-
-    /// True about once a second: there may be news.
-    pub fn push(&mut self, samples: impl Iterator<Item = Complex32>, center: f64) -> bool {
-        if center != self.center {
-            self.tune(center);
-        }
-        self.samples.extend(samples);
-        let n = self.window.len();
-        let (mut at, mut news) = (0, false);
-        while self.samples.len() - at >= n {
-            if self.listens() {
-                self.row(at);
-            }
-            at += self.hop;
-            self.frame += 1;
-            if self.frame.is_multiple_of(FRAMES as u64) {
-                self.second();
-                news = true;
-            }
-        }
-        self.samples.drain(..at);
-        news
-    }
-
-    fn tune(&mut self, center: f64) {
-        self.center = center;
-        self.samples.clear();
-        self.rows.clear();
-        self.tracks.clear();
-        let n = self.window.len() as i64;
-        let width = self.rate as f64 / n as f64;
-        // The edges are weak and may be of the other side.
-        let half = (n as f64 * 0.46) as i64;
-        self.slices = (-half..=half)
-            .map(|i| (center + i as f64 * width, if self.mirror { -i } else { i }))
-            .filter(|(hz, _)| {
-                PARTS
-                    .iter()
-                    .any(|(a, b)| (a * 1000.0..=b * 1000.0).contains(hz))
-            })
-            .map(|(hz, i)| (hz, i.rem_euclid(n) as usize))
-            .collect();
-        self.noise = vec![0.0; self.slices.len()];
-    }
-
-    fn row(&mut self, at: usize) {
-        self.work.clear();
-        let part = &self.samples[at..at + self.window.len()];
-        self.work
-            .extend(part.iter().zip(&self.window).map(|(s, w)| s * w));
-        self.fft.process(&mut self.work);
-        let mut row = if self.rows.len() >= ROWS {
-            self.rows.pop_front().unwrap_or_default()
-        } else {
-            Vec::new()
+        let cut = Cut {
+            frames: FRAMES,
+            window: 6,
+            shape: |x| 0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos(),
+            slice: SLICE,
+            keep: 3.0,
+            parts: PARTS,
         };
-        row.clear();
-        row.extend(self.slices.iter().map(|(_, i)| self.work[*i].norm_sqr()));
-        for t in &mut self.tracks {
-            t.power.push(row[t.slice] / self.noise[t.slice]);
+        CwSkimmer {
+            band: Band::new(cut, rate, mirror),
+            tracks: Vec::new(),
+            heard: Heard::default(),
         }
-        self.rows.push_back(row);
     }
 
-    fn now(&self) -> f64 {
-        self.frame as f64 / FRAMES as f64
-    }
-
-    fn second(&mut self) {
-        if self.listens() && self.rows.len() >= ROWS {
+    fn second(&mut self, second: u64) {
+        if self.listens() && self.band.full() {
             self.find();
         }
-        let (now, frame) = (self.now(), self.frame / FRAMES as u64);
+        let now = self.band.now();
         for (i, t) in self.tracks.iter_mut().enumerate() {
             // Not all in the same second.
-            if (frame + i as u64).is_multiple_of(2) && t.read() {
-                for (call, c) in &t.calls {
-                    if !c.sends || c.points < 3 || t.words.iter().rev().take(4).all(|w| w != call) {
-                        continue;
-                    }
+            if (second + i as u64).is_multiple_of(2) && t.read() {
+                for (call, cq) in t.talk.senders() {
                     let s = Station {
                         call: call.clone(),
                         hz: t.hz,
-                        wpm: t.dit.map_or(0, |d| cw::wpm(d).round() as u32),
+                        wpm: t.dit.map(|d| cw::wpm(d).round() as u32),
                         snr: (10.0 * (t.snr * NOISE_WIDTH / 500.0).max(1e-3).log10()).round()
                             as i32,
-                        cq: c.cq,
+                        cq,
                         age: 0,
-                        text: t.text.clone(),
+                        text: t.talk.text.clone(),
                     };
-                    self.stations.insert(call.clone(), (s, now));
+                    self.heard.add(s, now);
                 }
             }
         }
-        self.stations.retain(|_, (_, at)| now - *at < FORGET_S);
-    }
-
-    /// Who was heard, by frequency.
-    pub fn stations(&self) -> Vec<Station> {
-        let now = self.now();
-        let mut all: Vec<Station> = self
-            .stations
-            .values()
-            .map(|(s, at)| Station {
-                age: (now - at) as u32,
-                ..s.clone()
-            })
-            .collect();
-        all.sort_by(|a, b| a.hz.total_cmp(&b.hz));
-        all
+        self.heard.forget(now);
     }
 
     /// Look for signals, and let go of those that ended.
     fn find(&mut self) {
-        let n = self.slices.len();
-        let mut mean = vec![0.0f32; n];
-        for row in &self.rows {
-            for (m, p) in mean.iter_mut().zip(row) {
-                *m += p;
-            }
-        }
-        for m in &mut mean {
-            *m = (*m / self.rows.len() as f32).max(f32::MIN_POSITIVE);
-        }
-        // The noise is what most slices around have, even on a busy band.
-        let mut part = Vec::new();
-        for from in (0..n).step_by(16) {
-            let to = (from + 16).min(n);
-            part.clear();
-            part.extend_from_slice(&mean[from.saturating_sub(56)..(to + 56).min(n)]);
-            let k = part.len() * 3 / 10;
-            let floor = *part.select_nth_unstable_by(k, f32::total_cmp).1 * 1.05;
-            for x in &mut self.noise[from..to] {
-                *x = if *x == 0.0 {
-                    floor
-                } else {
-                    *x * 0.8 + floor * 0.2
-                };
-            }
-        }
+        let mean = self.band.measure();
+        let (n, noise) = (mean.len(), &self.band.noise);
         let around = |i: usize, r: usize| i.saturating_sub(r)..(i + r + 1).min(n);
         let peak = |i: usize| {
-            mean[i] > WORTH * self.noise[i]
+            mean[i] > WORTH * noise[i]
                 && around(i, 2).all(|k| mean[k] < mean[i] || k == i)
                 // Clicks of a strong station beside it.
                 && around(i, 14).all(|k| mean[k] < mean[i] * 2000.0)
@@ -303,41 +121,65 @@ impl Skimmer {
                 Some(p) => {
                     t.gone = 0;
                     t.slice = p;
-                    t.hz = exact(&mean, &self.slices, p);
+                    t.hz = self.band.exact(&mean, p);
                 }
                 None => t.gone += 1,
             }
         }
         self.tracks.retain(|t| t.gone < 20);
-        peaks.sort_by(|a, b| (mean[*b] / self.noise[*b]).total_cmp(&(mean[*a] / self.noise[*a])));
+        peaks.sort_by(|a, b| (mean[*b] / noise[*b]).total_cmp(&(mean[*a] / noise[*a])));
         for p in peaks {
             if self.tracks.len() >= TRACKS {
                 break;
             }
             self.tracks.push(Track {
                 slice: p,
-                hz: exact(&mean, &self.slices, p),
-                power: self.rows.iter().map(|r| r[p] / self.noise[p]).collect(),
+                hz: self.band.exact(&mean, p),
+                power: self.band.rows.iter().map(|r| r[p] / noise[p]).collect(),
                 gone: 0,
                 dit: None,
-                text: String::new(),
-                words: VecDeque::new(),
-                calls: HashMap::new(),
+                talk: Talk::default(),
                 snr: 0.0,
             });
         }
     }
 }
 
-/// The frequency of a peak between the slices.
-fn exact(mean: &[f32], slices: &[(f64, usize)], i: usize) -> f64 {
-    if i == 0 || i + 1 >= mean.len() {
-        return slices[i].0;
+impl Skimmer for CwSkimmer {
+    fn rate(&self) -> u32 {
+        self.band.rate
     }
-    let l = |k: usize| mean[k].ln() as f64;
-    let (a, b, c) = (l(i - 1), l(i), l(i + 1));
-    let off = 0.5 * (a - c) / (a - 2.0 * b + c);
-    slices[i].0 + off.clamp(-0.5, 0.5) * SLICE
+
+    fn push(&mut self, samples: Vec<Complex32>, center: f64) -> bool {
+        if self.band.feed(samples, center) {
+            self.tracks.clear();
+        }
+        let mut news = false;
+        while self.band.next() {
+            if let Some(row) = self.band.rows.back() {
+                for t in &mut self.tracks {
+                    t.power.push(row[t.slice] / self.band.noise[t.slice]);
+                }
+            }
+            if let Some(second) = self.band.second() {
+                self.second(second);
+                news = true;
+            }
+        }
+        news
+    }
+
+    fn listens(&self) -> bool {
+        !self.band.slices.is_empty()
+    }
+
+    fn signals(&self) -> usize {
+        self.tracks.len()
+    }
+
+    fn stations(&self) -> Vec<Station> {
+        self.heard.list(self.band.now())
+    }
 }
 
 impl Track {
@@ -379,128 +221,29 @@ impl Track {
             // Nothing for long, or something that is no code.
             if self.power.len() > (FRAMES * 9.0) as usize {
                 self.power.drain(..self.power.len() - 2 * late);
-                self.space();
+                self.talk.space();
             }
             return false;
         };
         let mut loud = self.power.clone();
         let k = loud.len() * 4 / 5;
         self.snr = *loud.select_nth_unstable_by(k, f32::total_cmp).1;
-        let before = self.words.len() as u64 + self.text.len() as u64;
         for c in &d.chars[..done] {
-            self.text.push(if c.sure < SURE { '*' } else { c.c });
+            self.talk.text.push(if c.sure < SURE { '*' } else { c.c });
             if c.space {
-                self.space();
+                self.talk.space();
             }
         }
         self.power.drain(..d.chars[last].end + d.dit as usize);
-        // Only the end is shown.
-        if let Some((cut, _)) = self.text.char_indices().rev().nth(79) {
-            self.text.drain(..cut);
-        }
-        before != 0 || done > 0
-    }
-
-    /// A word has ended.
-    fn space(&mut self) {
-        if self.text.is_empty() || self.text.ends_with(' ') {
-            return;
-        }
-        let at = self.text.rfind(' ').map_or(0, |i| i + 1);
-        let word = self.text.split_off(at);
-        if is_noise(&word) {
-            return;
-        }
-        let words = apart(&word).unwrap_or_else(|| vec![word]);
-        for w in &words {
-            self.text.push_str(w);
-            self.text.push(' ');
-        }
-        self.words(words);
-    }
-
-    fn words(&mut self, words: Vec<String>) {
-        for w in words {
-            if plausible(&w) && w.len() <= 12 {
-                let mut before = self.words.iter().rev().skip_while(|x| **x == w);
-                let first = before.next().map_or("", |x| x);
-                let second = before.next().map_or("", |x| x);
-                // `CQ DX`, `CQ TEST`, `CQ UP`.
-                let sends = BEFORE.contains(&first) || (second == "CQ" && first.len() <= 4);
-                let cq = sends
-                    && self
-                        .words
-                        .iter()
-                        .rev()
-                        .take(6)
-                        .any(|x| matches!(x.as_str(), "CQ" | "TEST" | "QRZ"));
-                let again = self.words.back() == Some(&w);
-                let c = self.calls.entry(w.clone()).or_default();
-                c.points += if sends { 2 } else { again as u32 };
-                c.sends |= sends;
-                c.cq |= cq;
-                // One wrong character makes another callsign: the one heard
-                // more often is right.
-                let points = c.points;
-                self.calls
-                    .retain(|o, c| *o == w || c.points > points || !alike(o, &w));
-                if self
-                    .calls
-                    .iter()
-                    .any(|(o, c)| *o != w && c.points > points && alike(o, &w))
-                {
-                    self.calls.remove(&w);
-                }
-            }
-            self.words.push_back(w);
-            if self.words.len() > 12 {
-                self.words.pop_front();
-            }
-        }
-    }
-}
-
-/// Words before the callsign of the one who sends.
-const BEFORE: [&str; 5] = ["DE", "CQ", "TEST", "QRZ", "TU"];
-
-/// Single dits and the like, as noise in a pause makes them.
-fn is_noise(word: &str) -> bool {
-    let w = word.trim_matches('*');
-    w.chars().all(|c| matches!(c, 'E' | '*')) || matches!(w, "T" | "I")
-}
-
-/// Words that were sent without a gap: `TESTDL1ABC`. None if there is
-/// anything in it that is neither a usual word nor a callsign.
-fn apart(word: &str) -> Option<Vec<String>> {
-    if plausible(word) || BEFORE.contains(&word) {
-        return Some(vec![word.to_string()]);
-    }
-    let first = BEFORE.iter().find_map(|b| {
-        let mut rest = apart(word.strip_prefix(b)?)?;
-        rest.insert(0, b.to_string());
-        Some(rest)
-    });
-    first.or_else(|| {
-        let call = word.strip_suffix("TEST").filter(|c| plausible(c))?;
-        Some(vec![call.to_string(), "TEST".to_string()])
-    })
-}
-
-/// Whether two callsigns differ by one character.
-fn alike(a: &str, b: &str) -> bool {
-    let (a, b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    match b.len() - a.len() {
-        0 => a[same..].get(1..) == b[same..].get(1..),
-        1 => a[same..] == b[same + 1..],
-        _ => false,
+        self.talk.shorten();
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::skimmer::noise;
 
     struct Sender {
         text: String,
@@ -519,17 +262,6 @@ mod tests {
             snr,
             after: 0.7,
         }
-    }
-
-    fn noise(seed: &mut u64) -> f32 {
-        let mut u = || {
-            *seed ^= *seed << 13;
-            *seed ^= *seed >> 7;
-            *seed ^= *seed << 17;
-            (*seed >> 11) as f32 / (1u64 << 53) as f32
-        };
-        let (a, b) = (u().max(1e-9), u());
-        (-2.0 * a.ln()).sqrt() * (std::f32::consts::TAU * b).cos()
     }
 
     /// A band with stations that repeat their text, around `center`.
@@ -587,17 +319,17 @@ mod tests {
             sender("CQ CQ DE PA3AAA PA3AAA", 14_078_000.0, 22.0, 20.0),
         ];
         let s = band(rate, center, 40, &all);
-        let mut k = Skimmer::new(rate, false);
+        let mut k = CwSkimmer::new(rate, false);
         let began = std::time::Instant::now();
         for c in s.chunks(1024) {
-            k.push(c.iter().copied(), center);
+            k.push(c.to_vec(), center);
         }
         let took = began.elapsed().as_secs_f32();
         for x in k.stations() {
             println!("{x:?}");
         }
         for t in &k.tracks {
-            println!("{:.0} {} {:?}", t.hz, t.text, t.dit);
+            println!("{:.0} {} {:?}", t.hz, t.talk.text, t.dit);
         }
         println!("{took:.2} s for 40 s");
         let found: Vec<_> = k.stations();
@@ -605,7 +337,7 @@ mod tests {
         assert_eq!(calls, ["DL1ABC", "K1XYZ", "G4XYZ/P", "EA8/DL5AA"]);
         for (x, y) in found.iter().zip(&all) {
             assert!((x.hz - y.hz).abs() < 10.0, "{x:?}");
-            assert!((x.wpm as f32 - y.wpm).abs() < 4.0, "{x:?}");
+            assert!((x.wpm.unwrap() as f32 - y.wpm).abs() < 4.0, "{x:?}");
             assert!((x.snr as f32 - y.snr).abs() < 10.0, "{x:?}");
         }
         assert!(found[0].cq && found[1].cq && !found[3].cq);
@@ -637,10 +369,10 @@ mod tests {
             })
             .collect();
         let s = band(rate, center, 45, &all);
-        let mut k = Skimmer::new(rate, false);
+        let mut k = CwSkimmer::new(rate, false);
         let began = std::time::Instant::now();
         for c in s.chunks(2048) {
-            k.push(c.iter().copied(), center);
+            k.push(c.to_vec(), center);
         }
         let took = began.elapsed().as_secs_f32();
         let found = k.stations();
@@ -660,7 +392,7 @@ mod tests {
                     a.text,
                     a.snr,
                     a.wpm,
-                    t.map(|t| &t.text)
+                    t.map(|t| &t.talk.text)
                 );
             }
         }
@@ -675,44 +407,9 @@ mod tests {
     #[test]
     fn noise_alone_is_nobody() {
         let s = band(48_000, 7_020_000.0, 60, &[]);
-        let mut k = Skimmer::new(48_000, false);
-        k.push(s.into_iter(), 7_020_000.0);
+        let mut k = CwSkimmer::new(48_000, false);
+        k.push(s, 7_020_000.0);
         assert!(k.stations().is_empty(), "{:?}", k.stations());
         println!("{} signals", k.signals());
-    }
-
-    #[test]
-    fn joined_words_and_noise() {
-        let apart = |w: &str| apart(w).map(|w| w.join(" "));
-        for (joined, right) in [
-            ("TESTR4BD", "TEST R4BD"),
-            ("CQR7TD", "CQ R7TD"),
-            ("TUR6CC", "TU R6CC"),
-            ("R8WXTEST", "R8WX TEST"),
-            ("CQDEDL1ABC", "CQ DE DL1ABC"),
-            ("CQCQ", "CQ CQ"),
-            ("CQ7ABC", "CQ7ABC"),
-            ("TEST", "TEST"),
-        ] {
-            assert_eq!(apart(joined).as_deref(), Some(right));
-        }
-        for w in ["TUESDAY", "DEAR", "54N41O", "TESTRB CC", ""] {
-            assert_eq!(apart(w), None);
-        }
-        for w in ["E", "*", "EE", "*****T*", "E*", "I"] {
-            assert!(is_noise(w), "{w}");
-        }
-        for w in ["TU", "ES", "5NN", "R", "K", "*R8WX"] {
-            assert!(!is_noise(w), "{w}");
-        }
-    }
-
-    #[test]
-    fn callsigns_that_differ_by_one_character() {
-        assert!(alike("DL1ABC", "DL1ABD"));
-        assert!(alike("DL1ABC", "DL1AB"));
-        assert!(alike("DL1ABC", "L1ABC"));
-        assert!(!alike("DL1ABC", "DL1ACB"));
-        assert!(!alike("DL1ABC", "K1ABC"));
     }
 }

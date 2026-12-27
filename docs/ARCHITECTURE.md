@@ -273,7 +273,7 @@ feedback:
   - { key: "radio.$radio.tx.ptt", output: { surface: shack, control: ptt } }
 ```
 
-Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `ft8`, `cw_skimmer`,
+Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `ft8`, `cw_skimmer`, `rtty_skimmer`,
 `display`, `led`, `meter` (bar), `analog_meter` (needle) (show only). Feedback sends the value and its text;
 `led: { on_when, blink_when }` and `fader: { curve, range }` work as on other
 surfaces. `unit: W` is shown after the number; a meter with `unit: dBm` shows
@@ -413,6 +413,11 @@ into slices of 31 Hz, 187 times a second, follows each slice with a signal in it
 callsigns from the text. `shackhub-core/src/cw.rs` reads the code: for each speed it finds the
 most likely way to divide the signal into dits, dahs and gaps (a semi-Markov Viterbi search),
 and takes the best. One thread for each receiver does it all. `examples/cw_band.rs` is a radio to test with.
+
+An `rtty_skimmer` control does the same for RTTY with `GET /api/rtty/{endpoint}/{receiver}`,
+without `wpm`. `rtty_skimmer.rs` looks for two tones 170 Hz apart, `rtty.rs` finds the most
+likely characters. `skimmer.rs` has what both share: cutting the band into slices, measuring
+the noise, and telling from the text who is sending.
 
 An `ft8` control lists the FT8 or FT4 messages of the receiver in its feedback
 key. `GET /api/ft8/{endpoint}/{receiver}?mode=ft8` (or `ft4`; a WebSocket, any
