@@ -1196,6 +1196,15 @@ const EXAMPLES: &[(&str, &str)] = &[
         "yaesu-ftx1-xtouch-one",
         include_str!("../../../examples/yaesu-ftx1-xtouch-one.yaml"),
     ),
+    // Additions to the others for these controllers.
+    (
+        "xtouch-one-messages",
+        include_str!("../../../examples/xtouch-one-messages.yaml"),
+    ),
+    (
+        "xtouch-universal-messages",
+        include_str!("../../../examples/xtouch-universal-messages.yaml"),
+    ),
 ];
 
 fn templates() -> Vec<shackhub_core::starter::Template> {

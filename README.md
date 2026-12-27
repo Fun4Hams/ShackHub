@@ -859,16 +859,8 @@ version 2.10.3.13, and with the Yaesu FTX-1.
 - **FTX-1:** a text has at most 50 characters and goes through text memory 5, whose content
   is overwritten. The next text has to wait until the last one is sent.
 
-A button on a controller sends a message too:
-
-```yaml
-- input: { surface: xtouch, control: f1 }
-  control: { kind: button }
-  action: { set: { key: radio.sdr.cw.send, value: "CQ CQ DE {mycall} K" } }
-- input: { surface: xtouch, control: f2 }
-  control: { kind: button }
-  action: { set: { key: radio.sdr.tx.cw, value: "false" } }   # stop
-```
+A button on a controller sends a message too, see
+[Buttons for messages, Stop and FT8 bands](#buttons-for-messages-stop-and-ft8-bands).
 
 ### RTTY skimmer
 
@@ -930,8 +922,42 @@ radio with the address `ws://127.0.0.1:50994`. A station there calls CQ and answ
 With `-- 75 850 reverse` at the end it sends in another way.
 It has sound only, so the skimmers and the spectrum show nothing for it.
 
-A button on a controller sends a message with `radio.sdr.rtty.send`, and stops it with
-`radio.sdr.rtty.halt`. The settings are `radio.sdr.rtty.baud`, `.shift`, `.tone` and `.reverse`.
+A button on a controller sends a message too, see
+[Buttons for messages, Stop and FT8 bands](#buttons-for-messages-stop-and-ft8-bands). The settings are `radio.sdr.rtty.baud`, `.shift`, `.tone` and `.reverse`.
+
+### Buttons for messages, Stop and FT8 bands
+
+For the X-Touch One and the X-Touch there are ready-made buttons: **Devices**, **Presets** next to
+the controller, then "messages, Stop and FT8 bands". They are added to the mappings you have.
+They have been tested with simulated radios only, not with the controllers.
+
+| | X-Touch One (CC) | X-Touch |
+|---|---|---|
+| CQ, my call, TU 73, Again? | 11 to 14 | F1 to F4 |
+| Previous and next FT8 band | 15, 16 | F7, F8 |
+| Stop transmitting | 17 | STOP |
+
+Already used one of them? Change the button in the **Mappings** tab with **Learn**, and the light in
+the feedback below. The texts are there too. For any other controller:
+
+```yaml
+- input: { surface: pads, note: 1 }
+  control: { kind: button }
+  action: { set: { key: radio.sdr.text.send, value: "CQ CQ DE {mycall} K" } }
+- input: { surface: pads, note: 2 }
+  control: { kind: button }
+  action: { set: { key: radio.sdr.ft8.band, value: "next 80m 40m 20m" } }
+- input: { surface: pads, note: 3 }
+  control: { kind: button }
+  action: { set: { key: radio.sdr.tx.stop, value: "true" } }
+```
+
+- **`text.send`** sends in CW, or as RTTY in DIGL. In LSB and other voice modes nothing goes out.
+  `cw.send` and `rtty.send` send in that one mode only.
+- **`ft8.band`** and `ft4.band` take `next`, `previous` or a band such as `20m`. `next` goes through
+  the bands from 160 to 10 m, or only through those behind it. From elsewhere on a band it first
+  goes to that band's FT8 frequency. During an FT8 QSO and while transmitting it stays.
+- **`tx.stop`** ends CW, RTTY, FT8, tuning and PTT of that radio.
 
 ### FT8 and FT4
 

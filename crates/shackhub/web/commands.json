@@ -449,6 +449,50 @@
 ]
 },
 {
+"key": "ft8.band",
+"desc": "Tune to where the FT8 stations are; next 80m 40m 20m visits only those bands",
+"values": "next, previous, 20m, …",
+"kinds": [
+"tci",
+"kenwood",
+"rigctld",
+"icom"
+]
+},
+{
+"key": "ft4.band",
+"desc": "The same for FT4",
+"values": "next, previous, 20m, …",
+"kinds": [
+"tci",
+"kenwood",
+"rigctld",
+"icom"
+]
+},
+{
+"key": "text.send",
+"desc": "Send a text in CW, or as RTTY in DIGL; {mycall} is your callsign",
+"values": "text",
+"kinds": [
+"tci",
+"kenwood",
+"rigctld",
+"icom"
+]
+},
+{
+"key": "tx.stop",
+"desc": "Stop transmitting: CW, RTTY, FT8, tuning and PTT",
+"values": "true",
+"kinds": [
+"tci",
+"kenwood",
+"rigctld",
+"icom"
+]
+},
+{
 "key": "ft8.active",
 "desc": "Whether ShackHub works stations in FT8 or FT4 (read only)",
 "values": "true/false",

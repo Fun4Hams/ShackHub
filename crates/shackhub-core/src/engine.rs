@@ -21,6 +21,7 @@ use crate::expr::{
     condition_keys, eval_condition, format_value, render_template, resolve_vars, selector_vars,
     template_keys,
 };
+use crate::ft8_bands;
 use crate::midi::MidiMessage;
 use crate::rtty;
 use crate::state::{StateStore, Value};
@@ -165,6 +166,8 @@ pub struct Engine {
     tx_untouched: bool,
     /// Where each receiver last was on a band: (`radio.x.rx1`, band).
     band_spots: HashMap<(String, &'static str), BandSpot>,
+    /// Filters to check after going to an FT8 frequency: radio → Hz, when.
+    ft8_filters: HashMap<String, (f64, f64)>,
     /// Filters still to be set after a recall: receiver → memory, when.
     late_filters: HashMap<String, (String, f64)>,
     /// Keeps transmitters and antenna switches apart.
@@ -204,6 +207,10 @@ fn receiver_of<'a>(key: &'a str, name: &str) -> Option<&'a str> {
 
 /// How long a radio gets to change its mode before the filter is set.
 const FILTER_AFTER_MODE_MS: f64 = 400.0;
+
+/// The same after going to an FT8 frequency: the radio's own filter for the
+/// mode has to be known by then.
+const FT8_FILTER_AFTER_MS: f64 = 700.0;
 
 /// Where to start on a band nobody has been on yet: a voice frequency that is
 /// inside the band in all three IARU regions, or CW where there is no voice.
@@ -410,6 +417,7 @@ impl Engine {
             tx_refused: false,
             tx_untouched: false,
             band_spots: HashMap::new(),
+            ft8_filters: HashMap::new(),
             late_filters: HashMap::new(),
             antennas,
             refusal: None,
@@ -1003,6 +1011,7 @@ impl Engine {
         self.tick_antennas(now, &mut fx);
         self.tick_bridges(now, &mut fx);
         self.set_late_filters(now, &mut fx);
+        self.widen_for_ft8(now, &mut fx);
         for idx in 0..self.profile.mappings.len() {
             let m = &self.profile.mappings[idx];
             if let Control::Button {
@@ -1638,6 +1647,36 @@ impl Engine {
             self.send_text(radio, "RTTY", &value.to_string(), now, fx);
             return;
         }
+        if let Some(radio) = cw_keyer::text_sender(key) {
+            let mode = self.state.get(&format!("{radio}.rx1.mode"));
+            let cw = mode.is_some_and(|m| mode_family(&m.to_string()) == "CW");
+            // Not into a voice contact, although LSB would do for RTTY.
+            if mode.is_some_and(|m| m.to_string().eq_ignore_ascii_case("LSB")) {
+                let why = "the radio is in LSB. Texts go out in CW, or as RTTY in DIGL";
+                fx.push(Effect::Log(format!("{key}: {why}")));
+                self.refusal = Some(why.into());
+                return;
+            }
+            let how = if cw { "CW" } else { "RTTY" };
+            self.send_text(radio, how, &value.to_string(), now, fx);
+            return;
+        }
+        if let Some((radio, mode)) = ft8_bands::asked(key) {
+            if let Err(why) = self.go_to_ft8(radio, mode, &value.to_string(), now, fx) {
+                fx.push(Effect::Log(format!("{key}: {why}")));
+                self.refusal = Some(why);
+            }
+            return;
+        }
+        if let Some(radio) = key
+            .strip_suffix(".tx.stop")
+            .filter(|r| r.starts_with("radio."))
+        {
+            if value.as_bool() {
+                self.stop_all(radio, now, fx);
+            }
+            return;
+        }
         if let Some(name) = rtty::setting(key) {
             // For ShackHub itself, the radio only gets the sound.
             if let Err(why) = rtty::Setup::default().set(name, &value) {
@@ -1757,6 +1796,76 @@ impl Engine {
         self.show_locks(now, fx);
         if changed {
             self.state_changed(key, now, fx);
+        }
+    }
+
+    /// `radio.x.tx.stop` ends whatever the radio transmits, and FT8 QSOs.
+    fn stop_all(&mut self, radio: &str, now: f64, fx: &mut Vec<Effect>) {
+        for k in ["cw", "tune"] {
+            let key = format!("{radio}.tx.{k}");
+            if self.state.get(&key).is_some_and(Value::as_bool) {
+                self.set_key(&key, Value::Bool(false), now, fx);
+            }
+        }
+        // PTT is off with it, whatever the state says.
+        self.set_key(&format!("{radio}.tx.ptt"), Value::Bool(false), now, fx);
+        fx.push(Effect::Set {
+            endpoint: radio.strip_prefix("radio.").unwrap_or(radio).to_string(),
+            key: format!("{radio}.ft8.halt"),
+            value: Value::Bool(true),
+        });
+    }
+
+    /// `radio.x.ft8.band` and `ft4.band` tune to where the stations are.
+    fn go_to_ft8(
+        &mut self,
+        radio: &str,
+        mode: ft8_bands::Mode,
+        wish: &str,
+        now: f64,
+        fx: &mut Vec<Effect>,
+    ) -> Result<(), String> {
+        let get = |k: &str| self.state.get(&format!("{radio}.{k}"));
+        let hz = get("rx1.vfo.a.freq").and_then(Value::as_f64);
+        let region = self.profile.iaru_region.unwrap_or(1);
+        let to = ft8_bands::find(mode, wish, hz.unwrap_or(0.0), region)?;
+        if self.radio_transmits(radio) || get("ft8.active").is_some_and(Value::as_bool) {
+            return Err("the band cannot change during a QSO or while transmitting".into());
+        }
+        let upper = get("rx1.mode").is_some_and(|m| ft8_bands::is_upper(&m.to_string()));
+        // First the frequency: a radio may bring a mode of its own along.
+        self.set_key(
+            &format!("{radio}.rx1.vfo.a.freq"),
+            Value::Number(to),
+            now,
+            fx,
+        );
+        if !upper {
+            let key = format!("{radio}.rx1.mode");
+            self.set_key(&key, Value::Text("DIGU".into()), now, fx);
+        }
+        let at = now + FT8_FILTER_AFTER_MS;
+        self.ft8_filters.insert(radio.to_string(), (to, at));
+        Ok(())
+    }
+
+    /// A filter for speech or one signal would hide most of the stations.
+    fn widen_for_ft8(&mut self, now: f64, fx: &mut Vec<Effect>) {
+        let due: Vec<_> = self
+            .ft8_filters
+            .iter()
+            .filter(|(_, (_, at))| *at <= now)
+            .map(|(radio, (hz, _))| (radio.clone(), *hz))
+            .collect();
+        for (radio, hz) in due {
+            self.ft8_filters.remove(&radio);
+            let key = format!("{radio}.rx1.filter.width");
+            let get = |k: &str| self.state.get(k).and_then(Value::as_f64);
+            let there = get(&format!("{radio}.rx1.vfo.a.freq")) == Some(hz);
+            let narrow = get(&key).is_some_and(|w| w > 0.0 && w < ft8_bands::NARROW);
+            if there && narrow {
+                self.set_key(&key, Value::Number(ft8_bands::WIDE), now, fx);
+            }
         }
     }
 
@@ -3892,6 +4001,12 @@ automations:
         .unwrap_err()
         .to_string();
         assert!(err.contains("transmit"), "{err}");
+        for key in ["cw", "rtty", "text"] {
+            let err = Profile::from_yaml(&format!(
+                "name: t\nendpoints: {{ r: {{ kind: rigctld, address: \"x:1\" }} }}\nautomations:\n  - {{ on: radio.r.rx1.band, do: [ {{ set: {{ key: radio.r.{key}.send, value: CQ }} }} ] }}\n"
+            ));
+            assert!(err.unwrap_err().to_string().contains("transmit"), "{key}");
+        }
     }
 
     #[test]
@@ -4035,6 +4150,111 @@ endpoints:
         let get = |k: &str| e.state().get(&format!("radio.sdr.rtty.{k}"));
         let now = rtty::Setup::of(get);
         assert_eq!((now.baud, now.shift, now.reverse), (75.0, 170.0, true));
+    }
+
+    #[test]
+    fn one_button_for_text_in_cw_and_rtty() {
+        let mut e = cw_engine("");
+        let mut send = |mode: &str, tx: bool| {
+            e.handle_state("radio.sdr.rx1.mode", Value::Text(mode.into()), 0.0);
+            e.handle_state("radio.sdr.rx1.vfo.a.freq", Value::Number(14_085_000.0), 0.0);
+            let (fx, _) = e.with_tx_right(tx, |e| {
+                e.set_external("radio.sdr.text.send", Value::Text("TU".into()), 0.0)
+            });
+            let why = e.take_refusal();
+            let stop = e.set_external("radio.sdr.tx.stop", Value::Bool(true), 0.0);
+            let keys = |fx: &[Effect]| -> Vec<String> {
+                let all = sets(fx);
+                all.iter()
+                    .map(|(k, v)| format!("{}={v}", &k[10..]))
+                    .collect()
+            };
+            (keys(&fx), why, keys(&stop))
+        };
+        let (sent, _, stop) = send("CWU", true);
+        assert!(sent.contains(&"cw.send=TU".into()), "{sent:?}");
+        assert_eq!(stop, ["tx.cw=OFF", "tx.ptt=OFF", "ft8.halt=ON"]);
+        let (sent, _, stop) = send("DIGL", true);
+        assert_eq!(sent, ["rtty.send=TU", "tx.ptt=ON"]);
+        assert_eq!(stop, ["tx.ptt=OFF", "ft8.halt=ON"]);
+        for mode in ["LSB", "USB"] {
+            let (sent, why, _) = send(mode, true);
+            assert!(sent.is_empty() && why.unwrap().contains("DIGL"), "{mode}");
+        }
+        assert!(send("CWU", false).0.is_empty());
+    }
+
+    #[test]
+    fn message_buttons_of_the_examples() {
+        let ex = [
+            include_str!("../../../examples/xtouch-one-messages.yaml"),
+            include_str!("../../../examples/xtouch-universal-messages.yaml"),
+        ];
+        for (text, cc, numbers) in [(ex[0], true, [11, 16, 17]), (ex[1], false, [54, 61, 93])] {
+            let mut e = Engine::new(Profile::from_yaml(text).unwrap());
+            let sf = if cc { "xtouch1" } else { "xtouch" };
+            let press = |e: &mut Engine, n: u8, now: f64| {
+                let msg =
+                    |v: u8| MidiMessage::parse(&[if cc { 0xB0 } else { 0x90 }, n, v]).unwrap();
+                let mut fx = e.handle_midi(sf, &msg(127), now);
+                fx.extend(e.handle_midi(sf, &msg(0), now + 50.0));
+                fx
+            };
+            let light = |fx: &[Effect]| -> Option<u8> {
+                fx.iter().rev().find_map(|f| match f {
+                    Effect::Midi { bytes, .. } if bytes[1] == numbers[2] => Some(bytes[2]),
+                    _ => None,
+                })
+            };
+            e.handle_state("radio.thetis.rx1.mode", Value::Text("CWU".into()), 0.0);
+            e.handle_state(
+                "radio.thetis.rx1.vfo.a.freq",
+                Value::Number(7_020_000.0),
+                0.0,
+            );
+            let mut fx = press(&mut e, numbers[0], 1000.0);
+            let sent = Value::Text("CQ CQ DE DL1ABC DL1ABC K".into());
+            assert!(sets(&fx).contains(&("radio.thetis.cw.send".into(), sent)));
+            fx.extend(e.tick(1100.0));
+            assert_eq!(light(&fx), Some(127), "{fx:?}");
+            let mut fx = press(&mut e, numbers[2], 2000.0);
+            assert!(sets(&fx).contains(&("radio.thetis.tx.cw".into(), Value::Bool(false))));
+            fx.extend(e.tick(2100.0));
+            assert_eq!(light(&fx), Some(0));
+            let fx = press(&mut e, numbers[1], 3000.0);
+            assert_eq!(sets(&fx)[0].1, Value::Number(7_074_000.0));
+        }
+    }
+
+    #[test]
+    fn next_ft8_band() {
+        let mut e = cw_engine("");
+        let mode = "radio.sdr.rx1.mode".to_string();
+        let hz = "radio.sdr.rx1.vfo.a.freq".to_string();
+        let width = "radio.sdr.rx1.filter.width".to_string();
+        e.handle_state(&hz, Value::Number(14_020_000.0), 0.0);
+        let next = |e: &mut Engine, now: f64| {
+            let fx = e.set_external("radio.sdr.ft8.band", Value::Text("next".into()), now);
+            (sets(&fx), e.take_refusal())
+        };
+        let digu = Value::Text("DIGU".into());
+        let want = [(hz.clone(), Value::Number(14_074_000.0)), (mode, digu)];
+        assert_eq!(next(&mut e, 0.0), (want.to_vec(), None));
+        // A filter too narrow for it is opened, a wide one stays.
+        e.handle_state(&width, Value::Number(500.0), 100.0);
+        assert!(sets(&e.tick(600.0)).is_empty());
+        let wide = [(width.clone(), Value::Number(3000.0))];
+        assert_eq!(sets(&e.tick(800.0)), wide);
+        let on = [(hz, Value::Number(18_100_000.0))];
+        assert_eq!(next(&mut e, 1000.0), (on.to_vec(), None));
+        assert!(sets(&e.tick(2000.0)).is_empty());
+        for busy in ["tx.ptt", "ft8.active"] {
+            let key = format!("radio.sdr.{busy}");
+            e.handle_state(&key, Value::Bool(true), 3000.0);
+            let (fx, why) = next(&mut e, 3000.0);
+            assert!(fx.is_empty() && why.is_some(), "{busy}");
+            e.handle_state(&key, Value::Bool(false), 3000.0);
+        }
     }
 
     #[test]
