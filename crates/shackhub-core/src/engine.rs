@@ -1616,7 +1616,10 @@ impl Engine {
                     v => match list.iter().position(|c| c == v) {
                         Some(p) => p,
                         None => {
-                            fx.push(Effect::Log(format!("select: '{v}' is not one of {name}")));
+                            fx.push(Effect::Log(format!(
+                                "'{v}' can't be selected: the selector '{name}' only has {}. Radios are added under Devices > Radio selector",
+                                list.join(", ")
+                            )));
                             return;
                         }
                     },

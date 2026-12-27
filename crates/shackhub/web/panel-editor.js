@@ -54,6 +54,15 @@ const panelEditor = (() => {
     if (all.radio?.length > 1) return "radio";
     return Object.keys(all).find((s) => all[s].length > 1 && all[s].every((x) => kinds.includes(x)));
   }
+  // Its name; without one the panel brings one with all radios.
+  function needSelector() {
+    let s = radioSelector();
+    if (!s) {
+      s = free("radio", Object.keys(app.profile?.selectors || {}));
+      (doc.selectors ||= {})[s] = radios();
+    }
+    return s;
+  }
   const choicesOf = (s) => [...((app.profile?.selectors || {})[s] || (doc.selectors || {})[s] || [])];
   function radio() {
     const s = radioSelector();
@@ -251,11 +260,7 @@ const panelEditor = (() => {
       if (map) {
         map = copy(map);
         if (map[1].select) {
-          let s = radioSelector();
-          if (!s) {
-            s = free("radio", Object.keys(app.profile?.selectors || {}));
-            (doc.selectors ||= {})[s] = radios();
-          }
+          const s = needSelector();
           map[1].select.name = s;
           if (c.type === "selector") controls()[id].choices = choicesOf(s);
           show = { key: "var." + s };
@@ -575,7 +580,7 @@ const panelEditor = (() => {
   }
   function setDoing(id, does) {
     const old = mapOf(id)[0], key = keyOf(id) || "", c = controls()[id];
-    const choice = { kind: "choice" }, radios = radioSelector() || "radio";
+    const choice = { kind: "choice" }, radios = does === "select" ? needSelector() : "";
     const button = { kind: "button" };
     const [control, action] = {
       hold: [button, { set: { key, value: "{pressed}" } }],
@@ -752,6 +757,7 @@ const panelEditor = (() => {
         s.append(field("What it changes", k, "A key from the State or Commands tab"));
       }
       if (c.type === "selector") choiceField("Choices", "With commas. To write something else on a choice: CWU = CW");
+      if (does === "select") missingRadios(s, id, a.select.name);
       if (does === "set") s.append(field("Value", text(a.set.value, (v) => edit("value", () => { a.set.value = v.trim(); }), { spellcheck: false })));
       if (does === "cycle") s.append(field("Values", text(a.cycle.values.join(", "), (v) => edit("values", () => { a.cycle.values = v.split(",").map((x) => x.trim()).filter(Boolean); }), { spellcheck: false }), "In order, with commas"));
       if (does === "step" && typeof a.step.base !== "object") s.append(field("Step", text(a.step.base, (v) => edit("step", () => { a.step.base = Number(v) || 1; }), { type: "number", step: "any" })));
@@ -889,6 +895,31 @@ const panelEditor = (() => {
     return [title, c.type.replace(/_/g, " "), ALSO[c.type], c.label, ...(c.choices || []), ...keys.map((k) => k?.replace(/^radio\.[^.]+\./, ""))]
       .filter(Boolean).join(" ").toLowerCase();
   };
+  // A radio that the selector doesn't know can't be chosen: offer to add it.
+  function missingRadios(s, id, name) {
+    const c = controls()[id], list = choicesOf(name);
+    const wrong = (c.choices || []).filter((x) => !list.includes(x) && !radios().includes(x));
+    if (c.type === "selector" && wrong.length) s.append(el("p", "note bad", `ShackHub has no radio called ${wrong.join(", ")}. These choices do nothing.`));
+    for (const r of radios().filter((x) => !list.includes(x))) {
+      const box = el("p", "note", `${r} can't be chosen yet. `);
+      box.append(button(`Add ${r}`, async () => {
+        const now = [...choicesOf(name), r];
+        if (doc.selectors?.[name]) doc.selectors[name] = now;
+        else {
+          const a = await api("PUT", "/api/selectors/" + encodeURIComponent(name), now);
+          if (!(a.ok && a.data.ok)) { box.textContent = a.data?.message || "Could not be added"; return; }
+          app.profile.selectors = { ...app.profile.selectors, [name]: now };
+        }
+        if (c.type === "selector" && !(c.choices || []).includes(r)) change("choices " + id, () => {
+          if (c.names) c.names.push(r);
+          (c.choices ||= []).push(r);
+          drawControl(id);
+        });
+        sheet();
+      }, "small"));
+      s.append(box);
+    }
+  }
   function drawPalette(s) {
     const { ready, plain } = palette();
     const away = Object.keys(controls()).filter((id) => !spots()[id]);

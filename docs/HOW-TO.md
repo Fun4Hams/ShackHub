@@ -225,6 +225,20 @@ and switches have one key, the frequency, knobs and faders one for up and one fo
 down. In the file these are `hotkey: space`, `key_up: arrowup` and
 `key_down: arrowdown`.
 
+## Switch one panel between several radios
+
+1. **Devices > Radio selector**: tick the radios and press *Save radios*. A
+   radio that you connect later has to be ticked here too.
+2. In the panel editor add the ready-made control *Radios*, or set *When used*
+   of a selector to *Switch radios*. If a radio is missing in the list, the
+   editor offers to add it.
+3. Write `$radio` in the keys of the other controls where the name of the radio
+   was, such as `radio.$radio.tx.cw`. A key with a fixed name, such as
+   `radio.ftx1.tx.cw`, always stays on that radio, whatever is selected.
+
+If a choice does nothing, look at the *Monitor* tab: it says which radio is
+missing in the selector.
+
 ## Lay out a panel for the phone
 
 Open the panel editor and switch it to **Phone** or **Tablet**. Each has its own
