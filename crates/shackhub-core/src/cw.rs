@@ -69,7 +69,7 @@ fn letter(code: &str) -> char {
 }
 
 /// ln I0(x), the shape of the strength of a tone in noise.
-fn ln_i0(x: f32) -> f32 {
+pub(crate) fn ln_i0(x: f32) -> f32 {
     if x < 3.75 {
         let t = (x / 3.75).powi(2);
         (1.0 + t

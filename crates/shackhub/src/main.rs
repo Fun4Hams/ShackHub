@@ -18,7 +18,6 @@ mod api;
 mod audio_stream;
 mod auth;
 mod console;
-mod cw_stream;
 mod default_profile;
 mod demo;
 mod dxcluster_client;
@@ -43,6 +42,7 @@ mod rigctld_server;
 mod rotctld_client;
 mod runtime;
 mod service;
+mod skimmer_stream;
 mod spectrum_stream;
 #[cfg(feature = "streamdeck")]
 mod streamdeck_surface;
