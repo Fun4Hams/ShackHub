@@ -81,8 +81,9 @@ fn ln_i0(x: f32) -> f32 {
 }
 
 /// How much each frame speaks for a tone: above 0 for, below against.
-/// `power` is in multiples of the noise.
-pub fn evidence(power: &[f32]) -> Vec<f32> {
+/// `power` is in multiples of the noise. Nothing as weak as `quiet` is taken
+/// for a tone, such as noise in the pauses of a loud station.
+pub fn evidence(power: &[f32], quiet: f32) -> Vec<f32> {
     // The strength of the tone now, as signals fade: the loud part of about
     // a second around each frame.
     let step = 24;
@@ -103,7 +104,7 @@ pub fn evidence(power: &[f32]) -> Vec<f32> {
         .enumerate()
         .map(|(i, p)| {
             // Never so weak that noise looks like a tone.
-            let s = (of(i) - 1.0).max(3.0);
+            let s = (of(i) - 1.0).max(3.0).max(quiet);
             ((ln_i0(2.0 * (s * p).sqrt()) - s) * NEW).clamp(-MOST, MOST)
         })
         .collect()
@@ -432,7 +433,7 @@ mod tests {
         let text = "CQ CQ DE DL1ABC DL1ABC PSE K";
         for (db, hand, allowed) in [(30.0, 0.0, 0), (15.0, 0.08, 1), (10.0, 0.05, 3)] {
             for wpm in [12.0, 18.0, 25.0, 32.0, 40.0] {
-                let d = decode(&evidence(&heard(text, wpm, db, hand, 5)), &speeds());
+                let d = decode(&evidence(&heard(text, wpm, db, hand, 5), 0.0), &speeds());
                 let e = errors(&d.text(), text);
                 println!(
                     "{db} dB {wpm} wpm: {} ({e}) fit {:.2} {:.1}",
@@ -452,7 +453,7 @@ mod tests {
         let p: Vec<f32> = (0..2000)
             .map(|_| (r().powi(2) + r().powi(2)) / 2.0)
             .collect();
-        let d = decode(&evidence(&p), &speeds());
+        let d = decode(&evidence(&p, 0.0), &speeds());
         println!("{} {:.2}", d.text(), d.fit);
     }
 }

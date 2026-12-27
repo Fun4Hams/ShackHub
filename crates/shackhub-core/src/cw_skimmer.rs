@@ -347,7 +347,7 @@ impl Track {
         if self.power.len() < 2 * late {
             return false;
         }
-        let e = cw::evidence(&self.power);
+        let e = cw::evidence(&self.power, self.snr * 0.03);
         let mut d = match self.dit {
             Some(dit) => cw::decode(&e, &[dit * 0.93, dit, dit * 1.075]),
             None => cw::decode(&e, &cw::speeds()),
@@ -406,29 +406,20 @@ impl Track {
         if self.text.is_empty() || self.text.ends_with(' ') {
             return;
         }
-        let word = self.text.rsplit(' ').next().unwrap_or("").to_string();
-        if word.chars().all(|c| c == '*') {
-            // Noise in a pause.
-            self.text.truncate(self.text.len() - word.len());
+        let at = self.text.rfind(' ').map_or(0, |i| i + 1);
+        let word = self.text.split_off(at);
+        if is_noise(&word) {
             return;
         }
-        self.text.push(' ');
-        self.word(word);
+        let words = apart(&word).unwrap_or_else(|| vec![word]);
+        for w in &words {
+            self.text.push_str(w);
+            self.text.push(' ');
+        }
+        self.words(words);
     }
 
-    fn word(&mut self, word: String) {
-        const BEFORE: [&str; 5] = ["DE", "CQ", "TEST", "QRZ", "TU"];
-        // Words that run together.
-        let mut words = vec![word];
-        if !plausible(&words[0]) {
-            for b in BEFORE {
-                let rest = words[0].strip_prefix(b).filter(|r| plausible(r));
-                if let Some(rest) = rest.map(String::from) {
-                    words = vec![b.to_string(), rest];
-                    break;
-                }
-            }
-        }
+    fn words(&mut self, words: Vec<String>) {
         for w in words {
             if plausible(&w) && w.len() <= 12 {
                 let mut before = self.words.iter().rev().skip_while(|x| **x == w);
@@ -467,6 +458,32 @@ impl Track {
             }
         }
     }
+}
+
+/// Words before the callsign of the one who sends.
+const BEFORE: [&str; 5] = ["DE", "CQ", "TEST", "QRZ", "TU"];
+
+/// Single dits and the like, as noise in a pause makes them.
+fn is_noise(word: &str) -> bool {
+    let w = word.trim_matches('*');
+    w.chars().all(|c| matches!(c, 'E' | '*')) || matches!(w, "T" | "I")
+}
+
+/// Words that were sent without a gap: `TESTDL1ABC`. None if there is
+/// anything in it that is neither a usual word nor a callsign.
+fn apart(word: &str) -> Option<Vec<String>> {
+    if plausible(word) || BEFORE.contains(&word) {
+        return Some(vec![word.to_string()]);
+    }
+    let first = BEFORE.iter().find_map(|b| {
+        let mut rest = apart(word.strip_prefix(b)?)?;
+        rest.insert(0, b.to_string());
+        Some(rest)
+    });
+    first.or_else(|| {
+        let call = word.strip_suffix("TEST").filter(|c| plausible(c))?;
+        Some(vec![call.to_string(), "TEST".to_string()])
+    })
 }
 
 /// Whether two callsigns differ by one character.
@@ -662,6 +679,32 @@ mod tests {
         k.push(s.into_iter(), 7_020_000.0);
         assert!(k.stations().is_empty(), "{:?}", k.stations());
         println!("{} signals", k.signals());
+    }
+
+    #[test]
+    fn joined_words_and_noise() {
+        let apart = |w: &str| apart(w).map(|w| w.join(" "));
+        for (joined, right) in [
+            ("TESTR4BD", "TEST R4BD"),
+            ("CQR7TD", "CQ R7TD"),
+            ("TUR6CC", "TU R6CC"),
+            ("R8WXTEST", "R8WX TEST"),
+            ("CQDEDL1ABC", "CQ DE DL1ABC"),
+            ("CQCQ", "CQ CQ"),
+            ("CQ7ABC", "CQ7ABC"),
+            ("TEST", "TEST"),
+        ] {
+            assert_eq!(apart(joined).as_deref(), Some(right));
+        }
+        for w in ["TUESDAY", "DEAR", "54N41O", "TESTRB CC", ""] {
+            assert_eq!(apart(w), None);
+        }
+        for w in ["E", "*", "EE", "*****T*", "E*", "I"] {
+            assert!(is_noise(w), "{w}");
+        }
+        for w in ["TU", "ES", "5NN", "R", "K", "*R8WX"] {
+            assert!(!is_noise(w), "{w}");
+        }
     }
 
     #[test]
