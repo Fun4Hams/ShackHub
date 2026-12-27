@@ -2015,10 +2015,13 @@ const panels = (() => {
       function show() {
         const x = decoders.get(id), now = d.heard, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz`;
         const low = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+        // The last word may still be going on: half a callsign is no callsign.
+        const whole = /\s$/.test(now?.text ?? ""), look = text ? text + (whole ? " " : "") : says;
         // Drawn anew only if it changed: it can be selected.
-        if (shown !== (text || says) && !(shown && String(getSelection()) && box.contains(getSelection().anchorNode))) {
-          shown = text || says;
-          words.replaceChildren(...(text ? text.split(" ").flatMap((w) => {
+        if (shown !== look && !(shown && String(getSelection()) && box.contains(getSelection().anchorNode))) {
+          shown = look;
+          words.replaceChildren(...(text ? text.split(" ").flatMap((w, i, all) => {
+            if (!whole && i === all.length - 1) return [w + " "];
             const call = w.replace(/[^A-Z0-9/]/g, "");
             // At least a letter and a digit with a letter after it.
             if (!ctx.enabled || !/^(?=.*[A-Z])[A-Z0-9]+\d[A-Z]+(\/[A-Z0-9]+)?$|^[A-Z0-9]+\/[A-Z0-9]*\d[A-Z]+$/.test(call) || call.length < 3) return [w + " "];
