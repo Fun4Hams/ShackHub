@@ -695,6 +695,15 @@
 ]
 },
 {
+"key": "tx.meter.alc",
+"desc": "ALC (Yaesu and Icom, read only)",
+"values": "%",
+"kinds": [
+"kenwood",
+"icom"
+]
+},
+{
 "key": "tx.meter.mic",
 "desc": "Mic level (read only)",
 "values": "dB",

@@ -158,6 +158,14 @@ impl KenwoodCodec {
         v
     }
 
+    /// Meters that only mean something while transmitting.
+    pub fn tx_polls(&self) -> Vec<String> {
+        match self.dialect {
+            KenwoodDialect::Yaesu => vec!["RM4;".into()],
+            _ => Vec::new(),
+        }
+    }
+
     fn builtin_polls(&self, fast: bool) -> Vec<&'static str> {
         match (self.dialect, fast) {
             // Never "TX;" here: on Kenwood (and Thetis in Kenwood mode) a bare
@@ -388,6 +396,14 @@ impl KenwoodCodec {
                         }
                     }
                     "TX" => push("tx.ptt", Value::Bool(arg != "0")),
+                    // ALC, RM4nnn or RM4nnn000: 64 is the end of its zone,
+                    // as in Hamlib
+                    "RM" if arg.starts_with('4') => {
+                        if let Some(v) = arg.get(1..4).and_then(num) {
+                            let v = (v / 0.64).round().min(100.0);
+                            push("tx.meter.alc", Value::Number(v));
+                        }
+                    }
                     "FT" => push("rx1.split", Value::Bool(arg == "1")),
                     "KS" => num(arg)
                         .into_iter()
@@ -777,6 +793,16 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn yaesu_alc() {
+        let c = KenwoodCodec::new(KenwoodDialect::Yaesu);
+        assert_eq!(c.tx_polls(), ["RM4;"]);
+        for (answer, percent) in [("RM4000", 0.0), ("RM4032000", 50.0), ("RM4255000", 100.0)] {
+            let alc = ("tx.meter.alc".to_string(), Value::Number(percent));
+            assert_eq!(c.decode(answer), [alc]);
         }
     }
 
