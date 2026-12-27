@@ -22,11 +22,11 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
 > bridge's default topic is now `shackhub` (set `topic: midi2cat` to keep
 > the old one).
 
-> **Status:** 1.2, with receive and transmit audio, QSO logging and DX
-> cluster spots in [web panels](#web-panels). ShackHub is tested with
+> **Status:** 1.3, with [FT8 and FT4](#ft8-and-ft4), a [CW skimmer](#cw-skimmer)
+> and [CW sending](#cw-sending) in web panels. ShackHub is tested with
 > Thetis, an FTX-1 and the Behringer X-Touch One and Universal; rotators,
-> antenna switches and transmit audio through a USB sound device so far with
-> simulated devices only. The profile format is
+> antenna switches and the RTTY skimmer so far with simulated devices only.
+> The profile format is
 > stable (`version: 1`); later releases update older profiles by themselves.
 > New here? Start with [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md).
 
@@ -56,6 +56,8 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
   phone, with meters, spectrum and waterfall, receive and transmit audio,
   band map, memories, rotator, antenna switch, QSO logging and DX cluster
   spots.
+- **FT8, FT4, CW and RTTY:** work FT8 and FT4 from the first call to the log, send CW
+  text, and see who sends CW or RTTY on the band. No other program is needed.
 - **Web UI:** devices with connection state, MIDI-learn, live monitor,
   state view, profile editor, command reference, accounts with roles.
 - **Runs** on macOS, Windows, Linux and Raspberry Pi, with autostart.
