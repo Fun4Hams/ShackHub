@@ -2001,7 +2001,7 @@ const panels = (() => {
       if (!editor && !decoders.has(id)) ft8Decoder(id, source, got, () => views.get(id)?.changed?.(), () => {});
       return { el: box, level, show };
     }
-    const heard = rtty && teletype();
+    const heard = rtty ? teletype() : null;
     if (heard) { head.after(heard.el); tools.after(heard.level); }
     const why = (r) => (r?.status === 403 ? "Your account may not transmit" : r?.data?.message || "No answer from ShackHub");
     const his = () => call.value.trim().toUpperCase();
@@ -3241,6 +3241,17 @@ const panels = (() => {
   });
 
   // ---------------------------------------------------------- drawing
+  // A control that fails must not take the rest of the panel with it.
+  function make(id, c, ctx) {
+    try {
+      return KINDS[c.type](id, c, ctx);
+    } catch (err) {
+      console.error(err);
+      const e = el("div", "pc"), says = el("p", "pc-says bad", "This control can't be shown. Reload the page, and report it if that doesn't help");
+      e.append(el("span", "pc-label", c.label || id), says);
+      return { el: e, show() {} };
+    }
+  }
   function rights(maps, type) {
     const me = app.me || {};
     const tx = ["microphone", "cw_keyer", "rtty_keyer"].includes(type) || transmits(maps);
@@ -3366,7 +3377,7 @@ const panels = (() => {
       if (!place) continue; // not on this screen
       const maps = mapped(panel, id);
       const ctx = { maps, steps, light: hasLight(panel, id), key: keyShown(maps, panel.feedback, id), cell: cellOf(kind, layout.columns), ...rights(maps, c.type) };
-      const v = KINDS[c.type](id, { ...c, size: place.size }, ctx);
+      const v = make(id, { ...c, size: place.size }, ctx);
       v.color = c.color;
       const [x, y] = place.at, [w, h] = place.size || [1, 1];
       v.el.style.gridArea = `${y + 1} / ${x + 1} / span ${h} / span ${w}`;
@@ -3425,7 +3436,7 @@ const panels = (() => {
     },
     // For the editor: draw a control that does nothing, and take over the grid.
     build(id, c, maps, feedback, kind, columns) {
-      return KINDS[c.type](id, c, { maps, light: hasLight({ feedback }, id), key: keyShown(maps, feedback, id), cell: cellOf(kind, columns), enabled: true });
+      return make(id, c, { maps, light: hasLight({ feedback }, id), key: keyShown(maps, feedback, id), cell: cellOf(kind, columns), enabled: true });
     },
     layoutOf,
     only,
