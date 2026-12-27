@@ -836,6 +836,10 @@ version 2.10.3.13, and with the Yaesu FTX-1.
 
 ![Sending CW, with a station picked from the CW skimmer](docs/images/panel-cw-sending.png)
 
+- **What the tuned station sends** is at the top, read from the receive sound, also from callers up
+  to 200 Hz beside the frequency. A click on a callsign fills it in, without tuning the radio.
+  **Clear** empties the text. The radio has to be in CW, and needs sound in ShackHub, as for
+  [Receive audio](#receive-audio).
 - **Stop** ends it at once. So does Escape, and PTT off.
 - **Messages** can be changed in the panel editor, one in each line, such as
   `CQ = CQ CQ DE {mycall} {mycall} K`. `{mycall}` is your callsign from the profile, `{call}`
@@ -858,6 +862,10 @@ version 2.10.3.13, and with the Yaesu FTX-1.
   too high: at 30 WPM, up to 10 ms was fine and the usual 20 ms was not.
 - **FTX-1:** a text has at most 50 characters and goes through text memory 5, whose content
   is overwritten. The next text has to wait until the last one is sent.
+
+To try it without transmitting, start `cargo run --release --example cw_contest` and add a TCI
+radio with the address `ws://127.0.0.1:50995`. DL5AB calls CQ in a contest there, and SP9XYZ
+answers yours.
 
 A button on a controller sends a message too:
 

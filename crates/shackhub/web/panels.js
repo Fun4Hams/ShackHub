@@ -1967,7 +1967,7 @@ const panels = (() => {
     const speed = () => (kind()?.kind === "tci" ? "cw.macro_speed" : "cw.speed");
     const tell = (t, bad = false) => { says.textContent = t; says.classList.toggle("bad", bad); };
     const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${radio()}.${k}`), v).catch(() => null);
-    // The received text, and how loud RTTY is sent.
+    // The received text; for RTTY also how it is sent, and how loud.
     function teletype() {
       const box = el("div", "cw-along"), info = el("span"), words = el("bdo"), level = el("label", "ft8-level", "TX level");
       const loud = el("input"), loudText = el("span"), meters = el("span", "ft8-meters");
@@ -2013,7 +2013,7 @@ const panels = (() => {
       const sendLevel = () => { clearTimeout(waiting); waiting = 0; decoders.get(id)?.send({ band: band(), db: +loud.value }); };
       loud.addEventListener("input", () => { held = Date.now(); say(); if (!waiting) waiting = setTimeout(sendLevel, 150); });
       loud.addEventListener("change", () => { held = Date.now(); say(); sendLevel(); });
-      const source = () => (radio() ? `api/rtty/${encodeURIComponent(radio())}/1?sound=true` : "");
+      const source = () => (radio() ? `api/${rtty ? "rtty" : "cw"}/${encodeURIComponent(radio())}/1?sound=true` : "");
       function got(m) {
         if (m.levels) d.levels = m.levels; else d.heard = m.reading;
         views.get(id)?.changed?.();
@@ -2035,7 +2035,7 @@ const panels = (() => {
       }
       let shown = null;
       function show() {
-        const x = decoders.get(id), now = d.heard && { ...d.heard, text: since(d.heard.text) }, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz`;
+        const x = decoders.get(id), now = d.heard && { ...d.heard, text: since(d.heard.text) }, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || (rtty ? `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz` : "What the tuned station sends appears here");
         const low = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
         // The last word may still be going on: half a callsign is no callsign.
         const whole = /\s$/.test(now?.text ?? ""), look = text ? text + (whole ? " " : "") : says;
@@ -2055,6 +2055,10 @@ const panels = (() => {
           if (low) box.scrollTop = box.scrollHeight;
         }
         box.classList.toggle("empty", !text);
+        if (!rtty) {
+          info.textContent = text ? [now.wpm && `${now.wpm} WPM`, `${now.snr} dB`].filter(Boolean).join(" · ") : "";
+          return;
+        }
         const busy = !!state("rtty.sending");
         for (const [k, f] of Object.entries(fields)) {
           if (document.activeElement !== f || f.type === "checkbox") f[f.type === "checkbox" ? "checked" : "value"] = how[k];
@@ -2079,8 +2083,10 @@ const panels = (() => {
       if (!editor && !decoders.has(id)) ft8Decoder(id, source, got, () => views.get(id)?.changed?.(), () => {});
       return { el: box, clear, level, setup, show };
     }
-    const heard = rtty ? teletype() : null;
-    if (heard) { dial.before(heard.clear); head.after(heard.el); tools.after(heard.level, heard.setup); }
+    const heard = teletype();
+    dial.before(heard.clear);
+    head.after(heard.el);
+    if (rtty) tools.after(heard.level, heard.setup);
     const why = (r) => (r?.status === 403 ? "Your account may not transmit" : r?.data?.message || "No answer from ShackHub");
     const his = () => call.value.trim().toUpperCase();
 
@@ -2192,17 +2198,17 @@ const panels = (() => {
       const note = rtty ? out || state("rtty.note") || "" : state("cw.note") || "";
       if (note !== noted) { if (note || says.textContent === noted) tell(note, !!note && !out); noted = note; }
       if (radio() && !can) tell(rtty ? "This radio has no sound device for transmit audio yet. Choose one under Devices" : "ShackHub cannot send CW text with this radio", true);
-      heard?.show();
+      heard.show();
     }
     draw();
     showPast();
     return {
       el: e,
-      show() { if (rtty) decoders.get(id)?.check(); draw(); },
+      show() { decoders.get(id)?.check(); draw(); },
       changed: draw,
       take(s, r) { if (r !== radio()) return; call.value = d.call = s; d.began = performance.now(); },
       watches: (k) => k.startsWith("var.") || /\.(tx\.(cw|ptt|meter\.\w+)|rtty\.\w+|cw\.(note|(macro_)?speed)|rx1\.(mode|band|vfo\.a\.freq))$/.test(k),
-      again() { if (rtty) decoders.get(id)?.check(); draw(); },
+      again() { decoders.get(id)?.check(); draw(); },
     };
   }
   // The form for a QSO, filled in as far as known.
