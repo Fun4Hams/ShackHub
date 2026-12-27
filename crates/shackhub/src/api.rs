@@ -2015,6 +2015,9 @@ async fn spectrum_session(
 struct SkimmerQuery {
     #[serde(default)]
     mirror: bool,
+    /// From the receive sound, also if there is a signal stream.
+    #[serde(default)]
+    sound: bool,
 }
 
 /// The CW stations around a receiver, about once a second, see
@@ -2026,7 +2029,7 @@ async fn cw(
     headers: axum::http::HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    skimmer(api, Kind::Cw, endpoint, rx, q.mirror, headers, upgrade)
+    skimmer(api, Kind::Cw, endpoint, rx, q, headers, upgrade)
 }
 
 /// The same for RTTY.
@@ -2037,7 +2040,7 @@ async fn rtty(
     headers: axum::http::HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    skimmer(api, Kind::Rtty, endpoint, rx, q.mirror, headers, upgrade)
+    skimmer(api, Kind::Rtty, endpoint, rx, q, headers, upgrade)
 }
 
 fn skimmer(
@@ -2045,7 +2048,7 @@ fn skimmer(
     kind: Kind,
     endpoint: String,
     rx: u32,
-    mirror: bool,
+    q: SkimmerQuery,
     headers: axum::http::HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
@@ -2053,9 +2056,9 @@ fn skimmer(
         return Err(StatusCode::NOT_FOUND);
     }
     let token = auth::token_of(&headers);
-    Ok(upgrade.max_message_size(1024).on_upgrade(move |socket| {
-        skimmer_session(api, socket, token, endpoint, rx - 1, kind, mirror)
-    }))
+    Ok(upgrade
+        .max_message_size(1024)
+        .on_upgrade(move |socket| skimmer_session(api, socket, token, endpoint, rx - 1, kind, q)))
 }
 
 async fn skimmer_session(
@@ -2065,7 +2068,7 @@ async fn skimmer_session(
     endpoint: String,
     receiver: u32,
     kind: Kind,
-    mirror: bool,
+    q: SkimmerQuery,
 ) {
     let says = |s: &str| Message::Text(serde_json::json!({ "says": s }).to_string().into());
     let source = match skimmer_source(&api, &endpoint, receiver, kind).await {
@@ -2076,11 +2079,12 @@ async fn skimmer_session(
         }
     };
     let mut watching = match &source {
-        Source::Tci((url, _)) => {
+        // Only CW is read from sound.
+        Source::Tci((url, _)) if !q.sound || kind == Kind::Rtty => {
             let tuned = Tuned::new(&api.hub, &endpoint, receiver);
-            crate::skimmer_stream::watch(&api.skimmers, url, receiver, kind, mirror, tuned)
+            crate::skimmer_stream::watch(&api.skimmers, url, receiver, kind, q.mirror, tuned)
         }
-        Source::Device(_) => crate::skimmer_stream::watch_sound(
+        _ => crate::skimmer_stream::watch_sound(
             &api.skimmers,
             &api.sounds,
             &source,

@@ -1938,6 +1938,50 @@ const panels = (() => {
     const speed = () => (kind()?.kind === "tci" ? "cw.macro_speed" : "cw.speed");
     const tell = (t, bad = false) => { says.textContent = t; says.classList.toggle("bad", bad); };
     const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${radio()}.${k}`), v).catch(() => null);
+    // What the tuned station sends, from the receive sound.
+    const along = el("div", "cw-along"), words = el("bdo"), info = el("span"), clear = el("button", "cw-clear", "Clear");
+    words.dir = "ltr";
+    along.append(words, info);
+    Object.assign(clear, { type: "button", title: "Clears the received text" });
+    head.after(along);
+    dial.before(clear);
+    // ShackHub sends the last 400 characters again and again. After "Clear"
+    // only what came since is shown; a word that is still going on stays.
+    clear.addEventListener("click", () => {
+      if (editor || !d.heard) return;
+      d.cleared = d.heard.text.replace(/\S+$/, "");
+      showHeard();
+    });
+    function since(t) {
+      const old = d.cleared ?? "";
+      for (let k = Math.min(old.length, t.length); k > 0 && k >= Math.min(12, old.length); k--) if (t.startsWith(old.slice(-k))) return t.slice(k);
+      d.cleared = ""; // all of it is new
+      return t;
+    }
+    let shown = null;
+    function showHeard() {
+      const x = decoders.get(id), t = x?.says || !d.heard ? "" : since(d.heard.text).trimEnd();
+      const look = t || x?.says || "What the tuned station sends appears here";
+      // Drawn anew only if it changed: it can be selected.
+      if (shown !== look && !(shown && String(getSelection()) && along.contains(getSelection().anchorNode))) {
+        shown = look;
+        const low = along.scrollHeight - along.scrollTop - along.clientHeight < 30;
+        words.replaceChildren(...(t ? t.split(" ").flatMap((w) => {
+          const s = w.replace(/[^A-Z0-9/]/g, "");
+          // At least a letter, and a digit with a letter after it.
+          if (!ctx.enabled || s.length < 3 || !/^(?=.*[A-Z])[A-Z0-9]+\d[A-Z]+(\/[A-Z0-9]+)?$|^[A-Z0-9]+\/[A-Z0-9]*\d[A-Z]+$/.test(s)) return [w + " "];
+          const b = el("b", "", w);
+          b.title = `Take ${s} as the callsign`;
+          b.addEventListener("click", () => { if (!editor) callChosen(s, radio()); });
+          return [b, " "];
+        }) : [look]));
+        if (low) along.scrollTop = along.scrollHeight;
+      }
+      along.classList.toggle("empty", !t);
+      info.textContent = t ? [d.heard.wpm && `${d.heard.wpm} WPM`, `${d.heard.snr} dB`].filter(Boolean).join(" · ") : "";
+    }
+    const source = () => (radio() ? `api/cw/${encodeURIComponent(radio())}/1?sound=true` : "");
+    if (!editor && !decoders.has(id)) ft8Decoder(id, source, (m) => { d.heard = m.reading; views.get(id)?.changed?.(); }, () => views.get(id)?.changed?.(), () => {});
     const why = (r) => (r?.status === 403 ? "Your account may not transmit" : r?.data?.message || "No answer from ShackHub");
     const his = () => call.value.trim().toUpperCase();
 
@@ -2046,13 +2090,15 @@ const panels = (() => {
       if (radio() && !can) tell("ShackHub cannot send CW text with this radio", true);
     }
     draw();
+    showHeard();
     showPast();
     return {
       el: e,
-      show: draw,
+      show() { decoders.get(id)?.check(); draw(); },
+      changed: showHeard,
       take(s, r) { if (r !== radio()) return; call.value = d.call = s; d.began = performance.now(); },
       watches: (k) => k.startsWith("var.") || /\.(tx\.cw|cw\.(note|(macro_)?speed)|rx1\.(mode|vfo\.a\.freq))$/.test(k),
-      again: draw,
+      again() { decoders.get(id)?.check(); draw(); },
     };
   }
   // The form for a QSO, filled in as far as known.

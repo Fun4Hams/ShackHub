@@ -39,6 +39,9 @@ const PARTS: &[(f64, f64)] = &[
 const SHOWN: usize = 80;
 const ALONG: usize = 400;
 
+/// So far from the tone of a tuned station it is read along, in Hz.
+const NEAR: f64 = 200.0;
+
 /// How the sound of a receiver belongs to frequencies.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
@@ -136,9 +139,15 @@ impl CwSkimmer {
         let Some(pitch) = self.place.and_then(|p| p.pitch) else {
             return;
         };
-        let near = |t: &&Track| (t.hz - pitch).abs() < 120.0 && !t.talk.text.trim().is_empty();
-        let best = self.tracks.iter().filter(near);
-        if let Some(t) = best.max_by(|a, b| a.snr.total_cmp(&b.snr)) {
+        let off = |t: &Track| (t.hz - pitch).abs();
+        let near = |t: &&Track| off(t) < NEAR && t.talk.text.trim().len() > 1;
+        // Whoever sent last; of several at a time the strong one, unless it
+        // is further off: 10 dB for 200 Hz.
+        let worth = |t: &Track| 10.0 * t.snr.max(1e-3).log10() - off(t) as f32 / 20.0;
+        let all = || self.tracks.iter().filter(near);
+        let last = all().map(|t| t.gone).min().unwrap_or(0);
+        let best = all().filter(|t| t.gone <= last + 1);
+        if let Some(t) = best.max_by(|a, b| worth(a).total_cmp(&worth(b))) {
             self.reading = Reading {
                 text: t.talk.text.clone(),
                 wpm: t.speed(),
@@ -314,8 +323,13 @@ impl Track {
         let done = d
             .chars
             .iter()
-            .take(d.chars.len().saturating_sub(1))
-            .take_while(|c| c.end + (3.0 * d.dit) as usize <= limit)
+            .enumerate()
+            .take_while(|(i, c)| {
+                // The last one stays open longer: more may belong to it.
+                let last = i + 1 == d.chars.len();
+                let wait = if last { 10.0 } else { 3.0 };
+                c.end + (wait * d.dit) as usize <= limit
+            })
             .count();
         let Some(last) = done.checked_sub(1) else {
             // Nothing for long, or something that is no code.
@@ -325,7 +339,8 @@ impl Track {
             }
             return false;
         };
-        let mut loud = self.power.clone();
+        // Without the silence after it.
+        let mut loud = self.power[..(d.chars[last].end + 1).min(self.power.len())].to_vec();
         let k = loud.len() * 4 / 5;
         self.snr = *loud.select_nth_unstable_by(k, f32::total_cmp).1;
         for c in &d.chars[..done] {
@@ -398,6 +413,55 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Sends each text once, one after the other, with silence after it.
+    fn along(all: &[(&str, f64, f32, f32)]) -> Vec<String> {
+        let rate = 12_000;
+        let mut k = CwSkimmer::sound(rate);
+        let place = Place {
+            dial: 7e6,
+            pitch: Some(600.0),
+            lower: false,
+        };
+        let mut seed = 5;
+        all.iter()
+            .map(|(text, hz, wpm, snr)| {
+                let mut one = sender(text, *hz, *wpm, *snr);
+                one.after = 2.0;
+                let long = cw::keyed(text, || 0.0).last().unwrap().1 * 1.2 / wpm;
+                let mut s = band(rate, 0.0, 30, &[one]);
+                // Until the pause before it is sent again.
+                s.truncate(((2.0 + long + 0.4) * rate as f32) as usize);
+                s.extend(
+                    (0..rate * 6)
+                        .map(|_| Complex32::new(noise(&mut seed), noise(&mut seed)) * 0.001),
+                );
+                k.push_sound(s.iter().map(|x| x.re * 1.4), place);
+                k.reading().text.trim().to_string()
+            })
+            .collect()
+    }
+
+    /// The end of an exchange is what counts in a contest.
+    #[test]
+    fn reads_the_last_character() {
+        for text in ["5NN 22", "TU 5NN 2T", "DL1ABC 599 17", "SP9XYZ"] {
+            for wpm in [18.0, 25.0, 32.0] {
+                assert_eq!(along(&[(text, 600.0, wpm, 25.0)]), [text], "{wpm}");
+            }
+        }
+    }
+
+    /// Whoever answers a CQ is not exactly on its frequency.
+    #[test]
+    fn reads_whoever_sends_last() {
+        let all = [
+            ("CQ TEST DL1ABC", 600.0, 25.0, 30.0),
+            ("SP9XYZ", 720.0, 28.0, 15.0),
+            ("F5AB F5AB", 450.0, 22.0, 20.0),
+        ];
+        assert_eq!(along(&all), ["CQ TEST DL1ABC", "SP9XYZ", "F5AB F5AB"]);
     }
 
     #[test]
