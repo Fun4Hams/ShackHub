@@ -7,13 +7,16 @@
 //! ```
 //!
 //! Then add a TCI radio with the address `ws://127.0.0.1:50992` to ShackHub.
-//! The first number is how many stations there are.
+//! The first number is how many stations there are. CW text that ShackHub
+//! sends is printed, and the radio says that it transmits for as long as it
+//! would take.
 
 use futures_util::{SinkExt, StreamExt};
-use shackhub_core::{cw, rtty};
+use shackhub_core::{cw, cw_keyer, rtty};
 use std::f64::consts::TAU;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
 const RATE: usize = 192_000;
@@ -145,13 +148,16 @@ async fn client(socket: TcpStream, band: &'static [f32]) {
     };
     let hello = format!(
         "protocol:Demo,1.9;device:Demo;trx_count:1;dds:0,{CENTER};vfo:0,0,14030000;\
-         modulation:0,cwu;split_enable:0,false;trx:0,false;start;ready;"
+         modulation:0,cwu;split_enable:0,false;trx:0,false;\
+         cw_macros_speed:25;start;ready;"
     );
     if ws.send(Message::text(hello)).await.is_err() {
         return;
     }
     let mut tick = tokio::time::interval(Duration::from_secs_f64(BLOCK as f64 / RATE as f64));
     let (mut on, mut at) = (false, 0);
+    // Until when it transmits, and how fast.
+    let (mut until, mut wpm) = (None::<Instant>, 25.0);
     loop {
         tokio::select! {
             _ = tick.tick(), if on => {
@@ -166,6 +172,13 @@ async fn client(socket: TcpStream, band: &'static [f32]) {
                     return;
                 }
             }
+            _ = tokio::time::sleep_until(until.unwrap_or_else(Instant::now)), if until.is_some() => {
+                until = None;
+                println!("CW: done");
+                if ws.send(Message::text("trx:0,false;")).await.is_err() {
+                    return;
+                }
+            }
             m = ws.next() => {
                 let Some(Ok(m)) = m else { return };
                 let Message::Text(t) = m else { continue };
@@ -174,6 +187,23 @@ async fn client(socket: TcpStream, band: &'static [f32]) {
                     let answer = match name {
                         "iq_start" => { on = true; tick.reset(); continue }
                         "iq_stop" => { on = false; continue }
+                        "cw_macros_speed" => {
+                            wpm = args.parse().unwrap_or(wpm);
+                            format!("{c};")
+                        }
+                        "cw_macros" => {
+                            let text = args.split_once(',').map_or("", |a| a.1);
+                            println!("CW: {}", text.to_ascii_uppercase());
+                            let long = cw_keyer::duration_ms(text, wpm) / 1000.0;
+                            let from = until.unwrap_or_else(Instant::now);
+                            until = Some(from + Duration::from_secs_f64(long));
+                            "trx:0,true;".into()
+                        }
+                        "cw_macros_stop" => {
+                            println!("CW: stop");
+                            until = None;
+                            "trx:0,false;".into()
+                        }
                         // The picture stays, the radio only tunes in it.
                         "dds" => format!("dds:0,{CENTER};"),
                         "vfo" if args.split(',').count() == 3 => format!("{c};"),

@@ -273,10 +273,17 @@ impl Automation {
     }
 }
 
+/// Whether setting this key can make a radio transmit.
+fn would_key(k: &str) -> bool {
+    [".tx.ptt", ".tx.tune", ".tx.cw", ".cw.send"]
+        .iter()
+        .any(|end| k.ends_with(end))
+}
+
 /// Actions that may not run without a hand on a control: anything that
 /// transmits, and `step` (it needs a turning control).
 fn automation_action_error(a: &Action) -> Option<String> {
-    let tx = |k: &str| k.ends_with(".tx.ptt") || k.ends_with(".tx.tune");
+    let tx = |k: &str| would_key(k);
     match a {
         Action::Set { key, .. } | Action::Toggle(key) | Action::Cycle { key, .. } if tx(key) => {
             Some(format!("{key} cannot be set by an automation (transmit)"))
@@ -465,6 +472,8 @@ pub enum PanelControlType {
     CwSkimmer,
     /// The RTTY stations in a radio's signal stream.
     RttySkimmer,
+    /// Sends text and stored messages in CW.
+    CwKeyer,
     /// The list of memories.
     Memories,
     /// A compass that shows and turns a rotator.
@@ -491,6 +500,7 @@ impl PanelControlType {
                 | Self::Ft8
                 | Self::CwSkimmer
                 | Self::RttySkimmer
+                | Self::CwKeyer
         )
     }
 
@@ -515,7 +525,8 @@ impl PanelControlType {
             | Self::SendSpot
             | Self::Ft8
             | Self::CwSkimmer
-            | Self::RttySkimmer => false,
+            | Self::RttySkimmer
+            | Self::CwKeyer => false,
         }
     }
 }
@@ -590,6 +601,18 @@ pub struct PanelControl {
     /// Audio and microphone: how the sound travels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codec: Option<SoundCodec>,
+    /// CW sending: the stored messages; without any there are the usual ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<CwMessage>,
+}
+
+/// `{ name: CQ, text: "CQ CQ DE {mycall} {mycall} K" }`. `{call}` and `{rst}`
+/// are what is typed in the panel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CwMessage {
+    pub name: String,
+    pub text: String,
 }
 
 /// How sound travels between a page and ShackHub. Without a choice it is
@@ -1853,7 +1876,7 @@ impl Profile {
             } else if p.rows[..i].iter().any(|o| o.key == r.key) {
                 errors.push(format!("{row} needs its own key"));
             }
-            if crate::engine::is_tx_key(&r.key) {
+            if would_key(&r.key) {
                 errors.push(format!("{row}: {} would transmit", r.key));
             }
             if let Some(radio) = &r.radio {
@@ -1878,7 +1901,7 @@ impl Profile {
             if p.key.trim().is_empty() {
                 errors.push(format!("{label} needs the key that switches it"));
             }
-            if crate::engine::is_tx_key(&p.key) {
+            if would_key(&p.key) {
                 errors.push(format!("{label}: {} would transmit", p.key));
             }
             if !self.has_radio(&p.radio) {
@@ -2040,7 +2063,7 @@ impl Profile {
             }
             for (src, targets) in r.routes() {
                 for k in std::iter::once(&src).chain(targets.iter()) {
-                    if k.ends_with(".tx.ptt") || k.ends_with(".tx.tune") {
+                    if would_key(k) {
                         errors.push(format!("{label}: {k} cannot be synced (transmit)"));
                     }
                 }

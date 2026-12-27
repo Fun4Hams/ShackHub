@@ -175,6 +175,7 @@ impl KenwoodCodec {
             (KenwoodDialect::Yaesu, true) => vec!["FA;", "SM0;", "TX;"],
             (KenwoodDialect::Yaesu, false) => vec![
                 "FB;", "MD0;", "MD1;", "AG0;", "RG0;", "NL0;", "RL0;", "BC0;", "PC;", "FT;", "LK;",
+                "KS;",
             ],
         }
     }
@@ -388,6 +389,9 @@ impl KenwoodCodec {
                     }
                     "TX" => push("tx.ptt", Value::Bool(arg != "0")),
                     "FT" => push("rx1.split", Value::Bool(arg == "1")),
+                    "KS" => num(arg)
+                        .into_iter()
+                        .for_each(|n| push("cw.speed", Value::Number(n))),
                     "LK" => push("rx1.lock", Value::Bool(arg != "0")),
                     // SM0nnn: 0..255, S9 at about 130
                     "SM" => {
@@ -494,6 +498,16 @@ impl KenwoodCodec {
                 "tx.ptt" => format!("TX{};", b as u8),
                 "rx1.split" => format!("FT{};", b as u8),
                 "rx1.lock" => format!("LK{};", b as u8),
+                "cw.speed" => format!("KS{:03};", n?.round().clamp(4.0, 60.0) as u32),
+                // Free text goes through the last text memory, as in Hamlib.
+                "cw.send" => {
+                    let text = crate::cw_keyer::clean(&value.to_string());
+                    if text.is_empty() || text.len() > crate::cw_keyer::LONGEST_YAESU {
+                        return None;
+                    }
+                    format!("KM5{text};KY05;")
+                }
+                "tx.cw" if !b => "KY00;".into(),
                 "tx.drive" | "tx.power" => {
                     let head = self.yaesu_head.load(Ordering::Relaxed);
                     let max = if head == 1 { 10.0 } else { 100.0 };
@@ -730,6 +744,27 @@ mod tests {
 
     /// A poll must only read. A bare `TX;` keys a Kenwood radio (and Thetis),
     /// so it may never be sent as a query, whatever the dialect.
+    #[test]
+    fn yaesu_sends_cw_text_from_a_memory() {
+        let c = KenwoodCodec::new(KenwoodDialect::Yaesu);
+        let send = |t: &str| c.encode("cw.send", &Value::Text(t.into()));
+        assert_eq!(send("tu 73;").unwrap(), "KM5TU 73;KY05;");
+        assert_eq!(send(&"E".repeat(51)), None);
+        assert_eq!(c.encode("tx.cw", &Value::Bool(false)).unwrap(), "KY00;");
+        assert_eq!(c.encode("tx.cw", &Value::Bool(true)), None);
+        assert_eq!(
+            c.encode("cw.speed", &Value::Number(24.0)).unwrap(),
+            "KS024;"
+        );
+        assert_eq!(
+            c.decode("KS024"),
+            [("cw.speed".to_string(), Value::Number(24.0))]
+        );
+        // Other radios are not asked to do this.
+        let c = KenwoodCodec::new(KenwoodDialect::Ts2000);
+        assert_eq!(c.encode("cw.send", &Value::Text("E".into())), None);
+    }
+
     #[test]
     fn polls_never_key_the_transmitter() {
         for d in [KenwoodDialect::Ts2000, KenwoodDialect::Zz] {

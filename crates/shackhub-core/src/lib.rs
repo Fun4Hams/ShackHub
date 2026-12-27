@@ -13,6 +13,7 @@ pub mod commands;
 pub mod config;
 pub mod curve;
 pub mod cw;
+pub mod cw_keyer;
 pub mod cw_skimmer;
 pub mod default_panel;
 pub mod dxcluster;

@@ -273,7 +273,7 @@ feedback:
   - { key: "radio.$radio.tx.ptt", output: { surface: shack, control: ptt } }
 ```
 
-Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `ft8`, `cw_skimmer`, `rtty_skimmer`,
+Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `ft8`, `cw_skimmer`, `rtty_skimmer`, `cw_keyer`,
 `display`, `led`, `meter` (bar), `analog_meter` (needle) (show only). Feedback sends the value and its text;
 `led: { on_when, blink_when }` and `fader: { curve, range }` work as on other
 surfaces. `unit: W` is shown after the number; a meter with `unit: dBm` shows
@@ -414,7 +414,13 @@ callsigns from the text. `shackhub-core/src/cw.rs` reads the code: for each spee
 most likely way to divide the signal into dits, dahs and gaps (a semi-Markov Viterbi search),
 and takes the best. One thread for each receiver does it all. `examples/cw_band.rs` is a radio to test with.
 
-An `rtty_skimmer` control does the same for RTTY with `GET /api/rtty/{endpoint}/{receiver}`,
+A `cw_keyer` control sends CW text through the state: `radio.x.cw.send` takes the text,
+`radio.x.tx.cw` is on while it is sent and stops it when set to off. `cw_keyer.rs` cleans the
+text and knows how long it takes; the engine runs it through the same checks as PTT, and
+ends `tx.cw` when the radio stops transmitting, or after the expected time.
+TCI gets `cw_macros` and `cw_macros_stop`, the FTX-1 `KM5…;KY05;` and `KY00;`.
+
+An `rtty_skimmer` control does for RTTY what `cw_skimmer` does for CW, with `GET /api/rtty/{endpoint}/{receiver}`,
 without `wpm`. `rtty_skimmer.rs` looks for two tones 170 Hz apart, `rtty.rs` finds the most
 likely characters. `skimmer.rs` has what both share: cutting the band into slices, measuring
 the noise, and telling from the text who is sending.

@@ -133,7 +133,8 @@ async fn session(
                 let mut out = Vec::new();
                 for (key, value) in &batch.sets {
                     if let Some(line) = rep.suffix(key).and_then(|s| codec.encode(s, value)) {
-                        out.push(send(line));
+                        // CW text is two commands: store, then play.
+                        out.extend(line.split_inclusive(';').map(|l| send(l.to_string())));
                     }
                 }
                 for raw in batch.raws {

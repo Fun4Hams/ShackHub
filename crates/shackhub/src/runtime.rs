@@ -6,6 +6,7 @@ use crate::mic::{By, Mics, Play, Players, Route};
 use anyhow::{Context, Result};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use shackhub_core::config::{Endpoint, Profile, Surface};
+use shackhub_core::cw_keyer::would_transmit;
 use shackhub_core::engine::{Effect, Engine, PanelInput};
 use shackhub_core::midi::MidiMessage;
 use shackhub_core::panel::{PanelClients, Rights};
@@ -781,7 +782,9 @@ async fn serve(
                         release(&mut ctx.engine, keys, now)
                     }
                     Event::Command { key, value } => {
-                        if shackhub_core::engine::is_tx_key(&key) {
+                        if shackhub_core::engine::is_tx_key(&key)
+                            || would_transmit(&key, &value)
+                        {
                             ctx.log(&format!("refused {key}: it would transmit"));
                             Vec::new()
                         } else {
@@ -793,7 +796,7 @@ async fn serve(
                             ctx.engine.profile().endpoints.get(&from),
                             Some(Endpoint::RigctldServer { allow_ptt: true, .. })
                         );
-                        if shackhub_core::engine::is_tx_key(&key) && value.as_bool() && !ptt_ok {
+                        if would_transmit(&key, &value) && !ptt_ok {
                             ctx.log(&format!("[{from}] refused {key}: PTT is not allowed"));
                             Vec::new()
                         } else {
