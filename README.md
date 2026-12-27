@@ -821,8 +821,9 @@ version 2.10.3.13, and with the Yaesu FTX-1.
 - **It is transmitting:** it needs the right to transmit, and antenna lock, interlock and PTT
   timeout hold for it as they do for PTT. A radio that is not in CW gets no text.
 - **Thetis** keys the radio from its PC, as from its own CWX window. If the code sounds wrong,
-  send the same text from CWX: if that is wrong too, look at Thetis, its PC (a virtual machine
-  may be too uneven) and the way to the radio.
+  send the same text from CWX: if that is wrong too, the cause is not ShackHub. With a Hermes
+  Lite 2, dits and dahs can run together if **TX Latency** (Thetis setup, **HL2 Options**) is
+  too high: at 30 WPM, up to 10 ms was fine and the usual 20 ms was not.
 - **FTX-1:** a text has at most 50 characters and goes through text memory 5, whose content
   is overwritten. The next text has to wait until the last one is sent.
 
