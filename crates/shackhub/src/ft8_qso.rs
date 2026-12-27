@@ -328,6 +328,11 @@ impl Operator {
         self.change(|st| st.says = s);
     }
 
+    /// Stop everything, also a PTT that is on without a QSO.
+    pub fn halt(&self) {
+        let _ = self.env.events.send(Event::Halt(self.radio.clone()));
+    }
+
     /// From a page of someone who may transmit. `start` is asked for what a
     /// new run needs.
     pub async fn command(self: &Arc<Self>, c: Command, start: impl FnOnce() -> Start) {
@@ -336,6 +341,10 @@ impl Operator {
             Command::Log { id, to, edit } => return self.log(id, to, edit).await,
             Command::Forget { id } => {
                 return self.change_done(|l| l.retain(|d| d.id != id));
+            }
+            Command::Halt => {
+                self.halt();
+                c
             }
             c => c,
         };

@@ -49,6 +49,8 @@ pub enum Event {
     Play(Play),
     /// End it before its time.
     StopPlay(String),
+    /// Switch a radio's PTT off, whatever keyed it.
+    Halt(String),
     /// From a page with web panels.
     Panel(PanelMessage),
     /// Set a key as if from outside (Wavelog QSY). Never transmit keys.
@@ -591,7 +593,11 @@ impl Ctx {
             let mut keys = self.mics.all_off(WHY);
             keys.extend(self.players.all_off(WHY));
             let fx = release(&mut self.engine, keys, now);
+            let keyed = !fx.is_empty();
             self.dispatch_all(fx);
+            if keyed {
+                tokio::task::block_in_place(|| std::thread::sleep(LAST_WORDS));
+            }
         }
         if restart {
             if let Some(g) = self.gen.take() {
@@ -781,6 +787,7 @@ async fn serve(
                         let keys = ctx.players.stop(&radio, "Halted");
                         release(&mut ctx.engine, keys, now)
                     }
+                    Event::Halt(radio) => halt(&mut ctx, &radio, now),
                     Event::Command { key, value } => {
                         if shackhub_core::engine::is_tx_key(&key)
                             || would_transmit(&key, &value)
@@ -847,9 +854,7 @@ async fn serve(
         let mut fx = fx;
         let now = ctx.now();
         for radio in take_halts(&mut fx) {
-            let _ = ctx.hub.halts().send(radio.clone());
-            let keys = ctx.players.stop(&radio, "Halted");
-            fx.extend(release(&mut ctx.engine, keys, now));
+            fx.extend(halt(&mut ctx, &radio, now));
         }
         ctx.players.watch(&fx);
         for (radio, line) in ctx.mics.keying(&fx, by, now) {
@@ -858,6 +863,12 @@ async fn serve(
             }
         }
         ctx.dispatch_all(fx);
+    }
+    let fx = ctx.engine.unkey_all(ctx.now());
+    let keyed = !fx.is_empty();
+    ctx.dispatch_all(fx);
+    if keyed {
+        tokio::time::sleep(LAST_WORDS).await;
     }
     if let Some(g) = ctx.gen.take() {
         g.stop();
@@ -912,6 +923,22 @@ fn play_to(device: String, line: crate::mic::Line, events: &UnboundedSender<Even
             let _ = events.send(Event::Panel(PanelMessage::MicFailed { line, why }));
         }
     });
+}
+
+/// Time for "PTT off" to reach the radio before its connection is closed.
+const LAST_WORDS: Duration = Duration::from_millis(700);
+
+/// End FT8, and PTT in any case: it may be on without a QSO.
+fn halt(ctx: &mut Ctx, radio: &str, now: f64) -> Vec<Effect> {
+    let _ = ctx.hub.halts().send(radio.to_string());
+    ctx.players.stop(radio, "Halted");
+    let ptt = format!("radio.{radio}.tx.ptt");
+    let mut fx = ctx.engine.set_external(&ptt, Value::Bool(false), now);
+    let tune = format!("radio.{radio}.tx.tune");
+    if ctx.engine.state().get(&tune).is_some_and(|v| v.as_bool()) {
+        fx.extend(ctx.engine.set_external(&tune, Value::Bool(false), now));
+    }
+    fx
 }
 
 /// Switch transmit keys off.

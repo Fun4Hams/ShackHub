@@ -895,7 +895,9 @@ level must not make the radio's ALC act.
 2. Click a message to call its sender, or press **Call CQ**. ShackHub sends the
    reports and the 73 at the right time, and answers the strongest station if you
    called CQ. What you send is yellow in the list and marked **TX**, messages to you are red.
-3. **Halt TX** stops at once. For a controller or Stream Deck, map a button to
+3. **Halt TX** stops at once and switches PTT off, also if no QSO is running. **Stop**, which
+   ends decoding, does the same. If the radio still reports that it transmits, ShackHub
+   repeats "PTT off" until it stops. For a controller or Stream Deck, map a button to
    `radio.<name>.ft8.halt`; in the panel editor it is **Halt FT8**.
 4. With **Auto log**, which is on at first, a complete QSO is logged by itself. Without it, a
    window comes up with the QSO: check it, add a name or a comment, and press **Log QSO**. It goes to the station location you chose in

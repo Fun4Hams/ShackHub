@@ -1813,7 +1813,7 @@ async fn ft8_session(
                     // Halting needs no right to transmit.
                     if !may() {
                         if matches!(c, Command::Halt) && operates().is_some() {
-                            let _ = api.hub.halts().send(endpoint.clone());
+                            o.halt();
                         }
                         continue;
                     }
