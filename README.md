@@ -25,8 +25,8 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
 > **Status:** 1.3, with [FT8 and FT4](#ft8-and-ft4), a [CW skimmer](#cw-skimmer)
 > and [CW sending](#cw-sending) in web panels. ShackHub is tested with
 > Thetis, an FTX-1 and the Behringer X-Touch One and Universal; rotators,
-> antenna switches, the RTTY skimmer and transmit audio through a USB sound
-> device so far with simulated devices only. The profile format is
+> antenna switches and the RTTY skimmer so far with simulated devices only.
+> The profile format is
 > stable (`version: 1`); later releases update older profiles by themselves.
 > New here? Start with [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md).
 
