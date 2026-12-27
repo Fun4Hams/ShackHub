@@ -1516,9 +1516,9 @@ function openRadioForm(name, cfg) {
         <input name="murl" value="${esc(c.kind === "mqtt" ? c.url : "mqtt://127.0.0.1:1883")}"></label>
       <label data-t="mqtt">User name (optional) <input name="username" value="${esc(c.username || "")}"></label>
       <label data-t="mqtt">Password (optional) <input name="password" type="password" value="${esc(c.password || "")}"></label>
-      <label data-t="mqtt">Topics to read (optional, one per line; <code>+</code> and <code>#</code> are wildcards)
+      <label data-t="mqtt">Topics to read (optional, one per line)
         <textarea name="mtopics" rows="3" spellcheck="false" placeholder="shack/antenna/state&#10;shack/rotor/#">${esc(c.kind === "mqtt" ? (c.subscribe || []).join("\n") : "")}</textarea></label>
-      <p class="note" data-t="mqtt">Each topic becomes a key: <code>shack/antenna/state</code> on the broker <code>home</code> is <code>mqtt.home.shack.antenna.state</code>, for displays, lights and conditions. It appears in the <b>State</b> tab with its first message. A JSON message gives one key per field. Buttons send with the action <b>Publish MQTT</b>.</p>
+      <p class="note" data-t="mqtt">Each topic becomes a key: <code>shack/antenna/state</code> on the broker <code>home</code> is <code>mqtt.home.shack.antenna.state</code>, for displays, lights and conditions. It appears in the <b>State</b> tab with its first message. A JSON message gives one key per field. <code>+</code> and <code>#</code> are wildcards. Buttons send with the action <b>Publish MQTT</b>.</p>
       <label data-t="http">Base URL
         <input name="base_url" value="${esc(c.base_url || "http://127.0.0.1:8080")}"></label>
       <label data-t="http">User name (optional) <input name="husername" value="${esc(c.kind === "http" ? c.username || "" : "")}"></label>
