@@ -9,12 +9,13 @@
 //! Then add a TCI radio with the address `ws://127.0.0.1:50992` to ShackHub.
 //! The first number is how many stations there are. CW text that ShackHub
 //! sends is printed, and the radio says that it transmits for as long as it
-//! would take. With `follow` the middle of the picture follows the frequency.
+//! would take. Switch CTUN off and the middle of the picture
+//! follows the frequency.
 
 use futures_util::{SinkExt, StreamExt};
 use shackhub_core::{cw, cw_keyer, rtty};
 use std::f64::consts::TAU;
-use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
@@ -143,23 +144,35 @@ fn cw_band(count: usize) -> Vec<f32> {
     out
 }
 
-async fn client(socket: TcpStream, band: &'static [f32], middle: Option<&'static AtomicI64>) {
+/// What all connections share, as there is one radio.
+struct Radio {
+    /// The middle of the picture. With CTUN it stays, and the radio only
+    /// tunes in it.
+    middle: AtomicI64,
+    vfo: AtomicI64,
+    ctun: AtomicBool,
+}
+
+async fn client(socket: TcpStream, band: &'static [f32], radio: &'static Radio) {
     let Ok(mut ws) = tokio_tungstenite::accept_async(socket).await else {
         return;
     };
     let hello = format!(
-        "protocol:Demo,1.9;device:Demo;trx_count:1;dds:0,{CENTER};vfo:0,0,14030000;\
-         modulation:0,cwu;split_enable:0,false;trx:0,false;\
-         cw_macros_speed:25;start;ready;"
+        "protocol:Demo,1.9;device:Demo;trx_count:1;dds:0,{};vfo:0,0,{};\
+         modulation:0,cwu;rx_ctun_ex:0,{};split_enable:0,false;trx:0,false;\
+         cw_macros_speed:25;start;ready;",
+        radio.middle.load(Relaxed),
+        radio.vfo.load(Relaxed),
+        radio.ctun.load(Relaxed),
     );
     if ws.send(Message::text(hello)).await.is_err() {
         return;
     }
     let mut tick = tokio::time::interval(Duration::from_secs_f64(BLOCK as f64 / RATE as f64));
     let (mut on, mut at) = (false, 0);
-    // Where the middle of the picture is, and how far that has turned.
+    // How far the middle of the picture has turned.
     let mut turned = 0.0f64;
-    let now = || middle.map_or(CENTER, |m| m.load(Relaxed) as f64);
+    let now = || radio.middle.load(Relaxed) as f64;
     // Until when it transmits, and how fast.
     let (mut until, mut wpm) = (None::<Instant>, 25.0);
     loop {
@@ -217,17 +230,25 @@ async fn client(socket: TcpStream, band: &'static [f32], middle: Option<&'static
                             until = None;
                             "trx:0,false;".into()
                         }
-                        // The picture stays, the radio only tunes in it.
                         "dds" => format!("dds:0,{};", now()),
-                        // With `follow` it goes along with the radio.
-                        "vfo" if middle.is_some() && args.split(',').count() == 3 => {
+                        "vfo" if args.split(',').count() == 3 => {
                             let hz = args.rsplit(',').next().and_then(|a| a.parse().ok());
-                            if let (Some(m), Some(hz)) = (middle, hz) {
-                                m.store(hz, Relaxed);
+                            if let Some(hz) = hz {
+                                radio.vfo.store(hz, Relaxed);
+                                if !radio.ctun.load(Relaxed) {
+                                    radio.middle.store(hz, Relaxed);
+                                }
                             }
                             format!("{c};dds:0,{};", now())
                         }
-                        "vfo" if args.split(',').count() == 3 => format!("{c};"),
+                        "rx_ctun_ex" if args.contains(',') => {
+                            let on = args.ends_with("true");
+                            radio.ctun.store(on, Relaxed);
+                            if !on {
+                                radio.middle.store(radio.vfo.load(Relaxed), Relaxed);
+                            }
+                            format!("{c};dds:0,{};", now())
+                        }
                         "modulation" if args.contains(',') => format!("{c};"),
                         _ => continue,
                     };
@@ -243,7 +264,6 @@ async fn client(socket: TcpStream, band: &'static [f32], middle: Option<&'static
 #[tokio::main]
 async fn main() {
     let rtty = std::env::args().any(|a| a == "rtty");
-    let follow = std::env::args().any(|a| a == "follow");
     let mut args = std::env::args().skip(1).filter_map(|a| a.parse().ok());
     let count = args.next().unwrap_or(25usize).clamp(1, 200);
     let port = args.next().unwrap_or(50992);
@@ -253,12 +273,14 @@ async fn main() {
         cw_band(count)
     }
     .leak();
-    // One for all connections, as there is one radio.
-    let middle: Option<&'static AtomicI64> =
-        follow.then(|| &*Box::leak(Box::new(AtomicI64::new(CENTER as i64))));
+    let radio: &'static Radio = Box::leak(Box::new(Radio {
+        middle: AtomicI64::new(CENTER as i64),
+        vfo: AtomicI64::new(14_030_000),
+        ctun: AtomicBool::new(true),
+    }));
     let listener = TcpListener::bind(("127.0.0.1", port as u16)).await.unwrap();
     println!("simulated band at ws://127.0.0.1:{port}");
     while let Ok((socket, _)) = listener.accept().await {
-        tokio::spawn(client(socket, band, middle));
+        tokio::spawn(client(socket, band, radio));
     }
 }

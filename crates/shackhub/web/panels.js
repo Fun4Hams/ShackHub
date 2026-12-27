@@ -720,7 +720,17 @@ const panels = (() => {
     slide.setAttribute("aria-label", "Zoom");
     slide.addEventListener("input", () => zoom(Number(slide.value)));
     slide.addEventListener("dblclick", () => { slide.value = 0; zoom(0); });
-    tools.append(zoomed, el("span", "pc-says", "Zoom"), slide);
+    // The radio keeps its signal data where they are and tunes within them.
+    const still = el("button", "hidden", "CTUN");
+    Object.assign(still, { type: "button", disabled: !works, title: "The spectrum stays where it is, only the tuned frequency moves" });
+    const ctun = () => { const r = rx(); return r ? app.state.get(r[0] + "ctun") : undefined; };
+    still.addEventListener("click", () => {
+      const r = rx();
+      if (editor || !r) return;
+      api("PUT", "/api/state/" + encodeURIComponent(r[0] + "ctun"), ctun() !== true)
+        .then((a) => { if (!a.ok) problem(a.data?.message || "CTUN could not be switched"); }, () => problem("No answer from ShackHub"));
+    });
+    tools.append(still, zoomed, el("span", "pc-says", "Zoom"), slide);
     head.append(el("span", "pc-label", c.label ?? id), value, tools);
     box.append(line, fall, band, needle, heard, says);
     e.append(head, box, marks);
@@ -740,11 +750,12 @@ const panels = (() => {
       center = at;
       ask();
     }
+    // A middle for `w` Hz where the radio sends all of them.
+    const inside = (hz, w) => Math.max(full[0] + w / 2, Math.min(full[1] - w / 2, hz));
     // Zoom in by `by`, and keep what is under the pointer there.
     function zoomAt(by, x) {
       if (!view || !full || drag?.moved) return;
       const all = full[1] - full[0], was = Math.min(all, span() || all), r = box.getBoundingClientRect(), p = (x - r.left) / r.width - 0.5;
-      const inside = (hz, w) => Math.max(full[0] + w / 2, Math.min(full[1] - w / 2, hz));
       const hz = inside(span() ? center ?? at ?? 0 : 0, was) + p * was, w = Math.max(Math.min(NEAR, all), was / by);
       goal = null;
       place();
@@ -757,7 +768,7 @@ const panels = (() => {
       const f = feeds.get(id);
       if (!f) return;
       const w = span();
-      if (!goal && at !== undefined && (center === undefined || (at !== held && Math.abs(at - center) > w * 0.4))) center = at;
+      if (!goal && at !== undefined && (center === undefined || (at !== held && Math.abs(at - center) > w * (ctun() === true ? 0.5 : 0.4)))) center = at;
       held = at;
       const bins = Math.max(16, Math.min(2048, Math.round(box.clientWidth * Math.min(devicePixelRatio || 1, 2))));
       const v = JSON.stringify({ center: center ?? 0, span: w, bins, mirror: !!c.mirror });
@@ -785,7 +796,7 @@ const panels = (() => {
           const lost = reported !== at;
           goal = null;
           at = reported;
-          if (lost) { center = at; ask(); }
+          if (lost && ctun() !== true) { center = at; ask(); }
           marker();
         } else px = off * box.clientWidth;
       }
@@ -793,7 +804,9 @@ const panels = (() => {
     }
     const part = (hz) => ((hz - view[0]) / (view[1] - view[0])) * 100;
     function marker() {
-      const on = view && at !== undefined;
+      const on = view && at !== undefined, c = ctun();
+      still.classList.toggle("hidden", c === undefined);
+      still.setAttribute("aria-pressed", c === true);
       box.setAttribute("aria-valuetext", at === undefined ? "" : mhz(at, 5) + " MHz");
       needle.classList.toggle("hidden", !on || (!goal && (at < view[0] || at > view[1])));
       band.classList.toggle("hidden", !on);
@@ -953,7 +966,8 @@ const panels = (() => {
     if (works) {
       const tune = (hz) => input(id, { choose: String(Math.round(hz)) });
       // Take the band along: what was under the pointer stays there, and the
-      // radio tunes, but not more often than it can follow.
+      // radio tunes, but not more often than it can follow. With CTUN only
+      // the frequency moves, or, away from it, the piece that is shown.
       let timer = 0, sent, swallow = false, pressed = 0;
       const busy = () => { const r = rx(); return !!r && ["ptt", "tune", "cw"].some((k) => app.state.get(`radio.${r[1]}.tx.${k}`) === true); };
       const go = () => { timer = 0; if (drag?.to !== undefined && drag.to !== sent) { sent = drag.to; tune(sent); } ask(); };
@@ -963,7 +977,7 @@ const panels = (() => {
         if (d.moved) {
           clearTimeout(timer);
           go();
-          at = d.to;
+          at = d.to ?? at;
           goal.at = Date.now();
           marker();
           setTimeout(place, 650);
@@ -977,7 +991,11 @@ const panels = (() => {
         pressed = ev.clientX;
         if (!ev.isPrimary) { swallow = true; return settle(); }
         if (ev.button || !view || at === undefined || busy()) return;
-        drag = { id: ev.pointerId, x: ev.clientX, moved: false };
+        const near = [needle, band].some((n) => {
+          const r = n.getBoundingClientRect(), more = ev.pointerType === "mouse" ? 8 : 22;
+          return r.width && ev.clientX > r.left - more && ev.clientX < r.right + more;
+        });
+        drag = { id: ev.pointerId, x: ev.clientX, moved: false, how: ctun() !== true ? "band" : near ? "needle" : span() ? "view" : "jump" };
       });
       box.addEventListener("pointermove", (ev) => {
         if (!drag || ev.pointerId !== drag.id) return;
@@ -991,13 +1009,23 @@ const panels = (() => {
           box.classList.add("drags");
         }
         if (busy()) return settle();
-        const by = Math.max(1 - drag.at, (drag.x - ev.clientX) * drag.per), step = tidy(drag.per);
-        at = drag.at + by;
-        drag.to = Math.max(step, Math.round(at / step) * step);
+        const step = tidy(drag.per);
+        let by = Math.max(1 - drag.at, (drag.x - ev.clientX) * drag.per);
+        if (drag.how === "view") {
+          by = inside(drag.mid + by, view[1] - view[0]) - drag.mid;
+        } else {
+          if (drag.how === "band") at = drag.at + by;
+          else {
+            const r = box.getBoundingClientRect(), x = ev.clientX - r.left;
+            at = drag.how === "jump" ? view[0] + x * drag.per : drag.at - by;
+            at = Math.max(view[0], Math.min(view[1], at));
+            by = 0;
+          }
+          hover = drag.to = Math.max(step, Math.round(at / step) * step);
+          say();
+        }
         goal = { hz: drag.mid + by, at: Date.now() };
         if (span()) center = goal.hz;
-        hover = drag.to;
-        say();
         marker();
         place();
         if (!timer) timer = setTimeout(go, 80);
@@ -1034,7 +1062,7 @@ const panels = (() => {
         ask();
         marker();
       },
-      watches: (k) => k.startsWith("var.") || k.includes(".filter."),
+      watches: (k) => k.startsWith("var.") || k.includes(".filter.") || k.endsWith(".ctun"),
       again: marker,
       tick() {
         const r = rx();

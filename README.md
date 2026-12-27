@@ -726,7 +726,9 @@ changes until you press **Save**.
   Choosing a band returns to the frequency and mode you last used on it.
 - **Spectrum** with waterfall, for radios connected over TCI (such as
   Thetis): click a signal to tune, or drag left and right to sweep along the
-  band; the radio tunes along. The slider, the mouse wheel or two fingers
+  band; the radio tunes along. With **CTUN** (Thetis) the spectrum stays where it is:
+  drag the filter to move the frequency, or drag elsewhere to move the view when
+  you have zoomed in. The slider, the mouse wheel or two fingers
   zoom. Nothing can be dragged while the radio transmits. ShackHub reads the
   signal only while a page shows it, at the sample rate set in the SDR
   software. With a [DX cluster](#dx-cluster-spots) it shows spots too.
