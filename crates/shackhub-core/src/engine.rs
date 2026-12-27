@@ -153,6 +153,8 @@ pub struct Engine {
     released: HashMap<String, Released>,
     /// When a radio (`radio.x`) will have sent its CW text.
     cw_until: HashMap<String, f64>,
+    /// Radios that reported transmitting since they got a CW text.
+    cw_on_air: HashSet<String>,
     /// False while an input runs that may not key a transmitter.
     tx_allowed: bool,
     /// Something was refused because of that.
@@ -402,6 +404,7 @@ impl Engine {
             keyed_since: HashMap::new(),
             released: HashMap::new(),
             cw_until: HashMap::new(),
+            cw_on_air: HashSet::new(),
             tx_allowed: true,
             tx_refused: false,
             tx_untouched: false,
@@ -718,6 +721,11 @@ impl Engine {
                 {
                     self.rt[i].takeover.value_changed_externally();
                 }
+            }
+        }
+        if let Some(radio) = key.strip_suffix(".tx.ptt") {
+            if self.state.get(key).is_some_and(Value::as_bool) {
+                self.cw_on_air.insert(radio.to_string());
             }
         }
         if is_tx_key(key) && !self.state.get(key).is_some_and(Value::as_bool) {
@@ -1799,8 +1807,20 @@ impl Engine {
             return Err(why);
         }
         self.released.remove(&format!("{radio}.tx.ptt"));
+        if !sending {
+            self.cw_on_air.remove(radio);
+            self.cw_note(radio, "", now, fx);
+        }
         let until = self.cw_until.entry(radio.to_string()).or_insert(now);
         *until = until.max(now) + long * 1.1 + CW_PAUSE_MS;
+        // Not into a text that is on air: it would stumble.
+        if let Some(wpm) = wpm.filter(|_| queues && !sending) {
+            fx.push(Effect::Set {
+                endpoint: name.to_string(),
+                key: format!("{radio}.cw.wake"),
+                value: Value::Number(wpm),
+            });
+        }
         fx.push(Effect::Set {
             endpoint: name.to_string(),
             key: format!("{radio}.cw.send"),
@@ -1811,6 +1831,21 @@ impl Engine {
 
     /// Radios do not say when their text is out, only when they stop
     /// transmitting; some not even that.
+    /// What the CW control has to say about the last text.
+    fn cw_note(&mut self, radio: &str, note: &str, now: f64, fx: &mut Vec<Effect>) {
+        let (key, value) = (format!("{radio}.cw.note"), Value::Text(note.into()));
+        if self.state.get(&key).is_none() && note.is_empty() {
+            return;
+        }
+        if self.state.set(&key, value.clone()) {
+            fx.push(Effect::Local {
+                key: key.clone(),
+                value,
+            });
+            self.state_changed(&key, now, fx);
+        }
+    }
+
     fn tick_cw(&mut self, now: f64, fx: &mut Vec<Effect>) {
         let over: Vec<(String, f64)> = self
             .cw_until
@@ -1835,6 +1870,18 @@ impl Engine {
                 continue;
             }
             self.cw_until.remove(&radio);
+            let name = radio.strip_prefix("radio.").unwrap_or(&radio);
+            let tci = matches!(self.profile.endpoints.get(name), Some(Endpoint::Tci { .. }));
+            if tci && on("cw") && !self.cw_on_air.contains(&radio) {
+                // It may still wait there, and must not go out later.
+                let why = format!(
+                    "{name} did not report that it transmitted, so the text was cancelled. If nothing was sent, open the CWX window in Thetis once"
+                );
+                fx.push(Effect::Log(format!("CW: {why}")));
+                self.set_key(&key, Value::Bool(false), now, fx);
+                self.cw_note(&radio, &why, now, fx);
+                continue;
+            }
             if self.state.set(&key, Value::Bool(false)) {
                 fx.push(Effect::Local {
                     key: key.clone(),
@@ -3808,7 +3855,11 @@ endpoints:
         e.handle_state("radio.sdr.cw.macro_speed", Value::Number(24.0), 0.0);
         assert_eq!(
             cw_send(&mut e, "sdr", "cq de {mycall} k", 0.0).unwrap(),
-            ["radio.sdr.tx.cw=ON", "radio.sdr.cw.send=CQ DE DL1ABC K"]
+            [
+                "radio.sdr.tx.cw=ON",
+                "radio.sdr.cw.wake=24",
+                "radio.sdr.cw.send=CQ DE DL1ABC K"
+            ]
         );
         e.handle_state("radio.sdr.tx.ptt", Value::Bool(true), 200.0);
         // More is queued.
@@ -3822,10 +3873,16 @@ endpoints:
         let fx = e.tick(10_600.0);
         assert!(!on(&e));
         assert!(sets(&fx).is_empty(), "no stop for what has ended: {fx:?}");
-        // One that never says that it transmits.
+        // One that never says that it transmits: nothing may stay in it.
         cw_send(&mut e, "sdr", "E", 20_000.0).unwrap();
-        e.tick(23_000.0);
+        let fx = e.tick(23_000.0);
         assert!(!on(&e));
+        let stop = ("radio.sdr.tx.cw".to_string(), Value::Bool(false));
+        assert_eq!(sets(&fx), [stop]);
+        let note = |e: &Engine| e.state().get("radio.sdr.cw.note").unwrap().to_string();
+        assert!(note(&e).contains("CWX"));
+        cw_send(&mut e, "sdr", "E", 30_000.0).unwrap();
+        assert_eq!(note(&e), "");
     }
 
     #[test]
@@ -3863,6 +3920,25 @@ endpoints:
         // When ShackHub ends, nothing stays on.
         assert_eq!(sets(&e.unkey_all(21_000.0)), off);
         assert!(sets(&e.unkey_all(21_100.0)).is_empty());
+    }
+
+    #[test]
+    fn cw_wakes_the_keyer_of_thetis_before_a_text() {
+        let mut e = cw_engine("");
+        let speed = "radio.sdr.cw.macro_speed";
+        e.handle_state(speed, Value::Number(25.0), 0.0);
+        let first = cw_send(&mut e, "sdr", "TEST", 1000.0).unwrap();
+        assert_eq!(
+            first,
+            [
+                "radio.sdr.tx.cw=ON",
+                "radio.sdr.cw.wake=25",
+                "radio.sdr.cw.send=TEST"
+            ]
+        );
+        // Not while it sends.
+        let next = cw_send(&mut e, "sdr", "TEST", 1100.0).unwrap();
+        assert!(!next.iter().any(|s| s.contains("wake")), "{next:?}");
     }
 
     #[test]

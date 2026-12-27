@@ -595,6 +595,13 @@ impl TciCodec {
                 let text = crate::cw_keyer::for_tci(&value.to_string());
                 (!text.is_empty()).then(|| format!("cw_macros:0,{text};"))
             }
+            // Closing its CWX window stops the clock that Thetis sends CW
+            // with. Only a change of the speed starts it again.
+            "cw.wake" => {
+                let wpm = n(value)?.round() as i64;
+                let other = if wpm > 10 { wpm - 1 } else { wpm + 1 };
+                Some(format!("cw_macros_speed:{other};cw_macros_speed:{wpm};"))
+            }
             // Text is on its way already; this can only stop it.
             "tx.cw" => (!value.as_bool()).then(|| "cw_macros_stop;".into()),
             "tx.drive" | "tx.tune_drive" => {
@@ -752,6 +759,10 @@ mod tests {
         assert_eq!(
             e("radio.sdr.cw.send", Value::Text("tu, 73;TRX:0".into())).unwrap(),
             "cw_macros:0,TU~ 73TRX0;"
+        );
+        assert_eq!(
+            e("radio.sdr.cw.wake", Value::Number(25.0)).unwrap(),
+            "cw_macros_speed:24;cw_macros_speed:25;"
         );
         assert_eq!(
             e("radio.sdr.tx.cw", Value::Bool(false)).unwrap(),

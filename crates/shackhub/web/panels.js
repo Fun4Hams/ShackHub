@@ -2034,12 +2034,15 @@ const panels = (() => {
       const r = rst.value.trim().toUpperCase().replaceAll("N", "9");
       logDialog(radio(), { call: his(), rst_sent: r }, d.began, () => { call.value = d.call = ""; d.began = undefined; });
     });
+    let noted = "";
     function draw() {
       const hz = state("rx1.vfo.a.freq"), mode = state("rx1.mode"), x = kind(), on = String(state("tx.cw") ?? "") === "true" || state("tx.cw") === true;
       dial.textContent = [hz && fmtFreq(hz), mode].filter(Boolean).join(" ");
       e.classList.toggle("on", on);
       if (document.activeElement !== wpm) wpm.value = state(speed()) ?? "";
       const can = x?.kind === "tci" || (x?.kind === "kenwood" && x.dialect === "yaesu");
+      const note = state("cw.note") || "";
+      if (note !== noted) { if (note || says.textContent === noted) tell(note, !!note); noted = note; }
       if (radio() && !can) tell("ShackHub cannot send CW text with this radio", true);
     }
     draw();
@@ -2048,7 +2051,7 @@ const panels = (() => {
       el: e,
       show: draw,
       take(s, r) { if (r !== radio()) return; call.value = d.call = s; d.began = performance.now(); },
-      watches: (k) => k.startsWith("var.") || /\.(tx\.cw|cw\.(macro_)?speed|rx1\.(mode|vfo\.a\.freq))$/.test(k),
+      watches: (k) => k.startsWith("var.") || /\.(tx\.cw|cw\.(note|(macro_)?speed)|rx1\.(mode|vfo\.a\.freq))$/.test(k),
       again: draw,
     };
   }
