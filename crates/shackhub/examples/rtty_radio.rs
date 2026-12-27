@@ -7,13 +7,17 @@
 //! ```
 //!
 //! Then add a TCI radio with the address `ws://127.0.0.1:50994` to ShackHub.
-//! It prints what it receives. K1XYZ calls CQ, and answers whoever sends its
+//! It prints what it receives. K1XYZ usually sends as nearly everyone does;
+//! `rtty_radio 75 850 reverse` has 75 baud, 850 Hz and the tones the wrong way
+//! round, and also expects that.
+//! K1XYZ calls CQ, and answers whoever sends its
 //! callsign. It has sound only: the skimmers and the spectrum need `cw_band`.
 
 use futures_util::{SinkExt, StreamExt};
-use shackhub_core::rtty;
+use shackhub_core::rtty::{self, Setup};
 use shackhub_core::rtty_skimmer::RttySkimmer;
 use shackhub_core::skimmer::{Place, Skimmer};
+use shackhub_core::state::Value;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +27,20 @@ use tokio_tungstenite::tungstenite::Message;
 const RATE: u32 = 48_000;
 const BLOCK: usize = 2048;
 const CALL: &str = "K1XYZ";
+
+/// How K1XYZ sends, from the command line.
+fn setup() -> Setup {
+    let mut s = Setup::default();
+    for a in std::env::args().skip(1) {
+        let v = Value::Number(a.parse().unwrap_or(0.0));
+        if a == "reverse" {
+            s.reverse = true;
+        } else if s.set("baud", &v).is_err() {
+            let _ = s.set("shift", &v);
+        }
+    }
+    s
+}
 
 fn frame(kind: u32, length: usize, samples: &[f32]) -> Message {
     let mut f = Vec::new();
@@ -37,6 +55,7 @@ fn frame(kind: u32, length: usize, samples: &[f32]) -> Message {
 /// What was transmitted, as text.
 fn read(sound: &[f32]) -> String {
     let mut k = RttySkimmer::sound(RATE);
+    k.set_up(setup());
     let place = Place {
         dial: 14_085_000.0,
         pitch: None,
@@ -61,7 +80,7 @@ fn read(sound: &[f32]) -> String {
 fn says(text: &str, pause_s: f32) -> VecDeque<f32> {
     println!("{CALL} sends: {text}");
     let pause = std::iter::repeat_n(0.0, (pause_s * RATE as f32) as usize);
-    let sound = rtty::sound(text, RATE);
+    let sound = rtty::sound(text, &setup(), RATE);
     pause.chain(sound.into_iter().map(|s| s * 0.05)).collect()
 }
 
@@ -172,7 +191,8 @@ async fn client(socket: TcpStream, air: Arc<Mutex<Air>>) {
 #[tokio::main]
 async fn main() {
     let port: u16 = std::env::args()
-        .find_map(|a| a.parse().ok())
+        .filter_map(|a| a.parse().ok())
+        .find(|port| *port > 1000)
         .unwrap_or(50_994);
     let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     println!("simulated radio at ws://127.0.0.1:{port}");

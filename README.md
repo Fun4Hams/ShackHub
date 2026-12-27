@@ -871,7 +871,7 @@ A button on a controller sends a message too:
 
 ### RTTY skimmer
 
-The same for RTTY: 45 baud with 170 Hz shift, which nearly everyone uses. Add **RTTY
+The same for RTTY. Nearly everyone sends with 45.45 baud and 170 Hz shift. Add **RTTY
 skimmer** to a panel, tune to a band and press **Listen**.
 So far it has only been tested with simulated stations, not on a real band.
 
@@ -879,9 +879,12 @@ So far it has only been tested with simulated stations, not on a real band.
 
 - **The frequency** is that of the upper tone (mark), as in DX clusters. Stations that send
   the tones the wrong way round are read as well.
+- **Other ways to send** are noticed: 50 and 75 baud, 425 and 850 Hz shift, and reversed
+  tones. They are written at the end of the line.
 - **A click** tunes the radio so that you hear the upper tone at 2125 Hz, as programs for
   RTTY expect it, and sets DIGL unless the radio is in LSB or DIGL already. Radios with a
-  mode for RTTY are tuned to the upper tone itself.
+  mode for RTTY are tuned to the upper tone itself. The way the station sends is set in
+  **RTTY sending** too, or the usual one again.
 - **Radios without IQ data**, such as an FTX-1 over USB: it reads what the receive filter lets
   through, as for [CW](#cw-from-a-radios-sound). The radio has to be in LSB, USB, a data
   mode or its own RTTY mode.
@@ -892,7 +895,7 @@ To try it without a radio, start `cargo run --release --example cw_band rtty`, a
 ### RTTY sending
 
 Read the tuned station and answer it, with text and stored messages. ShackHub makes the
-tones itself (AFSK, 2125 and 2295 Hz) and sends them as transmit audio, as for
+tones itself (AFSK, usually 2125 and 2295 Hz) and sends them as transmit audio, as for
 [FT8](#ft8-and-ft4). So the radio needs transmit audio in ShackHub: over TCI, or with a
 sound device chosen for it under **Devices**.
 So far it has only been tested with a simulated radio, not on the air.
@@ -912,15 +915,21 @@ So far it has only been tested with a simulated radio, not on the air.
 - **Messages and what you sent** work as in [CW sending](#cw-sending). `{nr}` is the number in
   **Nr**, for contests. It counts up when the QSO is logged.
 - **TX level** is kept for each radio and band, and is the same as for FT8.
+- **Speed, shift, tones and reversed** are for sending and for what is read at the top.
+  Usually leave them at 45.45 baud, 170 Hz, 2125 Hz and not reversed: **Defaults** appears if
+  they are not, and sets them back. So does a restart of ShackHub. With 425 Hz or more, open
+  the receive and transmit filters of the radio so that both tones fit through, or use the
+  tones from 1275 Hz.
 - **It is transmitting:** it needs the right to transmit, and antenna lock, interlock and PTT
   timeout hold for it as they do for PTT. A text has at most 200 characters, about 35 seconds.
 
 To try it without transmitting, start `cargo run --release --example rtty_radio` and add a TCI
 radio with the address `ws://127.0.0.1:50994`. A station there calls CQ and answers you.
+With `-- 75 850 reverse` at the end it sends in another way.
 It has sound only, so the skimmers and the spectrum show nothing for it.
 
 A button on a controller sends a message with `radio.sdr.rtty.send`, and stops it with
-`radio.sdr.rtty.halt`.
+`radio.sdr.rtty.halt`. The settings are `radio.sdr.rtty.baud`, `.shift`, `.tone` and `.reverse`.
 
 ### FT8 and FT4
 

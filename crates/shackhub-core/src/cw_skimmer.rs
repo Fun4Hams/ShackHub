@@ -108,6 +108,7 @@ impl CwSkimmer {
             self.reading = Reading {
                 text: t.talk.text.clone(),
                 wpm: t.speed(),
+                reverse: None,
                 snr: t.db(),
             };
         }
@@ -128,6 +129,7 @@ impl CwSkimmer {
                         call: call.clone(),
                         hz: place.map_or(t.hz, |p| p.hz(t.hz)),
                         wpm: t.speed(),
+                        rtty: None,
                         snr: t.db(),
                         cq,
                         age: 0,

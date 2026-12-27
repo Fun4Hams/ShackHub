@@ -252,12 +252,12 @@ async fn read_sound(
 ) {
     // Reading takes a few ms a second, but not in one of the threads that
     // everything else runs in.
-    let (blocks, from) = mpsc::sync_channel::<(Packet, Place)>(100);
+    let (blocks, from) = mpsc::sync_channel::<(Packet, Place, rtty::Setup)>(100);
     let out = Arc::new(feed);
     let to = out.clone();
     std::thread::spawn(move || {
         let mut skimmer: Option<Box<dyn Skimmer>> = None;
-        for (packet, place) in from {
+        for (packet, place, setup) in from {
             let Some((head, data)) = packet.split_at_checked(4) else {
                 continue;
             };
@@ -271,6 +271,7 @@ async fn read_sound(
             };
             let samples = data.as_chunks::<2>().0.iter();
             let mut samples = samples.map(|b| i16::from_le_bytes(*b) as f32 / 32_768.0);
+            k.set_up(setup);
             if k.push_sound(&mut samples, place) {
                 to.send(Arc::new(Heard {
                     stations: k.stations(),
@@ -282,12 +283,13 @@ async fn read_sound(
     });
     let mut look = tokio::time::interval(Duration::from_millis(250));
     let mut now: Result<Option<Place>, &'static str> = Err(NO_DIAL);
+    let mut setup = rtty::Setup::default();
     loop {
         tokio::select! {
             packet = sound.items.recv() => match packet {
                 Ok(p) => {
                     if let Ok(Some(place)) = now {
-                        let _ = blocks.try_send((p, place));
+                        let _ = blocks.try_send((p, place, setup));
                     }
                 }
                 Err(RecvError::Lagged(_)) => {}
@@ -301,6 +303,7 @@ async fn read_sound(
                 let _ = events.send(Event::Api(ApiRequest::GetState(tx)));
                 let Ok(state) = rx.await else { return };
                 now = place(kind, &state, &radio, &receiver);
+                setup = rtty::Setup::of(|k| state.get(&format!("{radio}.rtty.{k}")));
                 let why = sound.says.borrow().clone();
                 match now {
                     Err(why) => out.say(why),

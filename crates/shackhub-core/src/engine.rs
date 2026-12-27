@@ -1638,6 +1638,19 @@ impl Engine {
             self.send_text(radio, "RTTY", &value.to_string(), now, fx);
             return;
         }
+        if let Some(name) = rtty::setting(key) {
+            // For ShackHub itself, the radio only gets the sound.
+            if let Err(why) = rtty::Setup::default().set(name, &value) {
+                self.refusal = Some(why);
+            } else if self.state.set(key, value.clone()) {
+                fx.push(Effect::Local {
+                    key: key.to_string(),
+                    value,
+                });
+                self.state_changed(key, now, fx);
+            }
+            return;
+        }
         if self.tx_untouched && is_tx_key(key) {
             return;
         }
@@ -1825,7 +1838,8 @@ impl Engine {
             return Err(format!("{name} is in {mode}. RTTY needs DIGL or LSB"));
         }
         let hz = get("rx1.vfo.a.freq").and_then(Value::as_f64);
-        if hz.is_none_or(|hz| band_of(hz - rtty::MARK).is_empty()) {
+        let tone = rtty::Setup::of(|k| get(&format!("rtty.{k}"))).tone;
+        if hz.is_none_or(|hz| band_of(hz - tone).is_empty()) {
             return Err(format!("{name} is outside the amateur bands"));
         }
         let on = |k: &str| get(k).is_some_and(Value::as_bool);
@@ -4009,6 +4023,18 @@ endpoints:
             e.set_external("radio.sdr.rtty.send", Value::Text("CQ".into()), 0.0)
         });
         assert!(refused && sets(&fx).is_empty());
+        // How it is sent is not for the radio, and only what is possible.
+        let mut set = |k: &str, v: Value| {
+            let fx = e.set_external(&format!("radio.sdr.rtty.{k}"), v, 0.0);
+            assert!(sets(&fx).is_empty());
+            e.take_refusal()
+        };
+        assert_eq!(set("baud", Value::Number(75.0)), None);
+        assert_eq!(set("reverse", Value::Bool(true)), None);
+        assert!(set("shift", Value::Number(100.0)).is_some());
+        let get = |k: &str| e.state().get(&format!("radio.sdr.rtty.{k}"));
+        let now = rtty::Setup::of(get);
+        assert_eq!((now.baud, now.shift, now.reverse), (75.0, 170.0, true));
     }
 
     #[test]

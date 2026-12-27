@@ -937,7 +937,9 @@ fn send_rtty(ctx: &mut Ctx, radio: &str, text: String, now: f64) {
         .state()
         .get(&format!("radio.{radio}.rx1.vfo.a.freq"));
     let band = band_of(dial.and_then(Value::as_f64).unwrap_or(0.0));
-    let sound = rtty::sound(&text, READY_RATE);
+    let state = ctx.engine.state();
+    let setup = rtty::Setup::of(|k| state.get(&format!("radio.{radio}.rtty.{k}")));
+    let sound = rtty::sound(&text, &setup, READY_RATE);
     let ms = sound.len() as f64 * 1000.0 / READY_RATE as f64 + SPARE_MS;
     let line = Line::ready(sound, None, ctx.levels.gain(radio, band));
     let (done, over) = oneshot::channel();

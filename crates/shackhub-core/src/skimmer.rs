@@ -4,6 +4,7 @@
 //! `cw_skimmer.rs` and `rtty_skimmer.rs` do the rest.
 
 use crate::ft8::plausible;
+use crate::rtty::Setup;
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use serde::Serialize;
@@ -30,6 +31,8 @@ pub trait Skimmer: Send {
     fn push_sound(&mut self, samples: &mut dyn Iterator<Item = f32>, place: Place) -> bool;
     /// What the station sends that the radio is tuned to; only from sound.
     fn reading(&self) -> Option<&Reading>;
+    /// How the station sends RTTY that the radio is tuned to.
+    fn set_up(&mut self, _: Setup) {}
 }
 
 /// How the sound of a receiver belongs to frequencies.
@@ -59,6 +62,9 @@ pub struct Reading {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wpm: Option<u32>,
     pub snr: i32,
+    /// RTTY with the tones the wrong way round.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reverse: Option<bool>,
 }
 
 /// A station that was heard.
@@ -69,6 +75,9 @@ pub struct Station {
     /// The speed of a CW station.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wpm: Option<u32>,
+    /// How an RTTY station sends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtty: Option<Setup>,
     /// dB above the noise in 500 Hz.
     pub snr: i32,
     /// It called CQ, or for a contest.
@@ -316,6 +325,20 @@ impl Band {
         }
     }
 
+    pub fn is_audio(&self) -> bool {
+        self.audio
+    }
+
+    /// Rows a second.
+    pub fn frames(&self) -> f32 {
+        self.cut.frames
+    }
+
+    /// Of a slice, in Hz.
+    pub fn width(&self) -> f64 {
+        self.rate as f64 / self.fft.len() as f64
+    }
+
     /// The frequency of a peak between the slices.
     pub fn exact(&self, mean: &[f32], i: usize) -> f64 {
         if i == 0 || i + 1 >= mean.len() {
@@ -324,7 +347,7 @@ impl Band {
         let l = |k: usize| mean[k].max(f32::MIN_POSITIVE).ln() as f64;
         let (a, b, c) = (l(i - 1), l(i), l(i + 1));
         let off = 0.5 * (a - c) / (a - 2.0 * b + c).min(-1e-9);
-        self.slices[i].0 + off.clamp(-0.5, 0.5) * self.rate as f64 / self.fft.len() as f64
+        self.slices[i].0 + off.clamp(-0.5, 0.5) * self.width()
     }
 }
 

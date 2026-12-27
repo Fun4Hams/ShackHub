@@ -1784,13 +1784,17 @@ const panels = (() => {
     // Radios with a mode for RTTY show the upper tone. In LSB it has to be
     // heard at 2125 Hz, as programs for RTTY expect it.
     const lsb = () => /^LSB|DIGL|DATA-L/i.test(state("mode") ?? ""), own = () => (rtty ? /RTTY|FSK/i : /^CW/i).test(state("mode") ?? "");
-    const place = (s, low) => Math.round((s.hz + (rtty && low ? 2125 : 0)) / 10) * 10;
+    // With reversed tones the other one is the upper tone on air.
+    const place = (s, low) => Math.round((s.hz + (rtty && low ? (s.rtty?.reverse ? s.rtty.shift : 0) + rttySetup(rx()?.[1]).tone : 0)) / 10) * 10;
     async function tune(s) {
       const r = rx();
       if (editor || !ctx.enabled || !r || String(getSelection())) return;
       const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rx${r[2]}.${k}`), v);
       callChosen(s.call, r[1]);
       try {
+        // It is answered the way it sends.
+        const now = rttySetup(r[1]);
+        if (rtty) for (const k of ["baud", "shift", "reverse"]) if (s.rtty && s.rtty[k] !== now[k]) await api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rtty.${k}`), s.rtty[k]);
         // First the frequency: a radio may bring a mode of its own along.
         const a = await set("vfo.a.freq", place(s, !own()));
         if (!a.ok) return problem(a.data?.message || "The radio could not be tuned");
@@ -1803,12 +1807,14 @@ const panels = (() => {
       list.replaceChildren(...rows.map((s) => {
         const d = el("div", "cw-row" + (s.cq ? " cq" : "") + (Math.abs(place(s, lsb()) - hz) < 100 ? " on" : ""));
         d.style.opacity = 1 - Math.min(0.55, s.age / 180);
-        d.title = `${s.call}, last heard ${s.age} s ago: ${s.text.trim()}`;
+        const how = rtty ? rttyName(s.rtty) : "";
+        d.title = `${s.call}${how && `, ${how}`}, last heard ${s.age} s ago: ${s.text.trim()}`;
         // The end of what was sent is the news.
         const text = el("i"), last = el("bdo", "", s.text.trim());
         last.dir = "ltr";
         text.append(last);
         d.append(el("span", "", (s.hz / 1000).toFixed(2)), el("b", "", s.call), ...(rtty ? [] : [el("span", "", `${s.wpm}`)]), el("span", "", `${s.snr}`), text);
+        if (how) d.append(el("em", "", how));
         d.addEventListener("click", () => tune(s));
         return d;
       }));
@@ -1825,7 +1831,7 @@ const panels = (() => {
       seen.rows = p.stations.filter((s) => s.call !== mine && now - s.age * 1000 > (seen.cleared ?? 0) + 1000);
       seen.signals = p.signals;
       seen.reading = p.reading;
-      for (const s of seen.rows) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? "RTTY" : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
+      for (const s of seen.rows) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? `RTTY ${rttyName(s.rtty)}`.trim() : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
       dxNews++;
       views.get(id)?.fresh?.();
     }
@@ -1882,6 +1888,10 @@ const panels = (() => {
   }
 
   // A station was clicked: its callsign goes into the other controls.
+  // How RTTY is sent and read with a radio, and what is unusual about it.
+  const rttyUsual = { baud: 45.45, shift: 170, tone: 2125, reverse: false };
+  const rttySetup = (radio) => Object.fromEntries(Object.entries(rttyUsual).map(([k, v]) => [k, app.state.get(`radio.${radio}.rtty.${k}`) ?? v]));
+  const rttyName = (s) => (s ? [s.baud !== rttyUsual.baud && `${s.baud} baud`, s.shift !== rttyUsual.shift && `${s.shift} Hz`, s.reverse && "reversed"].filter(Boolean).join(", ") : "");
   const callChosen = (call, radio) => { for (const v of views.values()) v.take?.(call, radio); };
 
   // ---------------------------------------------------------- CW and RTTY
@@ -1958,6 +1968,39 @@ const panels = (() => {
       box.append(words, info);
       Object.assign(loud, { type: "range", min: -40, max: 0, step: 1, disabled: !ctx.enabled, title: "How loud the sound for the radio is, kept for each radio and band, together with FT8. Turn it down until the ALC stays near 0" });
       level.append(loud, loudText, meters);
+      // How it is sent and read.
+      const setup = el("div", "rtty-setup"), fields = {};
+      for (const [k, title, unit, values, hint] of [
+        ["baud", "Speed", "baud", [45.45, 50, 75], "Nearly everyone sends with 45.45 baud"],
+        ["shift", "Shift", "Hz", [170, 200, 425, 450, 850], "Between the two tones. Nearly everyone uses 170 Hz. A wide shift needs a wide filter in the radio, for receiving and transmitting"],
+        ["tone", "Tones from", "Hz", [2125, 1275], "The lower one of the two tones in the sound. 1275 Hz helps if a wide shift does not fit through the filter"],
+      ]) {
+        const l = el("label", "", title), s = fields[k] = el("select");
+        for (const v of values) s.append(new Option(`${v} ${unit}`, v));
+        s.addEventListener("change", () => choose({ [k]: +s.value }));
+        l.title = hint;
+        l.append(s);
+        setup.append(l);
+      }
+      const turned = el("label", "rtty-turned", "Reversed"), usual = el("button", "", "Defaults");
+      fields.reverse = el("input");
+      fields.reverse.type = "checkbox";
+      fields.reverse.addEventListener("change", () => choose({ reverse: fields.reverse.checked }));
+      turned.title = "The two tones are the wrong way round";
+      turned.prepend(fields.reverse);
+      usual.type = "button";
+      usual.title = "45.45 baud, 170 Hz, tones from 2125 Hz, not reversed";
+      usual.addEventListener("click", () => choose(rttyUsual));
+      setup.append(turned, usual);
+      async function choose(what) {
+        if (editor || !ctx.enabled || !radio()) return;
+        for (const [k, v] of Object.entries(what)) {
+          if (rttySetup(radio())[k] === v) continue;
+          const r = await set("rtty." + k, v);
+          if (!r?.ok) { tell("Not changed: " + why(r), true); break; }
+        }
+        views.get(id)?.changed?.();
+      }
       let held = 0, waiting = 0;
       const band = () => state("rx1.band") ?? "", say = () => { loudText.textContent = `${String(loud.value).replace("-", "−")} dB`; };
       const sendLevel = () => { clearTimeout(waiting); waiting = 0; decoders.get(id)?.send({ band: band(), db: +loud.value }); };
@@ -1970,7 +2013,7 @@ const panels = (() => {
       }
       let shown = null;
       function show() {
-        const x = decoders.get(id), now = d.heard, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", says = x?.says || "Received text appears here. Tune a station so that its tones are at 2125 and 2295 Hz";
+        const x = decoders.get(id), now = d.heard, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz`;
         const low = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
         // Drawn anew only if it changed: it can be selected.
         if (shown !== (text || says) && !(shown && String(getSelection()) && box.contains(getSelection().anchorNode))) {
@@ -1987,7 +2030,17 @@ const panels = (() => {
           if (low) box.scrollTop = box.scrollHeight;
         }
         box.classList.toggle("empty", !text);
-        info.textContent = text ? `${now.snr} dB` : "";
+        const busy = !!state("rtty.sending");
+        for (const [k, f] of Object.entries(fields)) {
+          if (document.activeElement !== f || f.type === "checkbox") f[f.type === "checkbox" ? "checked" : "value"] = how[k];
+          f.disabled = !ctx.enabled || busy;
+        }
+        const odd = Object.keys(rttyUsual).some((k) => how[k] !== rttyUsual[k]);
+        setup.classList.toggle("odd", odd);
+        usual.classList.toggle("hidden", !odd);
+        usual.disabled = !ctx.enabled || busy;
+        // It is read either way, but it would not read our answer.
+        info.textContent = text ? [`${now.snr} dB`, now.reverse !== undefined && now.reverse !== how.reverse && `sends ${now.reverse ? "reversed" : "not reversed"}`].filter(Boolean).join(" · ") : "";
         if (levels && Date.now() - held > 1000) { loud.value = levels[band()] ?? levels[""] ?? -6; say(); }
         const at = (k) => state("tx.meter." + k), parts = [], alc = at("alc"), w = at("power"), swr = at("swr");
         if (state("tx.ptt") === true) {
@@ -1999,10 +2052,10 @@ const panels = (() => {
         meters.classList.toggle("bad", alc > 30);
       }
       if (!editor && !decoders.has(id)) ft8Decoder(id, source, got, () => views.get(id)?.changed?.(), () => {});
-      return { el: box, level, show };
+      return { el: box, level, setup, show };
     }
     const heard = rtty ? teletype() : null;
-    if (heard) { head.after(heard.el); tools.after(heard.level); }
+    if (heard) { head.after(heard.el); tools.after(heard.level, heard.setup); }
     const why = (r) => (r?.status === 403 ? "Your account may not transmit" : r?.data?.message || "No answer from ShackHub");
     const his = () => call.value.trim().toUpperCase();
 

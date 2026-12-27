@@ -122,7 +122,7 @@ const panelEditor = (() => {
     for (const r of each && talks.length ? [R] : talks.map((r) => "radio." + r)) {
       const more = each || talks.length < 2 ? "" : ` ${r.slice(6)}`;
       ready.push(["Microphone" + more, { type: "microphone", size: [3, 1], label: "Microphone" + more }, null, { key: `${r}.tx.ptt` }]);
-      ready.push(["RTTY sending" + more, { type: "rtty_keyer", size: [6, 6], label: "RTTY" + more }, null, { key: `${r}.tx.ptt` }]);
+      ready.push(["RTTY sending" + more, { type: "rtty_keyer", size: [6, 7], label: "RTTY" + more }, null, { key: `${r}.tx.ptt` }]);
     }
     // Radios that take text to send in CW.
     const keys = radios().filter((r) => { const x = app.profile.endpoints[r]; return x.kind === "tci" || (x.kind === "kenwood" && x.dialect === "yaesu"); });
