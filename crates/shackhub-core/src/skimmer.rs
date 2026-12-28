@@ -8,7 +8,7 @@ use crate::rtty::Setup;
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 /// A station is forgotten after this many seconds.
@@ -65,6 +65,20 @@ pub struct Reading {
     /// RTTY with the tones the wrong way round.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reverse: Option<bool>,
+    /// Which signal `text` is of, if it can change between several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Origin>,
+}
+
+/// Lets a page hide what was sent before, also of signals that it does not
+/// show now. Positions count all characters of a signal.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Origin {
+    pub signal: u64,
+    /// The position of the first character of the text.
+    pub start: usize,
+    /// Where the words of each signal end that are complete.
+    pub ends: BTreeMap<u64, usize>,
 }
 
 /// A station that was heard.
@@ -397,7 +411,15 @@ pub(crate) struct Talk {
     calls: HashMap<String, Call>,
     /// The points that the last word brought.
     gained: u32,
+    /// Characters that `shorten` took away.
+    pub dropped: usize,
+    /// Words came since `news` was asked.
+    fresh: bool,
 }
+
+/// Longer than this it is no word that is still going on, but something that
+/// is read without gaps.
+const LONG_WORD: usize = 15;
 
 #[derive(Default)]
 struct Call {
@@ -422,7 +444,24 @@ impl Talk {
     pub fn shorten(&mut self, to: usize) {
         if let Some((cut, _)) = self.text.char_indices().rev().nth(to - 1) {
             self.text.drain(..cut);
+            self.dropped += cut;
         }
+    }
+
+    /// Whether words came since the last time. Noise makes none.
+    pub fn news(&mut self) -> bool {
+        std::mem::take(&mut self.fresh)
+    }
+
+    /// The position after the last word, without one that is still going on.
+    pub fn end(&self) -> usize {
+        let word = self.text.rfind(' ').map_or(0, |i| i + 1);
+        let done = if self.text.len() - word > LONG_WORD {
+            self.text.len()
+        } else {
+            word
+        };
+        self.dropped + done
     }
 
     /// A word has ended.
@@ -452,6 +491,7 @@ impl Talk {
     }
 
     fn words(&mut self, words: Vec<String>) {
+        self.fresh |= !words.is_empty();
         for w in words {
             let gained = std::mem::take(&mut self.gained);
             if gained > 0 && is_report(&w) {
@@ -514,8 +554,12 @@ fn is_report(word: &str) -> bool {
     word == "5NN" || (word.len() >= 3 && word.as_bytes()[0].is_ascii_digit() && !plausible(word))
 }
 
-/// Single dits and the like, as noise in a pause makes them.
+/// Single dits and the like, as noise in a pause makes them, or a word that
+/// is mostly unreadable.
 fn is_noise(word: &str) -> bool {
+    if word.matches('*').count() * 2 > word.len() {
+        return true;
+    }
     let w = word.trim_matches('*');
     w.chars().all(|c| matches!(c, 'E' | '*')) || matches!(w, "T" | "I")
 }
