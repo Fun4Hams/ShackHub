@@ -124,13 +124,16 @@ async fn session(
                 continue;
             };
             let answer = conn.ask(&cmd, rep).await?;
-            if answer.last().is_some_and(|l| l != "RPRT 0") {
-                rep.log(format!("{cmd}: {}", answer.last().unwrap()));
+            let refused = answer.last().filter(|l| *l != "RPRT 0");
+            if let Some(why) = refused {
+                rep.log(format!("{cmd}: {why}"));
             }
+            let says = refused.map_or(String::new(), |why| format!("The rotator refuses: {why}"));
+            rep.state("rot.problem", Value::Text(says));
             if cmd.starts_with("+P") {
                 report_target(rep, t);
             }
-            if cmd == "+S" || cmd == "+K" {
+            if refused.is_some() || cmd == "+S" || cmd == "+K" {
                 // The next position read becomes the target again.
                 target = None;
             }
@@ -148,7 +151,8 @@ async fn session(
             rep.state("rot.el", Value::Number(el));
             rep.state("rot.heading", Value::Number(az.rem_euclid(360.0)));
             rep.state("rot.moving", Value::Bool(moving));
-            if target.is_none() {
+            // Just after a command the engine takes reports for old echoes.
+            if target.is_none() && last_activity.elapsed() > Duration::from_millis(400) {
                 report_target(rep, target.insert(Target { az, el }));
             }
         }
@@ -204,6 +208,8 @@ mod tests {
             while let Ok(Some(l)) = lines.next_line().await {
                 let answer = if l == "+p" {
                     format!("get_pos:\nAzimuth: {az:.2}\nElevation: {el:.2}\nRPRT 0\n")
+                } else if l.starts_with("+P 200") {
+                    "set_pos:\nRPRT -9\n".to_string()
                 } else if let Some(args) = l.strip_prefix("+P ") {
                     let v: Vec<f64> = args.split(' ').map(|x| x.parse().unwrap()).collect();
                     (az, el) = (v[0], v[1]);
@@ -246,5 +252,14 @@ mod tests {
             .unwrap();
         wait_for(&mut ev_rx, "radio.rot.rot.az", 410.0).await;
         wait_for(&mut ev_rx, "radio.rot.rot.heading", 50.0).await;
+        // Refused: the target is where it stands again.
+        cmd_tx
+            .send(EndpointCmd::Set {
+                key: "radio.rot.rot.target.az".into(),
+                value: Value::Number(200.0),
+            })
+            .unwrap();
+        wait_for(&mut ev_rx, "radio.rot.rot.target.az", 200.0).await;
+        wait_for(&mut ev_rx, "radio.rot.rot.target.az", 410.0).await;
     }
 }

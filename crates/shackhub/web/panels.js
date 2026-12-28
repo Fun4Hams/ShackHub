@@ -3282,7 +3282,7 @@ const panels = (() => {
     };
     let heading, aimed = null;
     function paint() {
-      const to = now("target.heading"), moving = isOn(app.state.get(`${base()}.moving`)), up = now("el");
+      const to = now("target.heading"), moving = isOn(app.state.get(`${base()}.moving`)), up = now("el"), problem = app.state.get(`${base()}.problem`) || "";
       turn(needle, heading);
       const off = to === undefined || heading === undefined ? 0 : Math.abs(((to - heading + 540) % 360) - 180);
       turn(target, off > 2 ? to : undefined);
@@ -3290,7 +3290,8 @@ const panels = (() => {
       value.textContent = heading === undefined ? "–" : `${deg(heading)} ${NAMES[Math.round(heading / 45) % 8]}`;
       for (const [b, h] of marks) b.classList.toggle("on", !changing && to !== undefined && Math.abs(((to - h + 540) % 360) - 180) < 1);
       says.textContent = changing ? "Click a favorite to change it" : aimed !== null ? (reaches(aimed) ? `Turn to ${deg(aimed)}` : `Can't reach ${deg(aimed)}`)
-        : moving && off > 2 ? `Turning to ${deg(to)}` : moving ? "Turning" : up && Math.round(up) ? `Elevation ${Math.round(up)}°` : "";
+        : moving && off > 2 ? `Turning to ${deg(to)}` : moving ? "Turning" : problem || (up && Math.round(up) ? `Elevation ${Math.round(up)}°` : !works && !editor ? (ctx.maps.length ? "Your account can only watch" : "Not connected to a rotator: add it again from the list of controls") : "");
+      says.classList.toggle("bad", !!problem && says.textContent === problem);
       stop.classList.toggle("danger", moving);
       const lo = now("min_az"), hi = now("max_az");
       const gap = lo !== undefined && hi !== undefined && hi - lo < 359.5 && hi > lo;

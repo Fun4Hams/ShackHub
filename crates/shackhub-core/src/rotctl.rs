@@ -8,6 +8,7 @@
 //! - `rot.heading`: the position as a compass heading, 0..360.
 //! - `rot.target.heading`: the same for the target. Setting it turns there
 //!   the short way that the limits allow; `stop` stops.
+//! - `rot.problem`: why the rotator did not take the last command, or empty.
 //! - `rot.stop`, `rot.park`: true stops / parks.
 //! - `rot.move`: `CW`, `CCW`, `UP`, `DOWN` turns until `rot.stop`.
 //! - `rot.speed`: speed for `rot.move`, 1..100 (default 50).
