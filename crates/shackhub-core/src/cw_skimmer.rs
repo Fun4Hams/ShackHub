@@ -48,7 +48,7 @@ const CLICKS: f32 = 0.1;
 const BESIDE: usize = 4;
 
 /// So much better must another speed fit.
-const MARGIN: f32 = 0.02;
+const MARGIN: f32 = 0.05;
 /// Seconds of silence between two stations.
 const PAUSE: f32 = 0.6;
 /// Seconds that tell the speed of what follows.

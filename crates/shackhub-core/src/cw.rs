@@ -145,29 +145,38 @@ impl Decoded {
 }
 
 /// How much worse, per frame, something is that is no text.
-const UNLIKELY: f32 = 0.3;
+const UNLIKELY: f32 = 1.0;
 
-/// Slow code, read as if it was three times as fast, fits: its dits are dahs,
-/// and its dahs mostly too. But there are no such words, only `T`, `M`, `O`
-/// and `0`. Fast code that is read as slow code has signs that do not exist.
-fn is_no_text(parts: &Pieces) -> bool {
-    let (mut dits, mut dahs, mut signs, mut unknown) = (0, 0, 0, 0);
-    let mut code = String::new();
-    for (kind, _, _) in parts {
+/// How many frames are no text. Slow code, read as if it was three times as
+/// fast, fits: its dits are dahs, and its dahs mostly too. But hardly any text
+/// has several letters without a dit, only `T`, `M`, `O` and `0`.
+fn no_text(parts: &Pieces) -> usize {
+    let mut bad = 0;
+    // The letters without a dit until now: how many, their dahs, and where.
+    let (mut letters, mut dahs, mut from, mut to) = (0, 0, 0, 0);
+    let (mut sign, mut dit) = (0, false);
+    let ends = parts.last().map(|p| (Kind::Word, p.2, p.2));
+    for (kind, at, end) in parts.iter().copied().chain(ends) {
         match kind {
-            Kind::Dit => (dits, code) = (dits + 1, code + "."),
-            Kind::Dah => (dahs, code) = (dahs + 1, code + "-"),
+            Kind::Dit => dit = true,
+            Kind::Dah => sign += 1,
             Kind::Inside => {}
             Kind::Letter | Kind::Word => {
-                if !code.is_empty() {
-                    signs += 1;
-                    unknown += (letter(&code) == '*') as u32;
+                if !dit && sign > 0 {
+                    (letters, dahs, to) = (letters + 1, dahs + sign, at);
                 }
-                code.clear();
+                // Something else came, or this is the end.
+                if dit || end == at {
+                    if letters >= 3 && dahs >= 5 {
+                        bad += to - from;
+                    }
+                    (letters, dahs, from) = (0, 0, end);
+                }
+                (sign, dit) = (0, false);
             }
         }
     }
-    (dahs >= 4 && dits * 5 <= dahs) || (unknown >= 1 && unknown * 4 >= signs)
+    bad
 }
 
 pub fn wpm(dit: f32) -> f32 {
@@ -194,11 +203,7 @@ pub fn decode(evidence: &[f32], dits: &[f32]) -> Decoded {
         .iter()
         .map(|d| {
             let (score, parts) = path(&sums, *d);
-            let score = if is_no_text(&parts) {
-                score - UNLIKELY * evidence.len() as f32
-            } else {
-                score
-            };
+            let score = score - UNLIKELY * no_text(&parts) as f32;
             ((score, parts), *d)
         })
         .max_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
