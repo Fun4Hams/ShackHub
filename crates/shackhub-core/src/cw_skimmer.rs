@@ -3,7 +3,7 @@
 //! are. `cw.rs` reads the code of each one.
 
 use crate::cw::{self, FRAMES};
-use crate::skimmer::{end, Band, Cut, Heard, Place, Reading, Skimmer, Station, Talk};
+use crate::skimmer::{end, Band, Cut, Heard, Origin, Place, Reading, Skimmer, Station, Talk};
 use rustfft::num_complex::Complex32;
 
 /// Width of a slice of the band, in Hz.
@@ -42,13 +42,29 @@ const ALONG: usize = 400;
 /// So far from the tone of a tuned station it is read along, in Hz.
 const NEAR: f64 = 200.0;
 
+/// How strong the clicks of a station are beside it, and how many slices far,
+/// in the sound of a receiver.
+const CLICKS: f32 = 0.1;
+const BESIDE: usize = 4;
+
+/// So much better must another speed fit.
+const MARGIN: f32 = 0.02;
+/// Seconds of silence between two stations.
+const PAUSE: f32 = 0.6;
+/// Seconds that tell the speed of what follows.
+const KEEP: f32 = 2.5;
+
 /// One signal.
 struct Track {
+    /// Never used again for another signal, not even after a restart.
+    id: u64,
     slice: usize,
     /// Average strength around the peak, for the exact frequency.
     hz: f64,
     /// Not read yet, in multiples of the noise.
     power: Vec<f32>,
+    /// The last of what was read, since the last pause.
+    before: Vec<f32>,
     /// Seconds without it.
     gone: u32,
     /// Frames of a dit, once known.
@@ -60,6 +76,8 @@ struct Track {
 pub struct CwSkimmer {
     band: Band,
     tracks: Vec<Track>,
+    /// Of the next track.
+    id: u64,
     heard: Heard,
     /// Only for receive sound.
     place: Option<Place>,
@@ -94,6 +112,9 @@ impl CwSkimmer {
         CwSkimmer {
             band,
             tracks: Vec::new(),
+            id: std::time::UNIX_EPOCH
+                .elapsed()
+                .map_or(0, |d| d.as_millis() as u64),
             heard: Heard::default(),
             place: None,
             reading: Reading::default(),
@@ -118,6 +139,11 @@ impl CwSkimmer {
                 text: t.talk.text.clone(),
                 wpm: t.speed(),
                 reverse: None,
+                from: Some(Origin {
+                    signal: t.id,
+                    start: t.talk.dropped,
+                    ends: self.tracks.iter().map(|t| (t.id, t.talk.end())).collect(),
+                }),
                 snr: t.db(),
             };
         }
@@ -132,7 +158,7 @@ impl CwSkimmer {
         let (place, along) = (self.place, self.place.is_some());
         for (i, t) in self.tracks.iter_mut().enumerate() {
             // Not all in the same second.
-            if (along || (second + i as u64).is_multiple_of(2)) && t.read() {
+            if (along || (second + i as u64).is_multiple_of(2)) && t.read(along) && t.talk.news() {
                 for (call, cq) in t.talk.senders() {
                     let s = Station {
                         call: call.clone(),
@@ -194,10 +220,13 @@ impl CwSkimmer {
             if self.tracks.len() >= TRACKS {
                 break;
             }
+            self.id += 1;
             self.tracks.push(Track {
+                id: self.id,
                 slice: p,
                 hz: self.band.exact(&mean, p),
                 power: self.band.rows.iter().map(|r| r[p] / noise[p]).collect(),
+                before: Vec::new(),
                 gone: 0,
                 dit: None,
                 talk: Talk::default(),
@@ -220,7 +249,16 @@ impl Skimmer for CwSkimmer {
         while self.band.next() {
             if let Some(row) = self.band.rows.back() {
                 for t in &mut self.tracks {
-                    t.power.push(row[t.slice] / self.band.noise[t.slice]);
+                    // Between its own signs, the clicks of a station beside it
+                    // would be read as if they were code.
+                    let clicks = if self.place.is_some() {
+                        let side = t.slice.saturating_sub(BESIDE)..row.len().min(t.slice + BESIDE);
+                        row[side].iter().copied().fold(0.0, f32::max) * CLICKS
+                    } else {
+                        0.0
+                    };
+                    let power = (row[t.slice] - clicks).max(0.0);
+                    t.power.push(power / self.band.noise[t.slice]);
                 }
             }
             if let Some(second) = self.band.second() {
@@ -268,29 +306,51 @@ impl Track {
         (10.0 * (self.snr * NOISE_WIDTH / 500.0).max(1e-3).log10()).round() as i32
     }
 
-    /// Read on. True if there are new words.
-    fn read(&mut self) -> bool {
+    /// Read on. True if there are new words. `careful`: look for another speed
+    /// not only after pauses.
+    fn read(&mut self, careful: bool) -> bool {
         let late = (FRAMES * 1.2) as usize;
         if self.power.len() < 2 * late {
             return false;
         }
-        let e = cw::evidence(&self.power, self.snr * 0.03);
-        let mut d = match self.dit {
-            Some(dit) => cw::decode(&e, &[dit * 0.93, dit, dit * 1.075]),
-            None => cw::decode(&e, &cw::speeds()),
-        };
-        // Someone else, or the first guess was wrong.
-        if self.dit.is_some() && d.fit < 1.5 {
-            let new = cw::decode(&e, &cw::speeds());
-            if new.fit > d.fit + 0.1 {
-                d = new;
-            }
+        let quiet = self.snr * 0.03;
+        let e = cw::evidence(&self.power, quiet);
+        // After a pause it may be someone else.
+        let begins = e.windows(3).position(|w| w.iter().all(|x| *x > 1.0));
+        if begins.is_none_or(|i| i > (FRAMES * PAUSE) as usize) {
+            self.before.clear();
         }
-        let good = d
-            .chars
-            .iter()
-            .filter(|c| c.sure >= SURE && c.c != '*')
-            .count();
+        let good = |d: &cw::Decoded| {
+            let sure = |c: &&cw::Char| c.sure >= SURE && c.c != '*';
+            d.chars.iter().filter(sure).count()
+        };
+        // The speed is found with what came just before. Dits of a slow station
+        // can be the dahs of a fast one: that fits, but not as well.
+        let more = [&self.before[..], &self.power[..]].concat();
+        let more = cw::evidence(&more, quiet);
+        let near = |dit: f32| [dit * 0.93, dit, dit * 1.075];
+        let last = self.dit.map(|dit| cw::decode(&more, &near(dit)));
+        let speed = match last {
+            // On a whole band this saves most of the work.
+            Some(last) if !careful && !self.before.is_empty() && last.fit > 1.5 => last.dit,
+            last => {
+                let any = cw::decode(&more, &cw::speeds());
+                if self.before.is_empty() && good(&any) < 4 {
+                    // Few characters can be read with several speeds: wait
+                    // for more.
+                    let over = any.chars.last().is_none_or(|c| {
+                        c.end + (10.0 * any.dit) as usize + late <= self.power.len()
+                    });
+                    if !over && self.power.len() < (FRAMES * 6.0) as usize {
+                        return false;
+                    }
+                }
+                last.filter(|last| any.fit <= last.fit + MARGIN)
+                    .map_or(any.dit, |last| last.dit)
+            }
+        };
+        let d = cw::decode(&e, &near(speed));
+        let good = good(&d);
         if good >= 4 && good * 4 >= d.chars.len() * 3 {
             self.dit = Some(d.dit);
         }
@@ -325,7 +385,10 @@ impl Track {
                 self.talk.space();
             }
         }
-        self.power.drain(..d.chars[last].end + d.dit as usize);
+        let end = d.chars[last].end + d.dit as usize;
+        self.before.extend(self.power.drain(..end));
+        let old = self.before.len().saturating_sub((FRAMES * KEEP) as usize);
+        self.before.drain(..old);
         true
     }
 }
@@ -392,7 +455,7 @@ mod tests {
     }
 
     /// Sends each text once, one after the other, with silence after it.
-    fn along(all: &[(&str, f64, f32, f32)]) -> Vec<String> {
+    fn along(gap: u32, all: &[(&str, f64, f32, f32)]) -> Vec<String> {
         let rate = 12_000;
         let mut k = CwSkimmer::sound(rate);
         let place = Place {
@@ -402,15 +465,16 @@ mod tests {
         };
         let mut seed = 5;
         all.iter()
-            .map(|(text, hz, wpm, snr)| {
+            .enumerate()
+            .map(|(i, (text, hz, wpm, snr))| {
                 let mut one = sender(text, *hz, *wpm, *snr);
-                one.after = 2.0;
+                one.after = 1.0;
                 let long = cw::keyed(text, || 0.0).last().unwrap().1 * 1.2 / wpm;
                 let mut s = band(rate, 0.0, 30, &[one]);
                 // Until the pause before it is sent again.
-                s.truncate(((2.0 + long + 0.4) * rate as f32) as usize);
+                s.truncate(((1.0 + long + 0.4) * rate as f32) as usize);
                 s.extend(
-                    (0..rate * 6)
+                    (0..rate * if i + 1 == all.len() { 6 } else { gap })
                         .map(|_| Complex32::new(noise(&mut seed), noise(&mut seed)) * 0.001),
                 );
                 k.push_sound(&mut s.iter().map(|x| x.re * 1.4), place);
@@ -424,7 +488,7 @@ mod tests {
     fn reads_the_last_character() {
         for text in ["5NN 22", "TU 5NN 2T", "DL1ABC 599 17", "SP9XYZ"] {
             for wpm in [18.0, 25.0, 32.0] {
-                assert_eq!(along(&[(text, 600.0, wpm, 25.0)]), [text], "{wpm}");
+                assert_eq!(along(6, &[(text, 600.0, wpm, 25.0)]), [text], "{wpm}");
             }
         }
     }
@@ -437,7 +501,105 @@ mod tests {
             ("SP9XYZ", 720.0, 28.0, 15.0),
             ("F5AB F5AB", 450.0, 22.0, 20.0),
         ];
-        assert_eq!(along(&all), ["CQ TEST DL1ABC", "SP9XYZ", "F5AB F5AB"]);
+        assert_eq!(along(6, &all), ["CQ TEST DL1ABC", "SP9XYZ", "F5AB F5AB"]);
+    }
+
+    /// Two signals take turns. A page that hides what both had sent does not
+    /// show the old text of the other one again.
+    #[test]
+    fn old_text_can_be_hidden() {
+        let rate = 12_000;
+        let place = Place {
+            dial: 7e6,
+            pitch: Some(600.0),
+            lower: false,
+        };
+        let mut one = sender("CQ TEST DL1ABC", 600.0, 25.0, 25.0);
+        let mut two = sender("SP9XYZ 5NN 22", 720.0, 25.0, 25.0);
+        (one.after, two.after) = (2.0, 11.0);
+        let mut k = CwSkimmer::sound(rate);
+        let mut hear = |all: &[Sender]| {
+            let s = band(rate, 0.0, 9, all);
+            k.push_sound(&mut s.iter().map(|x| x.re * 1.4), place);
+            k.reading().unwrap().clone()
+        };
+        let first = |s: &Sender| sender(&s.text, s.hz, s.wpm, s.snr);
+        hear(&[first(&one)]);
+        let r = hear(&[first(&two)]);
+        assert!(r.text.contains("SP9XYZ"), "{r:?}");
+        let hidden = r.from.unwrap().ends;
+        let r = hear(&[first(&one)]);
+        let from = r.from.unwrap();
+        let old = hidden[&from.signal].saturating_sub(from.start);
+        assert!(r.text[..old].contains("DL1ABC"), "{}", r.text);
+        assert!(r.text.contains("DL1ABC"), "{}", r.text);
+        assert!(r.text[old..].len() < r.text.len(), "{}", r.text);
+    }
+
+    /// Stations that take turns on one frequency, each with a speed of its own.
+    #[test]
+    fn speeds_that_change() {
+        let mut wrong = 0;
+        for (a, b) in [
+            (14.0, 28.0),
+            (12.0, 36.0),
+            (18.0, 35.0),
+            (16.0, 24.0),
+            (20.0, 26.0),
+            (15.0, 40.0),
+        ] {
+            for (a, b) in [(a, b), (b, a)] {
+                for (gap, snr) in [(6, 12.0), (6, 30.0), (1, 12.0), (1, 30.0)] {
+                    let all = [
+                        ("CQ TEST DE DL5AB DL5AB", 600.0, a, snr),
+                        ("DE SP9XYZ SP9XYZ", 600.0, b, snr),
+                        ("SP9XYZ 5NN 22", 600.0, a, snr),
+                        ("TU 5NN 17", 600.0, b, snr),
+                    ];
+                    let r = along(gap, &all);
+                    let want = all.map(|x| x.0).join(" ");
+                    if r[3] != want {
+                        println!("{a} and {b} WPM, {gap} s between them, {snr} dB: {}", r[3]);
+                        wrong += 1;
+                    }
+                    // Single characters may be wrong, but it goes on well.
+                    assert!(r[3].ends_with("TU 5NN 17"), "{}", r[3]);
+                }
+            }
+        }
+        assert!(wrong <= 10, "{wrong} of 48");
+    }
+
+    /// The pauses of one station are not filled with the clicks of the other.
+    #[test]
+    fn stations_side_by_side() {
+        let rate = 24_000;
+        let place = Place {
+            dial: 7e6,
+            pitch: Some(600.0),
+            lower: false,
+        };
+        for off in [90.0, 130.0, 200.0] {
+            let one = |text, hz, after| Sender {
+                after,
+                ..sender(text, hz, 30.0, 29.0)
+            };
+            let mut k = CwSkimmer::sound(rate);
+            for i in 0..3 {
+                let all = [
+                    one("CQ TEST DE DL5AB DL5AB", 600.0, 1.0),
+                    one("DE SP9XYZ SP9XYZ UR 5NN", 600.0 + off, 1.0),
+                ];
+                let s = band(rate, 0.0, 11, &all[i % 2..=i % 2]);
+                k.push_sound(&mut s.iter().map(|x| x.re * 1.4), place);
+            }
+            let mut text: Vec<&str> = k.tracks.iter().map(|t| t.talk.text.trim()).collect();
+            text.sort();
+            // The first one was cut off once.
+            let cq = "CQ TEST DE DL5AB DL5AB";
+            let right = [format!("{cq} CQ TE {cq}"), "DE SP9XYZ SP9XYZ UR 5NN".into()];
+            assert_eq!(text, right, "{off}");
+        }
     }
 
     #[test]

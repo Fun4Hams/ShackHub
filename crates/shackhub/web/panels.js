@@ -1293,6 +1293,23 @@ const panels = (() => {
   };
   // Runs until stopped. `source` tells what to decode, `news` that something
   // changed.
+  // ShackHub sends the last 400 characters again and again, of whichever
+  // signal is the best one now. After "Clear" only what came since is shown,
+  // of all of them; a word that is still going on stays.
+  function clearHeard(d, heard) {
+    d.ends = heard?.from?.ends;
+    d.cleared = heard && !heard.from ? heard.text.replace(/\S+$/, "") : "";
+  }
+  function heardSince(d, heard) {
+    const { from, text } = heard;
+    if (from) return text.slice(Math.max(0, (d.ends?.[from.signal] ?? 0) - from.start));
+    return newPart(d.cleared, text) ?? ((d.cleared = ""), text);
+  }
+  // What `text` has after the end of `old`; null if all of it is new.
+  function newPart(old = "", text) {
+    for (let k = Math.min(old.length, text.length); k > 0 && k >= Math.min(12, old.length); k--) if (text.startsWith(old.slice(-k))) return text.slice(k);
+    return null;
+  }
   function ft8Decoder(id, source, got, news, sent) {
     let ws = null, path = "", timer = 0, over = false;
     const d = {
@@ -1844,7 +1861,9 @@ const panels = (() => {
     function got(p) {
       const now = Date.now();
       // After "Clear" only those that were heard since. Ages are whole seconds.
-      seen.rows = p.stations.filter((s) => now - s.age * 1000 > (seen.cleared ?? 0) + 1000);
+      seen.rows = p.stations.filter((s) => now - s.age * 1000 > (seen.at ?? 0) + 1000);
+      seen.said = new Map(p.stations.map((s) => [s.call, s.text]));
+      for (const s of seen.rows) s.text = newPart(seen.old?.get(s.call), s.text) ?? s.text;
       seen.signals = p.signals;
       seen.reading = p.reading;
       for (const s of seen.rows) if (!mine(s)) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? `RTTY ${rttyName(s.rtty)}`.trim() : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
@@ -1860,7 +1879,7 @@ const panels = (() => {
       count.textContent = d && !d.says ? `${seen.rows.length} stations, ${seen.signals} signals` : "";
       says.textContent = d?.says || "";
       says.classList.toggle("bad", !!d?.says);
-      const now = d && !d.says ? seen.reading : null, text = now?.text.trimEnd() ?? "";
+      const now = d && !d.says ? seen.reading : null, text = now ? heardSince(seen, now).trimEnd() : "";
       along.classList.toggle("hidden", !now);
       if (now) {
         alongText.textContent = text || "Nothing readable on the tuned frequency yet";
@@ -1885,8 +1904,10 @@ const panels = (() => {
     clear.addEventListener("click", () => {
       if (editor) return;
       for (const s of seen.rows) near.delete(s.call);
+      seen.old = seen.said;
+      clearHeard(seen, seen.reading);
       seen.rows = [];
-      seen.cleared = Date.now();
+      seen.at = Date.now();
       dxNews++;
       fill();
       draw();
@@ -2030,24 +2051,16 @@ const panels = (() => {
         if (m.levels) d.levels = m.levels; else d.heard = m.reading;
         views.get(id)?.changed?.();
       }
-      // ShackHub sends the last 400 characters again and again. After "Clear"
-      // only what came since is shown; a word that is still going on stays.
       const clear = el("button", "rtty-clear", "Clear");
       Object.assign(clear, { type: "button", title: "Clears the received text" });
       clear.addEventListener("click", () => {
         if (editor || !d.heard) return;
-        d.cleared = d.heard.text.replace(/\S+$/, "");
+        clearHeard(d, d.heard);
         views.get(id)?.changed?.();
       });
-      function since(text) {
-        const old = d.cleared ?? "";
-        for (let k = Math.min(old.length, text.length); k > 0 && k >= Math.min(12, old.length); k--) if (text.startsWith(old.slice(-k))) return text.slice(k);
-        d.cleared = ""; // all of it is new
-        return text;
-      }
       let shown = null;
       function show() {
-        const x = decoders.get(id), now = d.heard && { ...d.heard, text: since(d.heard.text) }, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || (rtty ? `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz` : "What the tuned station sends appears here");
+        const x = decoders.get(id), now = d.heard && { ...d.heard, text: heardSince(d, d.heard) }, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || (rtty ? `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz` : "What the tuned station sends appears here");
         const low = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
         // The last word may still be going on: half a callsign is no callsign.
         const whole = /\s$/.test(now?.text ?? ""), look = text ? text + (whole ? " " : "") : says;

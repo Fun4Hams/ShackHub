@@ -245,6 +245,7 @@ impl RttySkimmer {
                 wpm: None,
                 snr: t.db(&r.band),
                 reverse: Some(t.reverse(self.place)),
+                from: None,
             };
         }
     }
