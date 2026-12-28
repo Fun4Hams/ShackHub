@@ -40,9 +40,13 @@ pub type Streams = live_stream::Streams<Wanted, Arc<Heard>>;
 #[derive(Debug, Clone, Serialize)]
 pub struct Heard {
     pub stations: Vec<Station>,
+    /// Signals that are read now but without a callsign, only for RTTY.
+    pub unnamed: Vec<Station>,
+    /// From where to where it looks for signals, in Hz.
+    pub parts: Vec<(f64, f64)>,
     /// How many signals are read now, also those without a callsign yet.
     pub signals: usize,
-    /// What the tuned station sends, only from receive sound.
+    /// What the tuned station sends; RTTY only from receive sound.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reading: Option<Reading>,
 }
@@ -89,6 +93,7 @@ pub fn watch(
 struct Block {
     rate: u32,
     center: f64,
+    dial: Option<f64>,
     samples: Vec<Complex32>,
 }
 
@@ -121,11 +126,16 @@ impl Reader {
                     Some(k) if k.rate() == b.rate => k,
                     _ => s.insert(kind.skimmer(b.rate, mirror)),
                 };
+                if let Some(hz) = b.dial {
+                    k.tuned(hz);
+                }
                 if k.push(b.samples, b.center) {
                     let heard = k.listens().then(|| Heard {
                         stations: k.stations(),
+                        unnamed: k.unnamed(),
+                        parts: k.covers(),
                         signals: k.signals(),
-                        reading: None,
+                        reading: k.reading().cloned(),
                     });
                     if tx.send(heard).is_err() {
                         return;
@@ -150,11 +160,12 @@ impl IqUse<Arc<Heard>> for Reader {
         self.rate
     }
 
-    fn push(&mut self, f: &IqFrame, center: f64) -> Option<Arc<Heard>> {
+    fn push(&mut self, f: &IqFrame, center: f64, dial: Option<f64>) -> Option<Arc<Heard>> {
         self.rate = Some(f.rate);
         let b = Block {
             rate: f.rate,
             center,
+            dial,
             samples: f.samples().collect(),
         };
         // Reading comes in bursts, once a second. How long a block is depends
@@ -174,6 +185,8 @@ impl IqUse<Arc<Heard>> for Reader {
         };
         Some(Arc::new(new.unwrap_or(Heard {
             stations: Vec::new(),
+            unnamed: Vec::new(),
+            parts: Vec::new(),
             signals: 0,
             reading: None,
         })))
@@ -298,6 +311,8 @@ async fn read_sound(
             if k.push_sound(&mut samples, place) {
                 to.send(Arc::new(Heard {
                     stations: k.stations(),
+                    unnamed: k.unnamed(),
+                    parts: k.covers(),
                     signals: k.signals(),
                     reading: k.reading().cloned(),
                 }));
@@ -394,7 +409,7 @@ mod tests {
     }
 
     /// A second of noise.
-    fn listen(kind: Kind, center: f64) -> (usize, &'static str) {
+    fn listen(kind: Kind, center: f64, dial: Option<f64>) -> (usize, &'static str) {
         let mut r = Reader::new(kind, false);
         let mut f = Vec::new();
         for w in [0u32, 48_000, 3, 0, 0, 2 * 1024, 0, 2] {
@@ -407,7 +422,7 @@ mod tests {
         }));
         for _ in 0..500 {
             let f = IqFrame::parse(&f).unwrap();
-            if let Some(h) = r.push(&f, center) {
+            if let Some(h) = r.push(&f, center, dial) {
                 return (h.stations.len(), r.says());
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -419,10 +434,15 @@ mod tests {
     fn says_when_there_is_no_band() {
         for (kind, there, not) in [
             (Kind::Cw, 7_005_000.0, 7_150_000.0),
-            (Kind::Rtty { others: false }, 7_080_000.0, 7_190_000.0),
+            (Kind::Rtty { others: false }, 7_080_000.0, 7_000_000.0),
         ] {
-            assert_eq!(listen(kind, there), (0, ""));
-            assert_eq!(listen(kind, not), (0, kind.no_band()));
+            assert_eq!(listen(kind, there, None), (0, ""));
+            assert_eq!(listen(kind, not, None), (0, kind.no_band()));
+        }
+        // Where the radio is tuned is always read, wherever that is.
+        let dial = Some(7_646_000.0);
+        for kind in [Kind::Cw, Kind::Rtty { others: false }] {
+            assert_eq!(listen(kind, 7_650_000.0, dial), (0, ""));
         }
     }
 }

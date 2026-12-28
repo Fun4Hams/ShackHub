@@ -1824,7 +1824,7 @@ const panels = (() => {
       const r = rx();
       if (editor || !ctx.enabled || !r || String(getSelection())) return;
       const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rx${r[2]}.${k}`), v);
-      callChosen(s.call, r[1]);
+      if (s.call) callChosen(s.call, r[1]);
       try {
         // It is answered the way it sends.
         const now = rttySetup(r[1]);
@@ -1842,18 +1842,18 @@ const panels = (() => {
         const d = el("div", "cw-row" + (s.cq ? " cq" : "") + (Math.abs(place(s, lsb()) - hz) < 100 ? " on" : ""));
         d.style.opacity = 1 - Math.min(0.55, s.age / 180);
         const how = [mine(s) && "you", rtty && rttyName(s.rtty)].filter(Boolean).join(", ");
-        d.title = `${s.call}${how && `, ${how}`}, last heard ${s.age} s ago: ${s.text.trim()}`;
+        d.title = `${s.call || "No callsign heard yet"}${how && `, ${how}`}, last heard ${s.age} s ago: ${s.text.trim()}`;
         // The end of what was sent is the news.
         const text = el("i"), last = el("bdo", "", s.text.trim());
         last.dir = "ltr";
         text.append(last);
-        d.append(el("span", "", (s.hz / 1000).toFixed(2)), el("b", "", s.call), ...(rtty ? [] : [el("span", "", `${s.wpm}`)]), el("span", "", `${s.snr}`), text);
+        d.append(el("span", "", (s.hz / 1000).toFixed(2)), el("b", s.call ? "" : "none", s.call || "no call"), ...(rtty ? [] : [el("span", "", `${s.wpm}`)]), el("span", "", `${s.snr}`), text);
         if (how) d.append(el("em", "", how));
         if (mine(s)) d.classList.add("mine"); else d.addEventListener("click", () => tune(s));
         return d;
       }));
       if (rows.length) list.prepend(titles);
-      else list.append(el("p", "", decoders.has(id) ? "Listening. A station appears once its callsign was heard twice." : ""));
+      else list.append(el("p", "", decoders.has(id) ? `Listening. A station appears once its callsign was heard twice${rtty ? ", other signals once their text can be read" : ""}.` : ""));
       list.scrollTop = was;
     }
     const titles = el("div", "cw-row top");
@@ -1863,13 +1863,31 @@ const panels = (() => {
       const now = Date.now();
       // After "Clear" only those that were heard since. Ages are whole seconds.
       seen.rows = p.stations.filter((s) => now - s.age * 1000 > (seen.at ?? 0) + 1000);
+      seen.parts = p.parts;
       seen.said = new Map(p.stations.map((s) => [s.call, s.text]));
       for (const s of seen.rows) s.text = newPart(seen.old?.get(s.call), s.text) ?? s.text;
+      // Those without a callsign are told apart by their frequency.
+      seen.unnamed = p.unnamed;
+      for (const s of p.unnamed) {
+        const old = seen.oldUnnamed?.find((o) => Math.abs(o.hz - s.hz) < 60), text = newPart(old?.text, s.text) ?? s.text;
+        if (text.trim()) seen.rows.push({ ...s, text });
+      }
       seen.signals = p.signals;
-      seen.reading = p.reading;
-      for (const s of seen.rows) if (!mine(s)) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? `RTTY ${rttyName(s.rtty)}`.trim() : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
+      seen.reading = rtty ? p.reading ?? tunedTo(p) : own() ? p.reading : null;
+      for (const s of seen.rows) if (s.call && !mine(s)) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? `RTTY ${rttyName(s.rtty)}`.trim() : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
       dxNews++;
       views.get(id)?.fresh?.();
+    }
+    // What the radio is tuned to, of all that is read in its signal data: the
+    // one at the tone that was set, or else the strongest that it can hear.
+    function tunedTo(p) {
+      const hz = Number(state("vfo.a.freq"));
+      if (!hz || !p.parts.some(([a, b]) => hz >= a && hz <= b)) return null;
+      const mode = state("mode") ?? "", [from, to] = own() ? [-300, 300] : lsb() ? [-3300, 0] : /^USB|DIGU|DATA-U/i.test(mode) ? [0, 3300] : [-1500, 1500];
+      const all = [...p.stations.filter((s) => s.age < 20), ...p.unnamed].filter((s) => s.hz >= hz + from && s.hz <= hz + to);
+      const exact = (s) => Math.abs(place(s, lsb()) - hz) < 100;
+      const s = all.sort((a, b) => exact(b) - exact(a) || b.snr - a.snr)[0];
+      return { text: s?.text ?? "", snr: s?.snr };
     }
     function draw() {
       const d = decoders.get(id), hz = state("vfo.a.freq");
@@ -1877,8 +1895,11 @@ const panels = (() => {
       run.textContent = d ? "Stop" : "Listen";
       run.setAttribute("aria-pressed", !!d);
       dial.textContent = [hz && fmtFreq(hz), state("mode")].filter(Boolean).join(" ");
-      count.textContent = d && !d.says ? `${seen.rows.length} stations, ${seen.signals} signals` : "";
-      says.textContent = d?.says || "";
+      count.textContent = d && !d.says ? `${seen.rows.filter((s) => s.call).length} stations, ${seen.signals} signals` : "";
+      const parts = (d && !d.says && seen.parts) || [], out = parts.length && hz && !parts.some(([a, b]) => hz >= a - 3000 && hz <= b + 3000);
+      const where = parts.map(([a, b]) => `${Math.ceil(a / 1000)}–${Math.floor(b / 1000)} kHz`).join(", ");
+      count.title = where && `It looks for signals on ${where}`;
+      says.textContent = d?.says || (out ? `Your frequency is outside of what it searches: ${where}` : "");
       says.classList.toggle("bad", !!d?.says);
       const now = d && !d.says ? seen.reading : null, text = now ? heardSince(seen, now).trimEnd() : "";
       along.classList.toggle("hidden", !now);
@@ -1906,6 +1927,7 @@ const panels = (() => {
       if (editor) return;
       for (const s of seen.rows) near.delete(s.call);
       seen.old = seen.said;
+      seen.oldUnnamed = seen.unnamed;
       clearHeard(seen, seen.reading);
       seen.rows = [];
       seen.at = Date.now();

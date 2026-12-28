@@ -824,7 +824,9 @@ same page too.
   wrong, so listen before you call. It goes away after three minutes of silence. **Clear**
   empties the list, and whoever still sends comes back.
 - **Your own callsign** is marked with "you", if you hear yourself with a second radio.
-- **It covers** the CW parts of the bands from 160 m to 70 cm, as far as the radio sends
+- **The frequency you are tuned to** is always read, on any band. In CW mode, what is sent
+  there is above the list, also without a callsign.
+- **It covers** the CW parts of the bands from 160 m to 70 cm too, as far as the radio sends
   them: with 192 kHz that is all of it on most bands.
 - **It runs** only while a page has it on, in one thread. If the computer is too slow, the
   control says so.
@@ -915,7 +917,15 @@ So far it has only been tested with simulated stations, not on a real band.
 - **Radios without IQ data**, such as an FTX-1 over USB: it reads what the receive filter lets
   through, as for [CW](#cw-from-a-radios-sound). The radio has to be in LSB, USB, a data
   mode or its own RTTY mode.
-- **It covers** the parts of the bands from 160 m to 70 cm where RTTY is sent in contests.
+- **Signals without a callsign** are listed as "no call" once their text can be read, such as
+  weather reports or the middle of a QSO. **Signals** at the top counts everything it can
+  read. If that stays at 0 although you hear RTTY, or the text makes no sense, try **Other
+  speeds**. Many signals that sound alike are encrypted or not RTTY.
+- **The frequency you are tuned to** is always read, on any band. What is sent there is above
+  the list, also without a callsign.
+- **It covers** the bands from 160 m to 70 cm too, without the parts for CW, as far as the
+  radio sends them to ShackHub. The mouse
+  on **stations, signals** shows from where to where it searches.
 
 To try it without a radio, start `cargo run --release --example cw_band rtty`, as above.
 

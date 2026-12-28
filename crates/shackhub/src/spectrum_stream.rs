@@ -25,7 +25,8 @@ pub fn watch(streams: &Streams, url: &str, receiver: u32, tuned: Tuned) -> Watch
 pub trait IqUse<T>: Send {
     /// Samples a second, once some came.
     fn rate(&self) -> Option<u32>;
-    fn push(&mut self, f: &IqFrame, center: f64) -> Option<T>;
+    /// `dial`: where the receiver is tuned to, once known.
+    fn push(&mut self, f: &IqFrame, center: f64, dial: Option<f64>) -> Option<T>;
     /// Why nothing comes.
     fn says(&self) -> &'static str {
         ""
@@ -43,6 +44,7 @@ where
     live_stream::run_tci(feed, source, "iq", NO_SIGNAL, move || Iq {
         receiver,
         center: None,
+        dial: None,
         moved: None,
         user: make(),
         tuned: tuned.changes.subscribe(),
@@ -59,7 +61,7 @@ impl IqUse<Arc<Row>> for Rows {
         self.0.as_ref().map(|a| a.rate())
     }
 
-    fn push(&mut self, f: &IqFrame, center: f64) -> Option<Arc<Row>> {
+    fn push(&mut self, f: &IqFrame, center: f64, _: Option<f64>) -> Option<Arc<Row>> {
         if self.rate() != Some(f.rate) {
             self.0 = Some(Analyzer::new(f.rate));
         }
@@ -92,6 +94,7 @@ impl Tuned {
 struct Iq<U> {
     receiver: u32,
     center: Option<f64>,
+    dial: Option<f64>,
     /// The receiver was tuned to this frequency and no `dds` came since;
     /// whether the radio was asked for it.
     moved: Option<(f64, bool)>,
@@ -110,6 +113,7 @@ impl<U> Iq<U> {
     }
 
     fn moved(&mut self, vfo: f64) {
+        self.dial = Some(vfo);
         self.moved = Some((vfo, self.moved.is_some_and(|m| m.1)));
     }
 
@@ -183,7 +187,7 @@ where
             feed.say(NO_CENTER);
             return true;
         };
-        if let Some(item) = self.user.push(&f, center) {
+        if let Some(item) = self.user.push(&f, center, self.dial) {
             feed.say(self.user.says());
             feed.send(item);
         }
@@ -225,6 +229,7 @@ mod tests {
         let mut iq = Iq {
             receiver: 0,
             center: None,
+            dial: None,
             moved: None,
             user: Rows(Some(Analyzer::new(192_000))),
             tuned: hub.tuned().subscribe(),
