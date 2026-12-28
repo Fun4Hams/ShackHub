@@ -197,6 +197,9 @@ table.cmds td.vals { color: var(--muted); font-size: 12px; }
 #dev-form .test.ok { color: var(--ok); }
 #dev-form .test.bad { color: var(--bad); }
 #dev-form .test .freq { font: 600 18px var(--mono); color: var(--accent); margin-left: 8px; }
+.own-command { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px 12px; align-items: end; border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin: 0 0 8px; }
+.own-command input { font-family: var(--mono); min-width: 0; width: 100%; }
+.own-command button { justify-self: start; }
 #dev-form .note { font-size: 12px; color: var(--muted); grid-column: 1 / -1; margin: 0; }
 #dev-form .note b { color: var(--accent); }
 

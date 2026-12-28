@@ -169,8 +169,8 @@ cargo run -- check examples/thetis-xtouch-one.yaml
 
 [docs/COMMANDS.md](docs/COMMANDS.md) lists the state keys for TCI (with the
 extensions of Thetis, AetherSDR and Zeus), Kenwood/ZZ/Yaesu CAT, Icom CI-V, rigctld and rotctld (rotators), and
-how to add your own commands to a profile when a radio does something
-differently.
+how to add your own commands (**Devices → the radio → Edit → Own commands**)
+when a radio does something differently.
 
 ## Syncing radios
 

@@ -99,6 +99,26 @@ endpoints:
 The key is `http.amp.temperature`. For an answer such as
 `{"pa": {"temp": 41}}`, `json` is `/pa/temp`.
 
+## Use a radio command that ShackHub doesn't know
+
+For example the zoom of the Thetis display over CAT. **Devices → the radio →
+Edit → Own commands → Add a command**, with the key `display.zoom`, the text to
+send `ZZPZ{value:int}`, the same as the radio's report, and `ZZPZ` to ask for
+it. As text:
+
+```yaml
+endpoints:
+  thetis:
+    kind: kenwood
+    address: "127.0.0.1:13013"
+    dialect: zz
+    commands:
+      - { key: display.zoom, set: "ZZPZ{value:int}", update: "ZZPZ{value:int}", query: ZZPZ }
+```
+
+The key `radio.thetis.display.zoom` then works in mappings, panels and displays
+like any other. The placeholders are in [COMMANDS.md](COMMANDS.md#your-own-commands).
+
 ## Use one button for two things
 
 Make two mappings for the same button, one with **Acts on: Short press**, one with
