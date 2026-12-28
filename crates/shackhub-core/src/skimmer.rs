@@ -20,16 +20,25 @@ pub trait Skimmer: Send {
     /// True about once a second: there may be news. `center` is the
     /// frequency in the middle of what the radio sends.
     fn push(&mut self, samples: Vec<Complex32>, center: f64) -> bool;
+    /// Where the receiver is tuned to: that is always read, on every band.
+    fn tuned(&mut self, dial: f64);
     /// Whether there is a part of a band for this mode in what the radio sends.
     fn listens(&self) -> bool;
+    /// From where to where it looks for signals, in Hz. Empty for receive sound.
+    fn covers(&self) -> Vec<(f64, f64)>;
     /// How many signals are read now.
     fn signals(&self) -> usize;
     /// Who was heard, by frequency.
     fn stations(&self) -> Vec<Station>;
+    /// Signals that can be read but name nobody, by frequency. Their `call`
+    /// is empty.
+    fn unnamed(&self) -> Vec<Station> {
+        Vec::new()
+    }
     /// Like `push`, with the sound of a receiver at `place`, for a skimmer
     /// made for that.
     fn push_sound(&mut self, samples: &mut dyn Iterator<Item = f32>, place: Place) -> bool;
-    /// What the station sends that the radio is tuned to; only from sound.
+    /// What the station sends that the radio is tuned to; RTTY only from sound.
     fn reading(&self) -> Option<&Reading>;
     /// How the station sends RTTY that the radio is tuned to.
     fn set_up(&mut self, _: Setup) {}
@@ -105,6 +114,12 @@ pub struct Station {
 /// Where a tone can be in a radio's receive sound, in Hz.
 const AUDIO: std::ops::RangeInclusive<f64> = 150.0..=3600.0;
 
+/// What a receiver hears is at most so far from the frequency it shows.
+const HEARS: f64 = 3_500.0;
+/// An extra part around it is so wide on both sides, so that tuning a little
+/// does not begin a new one, in which all signals would be lost.
+const EXTRA: f64 = 2.0 * HEARS;
+
 /// How the signal is cut into slices.
 pub(crate) struct Cut {
     /// Rows a second.
@@ -141,6 +156,8 @@ pub(crate) struct Band {
     at: usize,
     work: Vec<Complex32>,
     center: f64,
+    /// The middle of a part of its own, where the receiver is tuned to.
+    extra: Option<f64>,
     /// Frequency and line of the FFT of each slice.
     pub slices: Vec<(f64, usize)>,
     pub rows: VecDeque<Vec<f32>>,
@@ -170,6 +187,7 @@ impl Band {
             at: 0,
             work: Vec::new(),
             center: f64::NAN,
+            extra: None,
             slices: Vec::new(),
             rows: VecDeque::new(),
             noise: Vec::new(),
@@ -195,6 +213,27 @@ impl Band {
         self.at = 0;
         self.samples.extend(samples);
         tuned
+    }
+
+    /// The parts of the bands in what the radio sends, in Hz.
+    pub fn covers(&self) -> Vec<(f64, f64)> {
+        if self.audio {
+            return Vec::new();
+        }
+        let near = |a: &(f64, usize), b: &(f64, usize)| b.0 - a.0 < 1000.0;
+        let parts = self.slices.chunk_by(near);
+        parts.map(|p| (p[0].0, p[p.len() - 1].0)).collect()
+    }
+
+    /// The receiver is tuned to this frequency. What it hears is always read.
+    pub fn include(&mut self, dial: f64) {
+        let mut parts = self.cut.parts.iter();
+        let inside = parts.any(|(a, b)| a * 1000.0 <= dial - HEARS && dial + HEARS <= b * 1000.0);
+        let near = |x: f64| (dial - x).abs() <= EXTRA - HEARS;
+        if !inside && !self.extra.is_some_and(near) {
+            self.extra = Some(dial);
+            self.retune();
+        }
     }
 
     /// What comes next is from another frequency.
@@ -223,6 +262,7 @@ impl Band {
             .filter(|(hz, _)| {
                 let mut parts = self.cut.parts.iter();
                 parts.any(|(a, b)| (a * 1000.0..=b * 1000.0).contains(hz))
+                    || self.extra.is_some_and(|x| (hz - x).abs() <= EXTRA)
             })
             .map(|(hz, i)| (hz, i.rem_euclid(n) as usize))
             .collect();

@@ -27,24 +27,30 @@ const ALONG: usize = 400;
 const NEAR: f64 = 70.0;
 /// Seconds until it shows whether a speed is right.
 const TRY_S: u32 = 5;
+/// So many characters, most of them sure, are a text worth showing although
+/// nobody is named in it.
+const TEXT: usize = 15;
 /// Shifts that are noticed: 200 and 450 Hz are close enough to these.
 const NOTICED: [f64; 3] = [SHIFT, 425.0, 850.0];
 
-/// Where RTTY is sent, in kHz, in contests too, all IARU regions together.
+/// Where RTTY is sent, in kHz: where contests take place, and up from there
+/// to the end of the band, where all modes are allowed. All IARU regions
+/// together.
 const PARTS: &[(f64, f64)] = &[
-    (1800.0, 1845.0),
-    (3520.0, 3630.0),
-    (7025.0, 7130.0),
-    (10130.0, 10150.0),
-    (14065.0, 14150.0),
-    (18095.0, 18112.0),
-    (21065.0, 21150.0),
-    (24910.0, 24932.0),
-    (28060.0, 28190.0),
-    (50200.0, 50330.0),
+    (1800.0, 2000.0),
+    (3520.0, 4000.0),
+    (7025.0, 7300.0),
+    // Weather reports are sent on 10100.8 kHz.
+    (10100.0, 10150.0),
+    (14065.0, 14350.0),
+    (18095.0, 18168.0),
+    (21065.0, 21450.0),
+    (24910.0, 24990.0),
+    (28060.0, 29700.0),
+    (50200.0, 50500.0),
     (70200.0, 70300.0),
-    (144050.0, 144180.0),
-    (432050.0, 432180.0),
+    (144050.0, 144400.0),
+    (432050.0, 432400.0),
 ];
 
 /// One signal.
@@ -205,12 +211,7 @@ impl RttySkimmer {
                             call: call.clone(),
                             hz,
                             wpm: None,
-                            rtty: Some(Setup {
-                                baud: r.baud,
-                                shift: t.shift,
-                                reverse: t.reverse(place),
-                                ..Setup::default()
-                            }),
+                            rtty: Some(t.setup(r.baud, place)),
                             snr,
                             cq,
                             age: 0,
@@ -274,6 +275,12 @@ impl Skimmer for RttySkimmer {
         news
     }
 
+    fn tuned(&mut self, dial: f64) {
+        for r in &mut self.all {
+            r.band.include(dial);
+        }
+    }
+
     fn listens(&self) -> bool {
         self.all[0].band.slices.len() > APART
     }
@@ -285,6 +292,51 @@ impl Skimmer for RttySkimmer {
 
     fn stations(&self) -> Vec<Station> {
         self.heard.list(self.all[0].band.now())
+    }
+
+    fn covers(&self) -> Vec<(f64, f64)> {
+        self.all[0].band.covers()
+    }
+
+    fn unnamed(&self) -> Vec<Station> {
+        let named = self.stations();
+        let mut all: Vec<Station> = Vec::new();
+        for r in &self.all {
+            for t in &r.tracks {
+                let text = t.talk.text.trim();
+                let sure = text.chars().filter(|c| !matches!(c, '*' | ' ')).count();
+                let unsure = text.matches('*').count();
+                if t.swapped.is_none() || t.wrong || sure < TEXT || unsure * 5 > sure {
+                    continue;
+                }
+                let hz = self.place.map_or(t.mark(), |p| p.hz(t.mark()));
+                let snr = t.db(&r.band);
+                // Of a station in the list, or a strong one read beside it.
+                let known = |s: &Station| {
+                    let off = (s.hz - hz).abs();
+                    off < 40.0 || (s.snr > snr + 3 && off < 500.0 && s.age < 10)
+                };
+                if !named.iter().any(known) {
+                    all.push(Station {
+                        call: String::new(),
+                        hz,
+                        wpm: None,
+                        rtty: Some(t.setup(r.baud, self.place)),
+                        snr,
+                        cq: false,
+                        age: t.gone + 2 * t.bad,
+                        text: end(text, SHOWN).to_string(),
+                    });
+                }
+            }
+        }
+        let twice = all.clone();
+        all.retain(|s| {
+            let better = |o: &Station| o.snr > s.snr + 3 && (o.hz - s.hz).abs() < 500.0;
+            !twice.iter().any(better)
+        });
+        all.sort_by(|a, b| a.hz.total_cmp(&b.hz));
+        all
     }
 
     fn push_sound(&mut self, samples: &mut dyn Iterator<Item = f32>, place: Place) -> bool {
@@ -486,6 +538,15 @@ impl Track {
             } else {
                 self.shift
             }
+    }
+
+    fn setup(&self, baud: f64, place: Option<Place>) -> Setup {
+        Setup {
+            baud,
+            shift: self.shift,
+            reverse: self.reverse(place),
+            ..Setup::default()
+        }
     }
 
     /// Whether the tones are the wrong way round: usually the upper one on air
@@ -764,7 +825,55 @@ mod tests {
         let k = listen(48_000, 14_085_000.0, 60, &[]);
         println!("{} of {} signals", k.signals(), k.all[0].tracks.len());
         assert!(k.stations().is_empty(), "{:?}", k.stations());
+        assert!(k.unnamed().is_empty(), "{:?}", k.unnamed());
         assert!(k.signals() <= 2);
+    }
+
+    /// Where the radio is tuned to RTTY is read on every frequency.
+    #[test]
+    fn reads_the_tuned_frequency_everywhere() {
+        let text = "CQ CQ DE DL1ABC DL1ABC K ";
+        let all = [sender(text, 7_010_000.0, 15.0)];
+        let s = band(48_000, 7_000_000.0, 40, &all);
+        for (dial, found) in [(None, 0), (Some(7_012_125.0), 1)] {
+            let mut k = RttySkimmer::new(48_000, false, false);
+            for (i, c) in s.chunks(2048).enumerate() {
+                // Tuning a little keeps what is known.
+                let little = if i % 40 < 20 { 0.0 } else { 1000.0 };
+                if let Some(hz) = dial {
+                    k.tuned(hz + little);
+                }
+                k.push(c.to_vec(), 7_000_000.0);
+            }
+            assert_eq!(k.stations().len(), found);
+            assert_eq!(k.listens(), found > 0);
+        }
+    }
+
+    /// Texts without a callsign are shown too: a weather report that never
+    /// pauses, a part of a QSO, and beside them a station with a callsign.
+    #[test]
+    fn shows_texts_without_a_callsign() {
+        let report = "WEATHER REPORT NORTH SEA SOUTHWEST 6 TO 7, GUSTS 8, SEA 3 METER, \
+                      GERMAN BIGHT WEST 5, LATER 6, SHOWERS, GOOD ";
+        let all = [
+            Sender {
+                setup: setup(50.0, 450.0, false),
+                ..sender(&report.repeat(6), 10_101_000.0, 20.0)
+            },
+            sender("UR 599 599 NAME PETER HW ", 10_140_000.0, 10.0),
+            sender("CQ CQ DE DL1ABC DL1ABC K ", 10_143_000.0, 10.0),
+        ];
+        let k = listen(96_000, 10_120_000.0, 40, &all);
+        let found = k.unnamed();
+        for x in &found {
+            println!("{:.0} {:?} {} dB {}", x.hz, x.rtty, x.snr, x.text);
+        }
+        assert_eq!(found.len(), 2);
+        assert!((found[0].hz - all[0].hz).abs() < 30.0);
+        assert_eq!(found[0].rtty.unwrap().baud, 50.0);
+        assert!(found[1].text.contains("NAME PETER HW"));
+        assert_eq!(k.stations().len(), 1);
     }
 
     fn hear(place: Place, sound: &[f32]) -> RttySkimmer {

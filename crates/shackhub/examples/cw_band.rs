@@ -97,6 +97,10 @@ fn rtty_band(count: usize) -> Vec<f32> {
             1 => format!("CQ TEST {call} {call} CQ "),
             _ => format!("K1ABC 599 001 TU {call} CQ "),
         };
+        let text = match i % 20 {
+            9 => "WEATHER NORTH SEA SOUTHWEST 6, GUSTS 8, SHOWERS, GOOD ".into(),
+            _ => text,
+        };
         let db = 5 + r(28);
         let hz = 14_071_000 + i * 24_000 / count + r(100);
         let (baud, shift, reverse) = match i % 20 {

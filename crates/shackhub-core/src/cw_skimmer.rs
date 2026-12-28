@@ -17,12 +17,13 @@ const WORTH: f32 = 3.2;
 /// Characters less sure than this are not taken.
 const SURE: f32 = 1.0;
 
-/// Where CW is sent, in kHz, all IARU regions together.
+/// Where CW is sent, in kHz, all IARU regions together. On 40 m it goes up
+/// further in contests.
 const PARTS: &[(f64, f64)] = &[
     (1800.0, 1840.0),
     (3500.0, 3570.0),
     (5351.5, 5354.0),
-    (7000.0, 7040.0),
+    (7000.0, 7060.0),
     (10100.0, 10130.0),
     (14000.0, 14070.0),
     (18068.0, 18095.0),
@@ -81,6 +82,8 @@ pub struct CwSkimmer {
     heard: Heard,
     /// Only for receive sound.
     place: Option<Place>,
+    /// Where the radio is tuned to, if it sends more than its sound.
+    dial: Option<f64>,
     reading: Reading,
 }
 
@@ -117,13 +120,19 @@ impl CwSkimmer {
                 .map_or(0, |d| d.as_millis() as u64),
             heard: Heard::default(),
             place: None,
+            dial: None,
             reading: Reading::default(),
         }
     }
 
+    /// Where the tuned station is: in the sound its tone.
+    fn tuned_to(&self) -> Option<f64> {
+        self.place.map_or(self.dial, |p| p.pitch)
+    }
+
     /// The strongest signal close to the tone of a tuned station.
     fn read_along(&mut self) {
-        let Some(pitch) = self.place.and_then(|p| p.pitch) else {
+        let Some(pitch) = self.tuned_to() else {
             return;
         };
         let off = |t: &Track| (t.hz - pitch).abs();
@@ -134,6 +143,9 @@ impl CwSkimmer {
         let all = || self.tracks.iter().filter(near);
         let last = all().map(|t| t.gone).min().unwrap_or(0);
         let best = all().filter(|t| t.gone <= last + 1);
+        // On a whole band only those close by matter.
+        let whole = self.place.is_none();
+        let others = self.tracks.iter().filter(|t| !whole || off(t) < NEAR);
         if let Some(t) = best.max_by(|a, b| worth(a).total_cmp(&worth(b))) {
             self.reading = Reading {
                 text: t.talk.text.clone(),
@@ -142,7 +154,7 @@ impl CwSkimmer {
                 from: Some(Origin {
                     signal: t.id,
                     start: t.talk.dropped,
-                    ends: self.tracks.iter().map(|t| (t.id, t.talk.end())).collect(),
+                    ends: others.map(|t| (t.id, t.talk.end())).collect(),
                 }),
                 snr: t.db(),
             };
@@ -154,9 +166,11 @@ impl CwSkimmer {
             self.find();
         }
         let now = self.band.now();
-        // Receive sound has few signals: each is read every second.
-        let (place, along) = (self.place, self.place.is_some());
+        // Receive sound has few signals: each is read every second, and so is
+        // what the radio is tuned to.
+        let (place, dial) = (self.place, self.dial);
         for (i, t) in self.tracks.iter_mut().enumerate() {
+            let along = place.is_some() || dial.is_some_and(|hz| (t.hz - hz).abs() < NEAR);
             // Not all in the same second.
             if (along || (second + i as u64).is_multiple_of(2)) && t.read(along) && t.talk.news() {
                 for (call, cq) in t.talk.senders() {
@@ -269,8 +283,21 @@ impl Skimmer for CwSkimmer {
         news
     }
 
+    fn tuned(&mut self, dial: f64) {
+        self.band.include(dial);
+        // Following a station a little keeps its text.
+        if self.dial.is_none_or(|old| (old - dial).abs() > 50.0) {
+            self.dial = Some(dial);
+            self.reading = Reading::default();
+        }
+    }
+
     fn listens(&self) -> bool {
         !self.band.slices.is_empty()
+    }
+
+    fn covers(&self) -> Vec<(f64, f64)> {
+        self.band.covers()
     }
 
     fn signals(&self) -> usize {
@@ -292,7 +319,7 @@ impl Skimmer for CwSkimmer {
     }
 
     fn reading(&self) -> Option<&Reading> {
-        self.place?.pitch.map(|_| &self.reading)
+        self.tuned_to().map(|_| &self.reading)
     }
 }
 
@@ -798,6 +825,38 @@ mod tests {
             Place { dial: 1.0, ..cw },
         );
         assert_eq!(k.reading().map_or("", |r| &r.text), "");
+    }
+
+    /// Where the radio is tuned to it is read on every frequency, and shown
+    /// without a callsign too.
+    #[test]
+    fn reads_the_tuned_frequency_everywhere() {
+        let all = [
+            sender("UR RST 599 NAME PETER HW? ", 14_200_000.0, 24.0, 15.0),
+            sender("CQ CQ DE DL1ABC DL1ABC K ", 14_202_000.0, 20.0, 15.0),
+        ];
+        let s = band(48_000, 14_195_000.0, 30, &all);
+        let hear = |dial: Option<f64>| {
+            let mut k = CwSkimmer::new(48_000, false);
+            for c in s.chunks(2048) {
+                if let Some(hz) = dial {
+                    k.tuned(hz);
+                }
+                k.push(c.to_vec(), 14_195_000.0);
+            }
+            k
+        };
+        assert!(!hear(None).listens());
+        assert_eq!(hear(None).reading(), None);
+        let mut k = hear(Some(14_200_020.0));
+        assert_eq!(k.stations().len(), 1);
+        let r = k.reading().unwrap();
+        println!("{r:?}");
+        assert!(r.text.contains("NAME PETER HW"));
+        assert_eq!(r.from.as_ref().unwrap().ends.len(), 1);
+        // Tuned away.
+        k.tuned(14_201_000.0);
+        assert_eq!(k.reading().unwrap().text, "");
     }
 
     #[test]
