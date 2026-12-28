@@ -51,10 +51,14 @@ pub async fn run(
     }
 }
 
-/// The rotator's limits: its own (from `dump_caps`), overridden by the
+/// The rotator's limits: its own (from `dump_caps` or `dump_state`), overridden by the
 /// profile.
 async fn limits(conn: &mut Conn, rep: &Reporter, own: [Option<f64>; 4]) -> std::io::Result<Limits> {
-    let answer = conn.ask("+\\dump_caps", rep).await?;
+    let mut answer = conn.ask("+\\dump_caps", rep).await?;
+    // Rotator controllers that speak the protocol themselves know only this.
+    if answer.last().is_some_and(|l| l != "RPRT 0") {
+        answer = conn.ask("+\\dump_state", rep).await?;
+    }
     let mut l = rotctl::parse_limits(&answer, Limits::default());
     let [a, b, c, d] = own;
     l.min_az = a.unwrap_or(l.min_az);
