@@ -13,6 +13,7 @@ const panels = (() => {
   let online = false;
   let noteTimer = 0;
   let editor = null; // the panel editor, while it uses the grid
+  const lost = []; // controls whose device is missing: { label, device }
   const views = new Map(); // control -> { el, show(s) }
   const decoders = new Map(); // control -> running FT8 decoder or skimmer
   // Opened as /panel/<name>: this panel alone, without the rest of the page.
@@ -3489,6 +3490,22 @@ const panels = (() => {
     if (tx && !me.tx) return { tx, enabled: false, why: "Your account may not transmit" };
     return { tx, enabled: true };
   }
+  // The device that a control works with but the profile doesn't have (any
+  // more), e.g. after it was added again under another name.
+  function noDevice(maps, shown) {
+    const names = [], key = (k) => names.push(/^radio\.([^.]+)\./.exec(k || "")?.[1]);
+    const look = (a) => {
+      if (!a || typeof a !== "object") return;
+      if (Array.isArray(a.macro)) a.macro.forEach(look);
+      if (typeof a.toggle === "string") key(a.toggle);
+      for (const x of [a.set, a.step, a.cycle]) key(x?.key);
+      for (const x of [a.raw, a.mqtt_publish, a.http_request]) names.push(x?.endpoint);
+    };
+    maps.forEach((m) => look(m.action));
+    key(shown);
+    const has = app.profile?.endpoints;
+    return has && names.find((n) => n && !/[${}]/.test(n) && !Object.hasOwn(has, n));
+  }
   function note() {
     const me = app.me || {};
     const n = $("#panel-note");
@@ -3501,6 +3518,11 @@ const panels = (() => {
       a.href = "#settings";
       n.append(a);
     } else if (name && me.role === "viewer") n.textContent = "Your account may only watch.";
+    else if (lost.length) {
+      const [first] = lost, more = lost.filter((x) => x.device === first.device).map((x) => `“${x.label}”`);
+      n.textContent = `${more.join(", ")} can't work: there is no device called “${first.device}”. Choose another device for ${more.length > 1 ? "them" : "it"} in the panel editor.`;
+      n.classList.add("bad");
+    }
     n.classList.toggle("hidden", !n.textContent);
   }
   function apply(id) {
@@ -3574,6 +3596,7 @@ const panels = (() => {
     if (only) aloneBar(list);
     const box = $("#panel");
     box.textContent = "";
+    lost.length = 0;
     note();
     if (!name) {
       const e = el("p", "muted", "There is no radio yet. Once one is set up, a panel for it appears here. ");
@@ -3611,6 +3634,11 @@ const panels = (() => {
       const [x, y] = place.at, [w, h] = place.size || [1, 1];
       v.el.style.gridArea = `${y + 1} / ${x + 1} / span ${h} / span ${w}`;
       v.el.dataset.control = id;
+      const device = noDevice(maps, ctx.key);
+      if (device) {
+        lost.push({ label: c.label || id, device });
+        v.el.classList.add("no-device");
+      }
       if (!ctx.enabled && ["button", "switch", "knob", "fader", "selector", "band_map", "spectrum", "memories", "rotator", "antenna_switch", "microphone", "cw_keyer", "rtty_keyer", "log_qso", "send_spot"].includes(c.type)) {
         v.el.classList.add("locked");
         v.el.title = ctx.why;
@@ -3622,6 +3650,7 @@ const panels = (() => {
       apply(id);
     }
     silence((id) => views.get(id)?.changed);
+    note();
   }
 
   return {

@@ -266,6 +266,7 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .pc-knob .pc-track i { width: 3px; height: 30%; left: calc(50% - 1.5px); top: 14%; bottom: auto; background: var(--text); transform-origin: 50% 120%; transform: rotate(calc(var(--pos) * 270deg - 135deg)); }
 .pc-track:focus-visible, .pc-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pc.unknown .pc-track::after { opacity: .25; }
+.pc.no-device { outline: 2px dashed var(--bad); outline-offset: -2px; }
 .pc.locked { cursor: not-allowed; }
 .pc.locked .pc-track { cursor: not-allowed; opacity: .55; }
 .pc-button.locked:not(.on) { opacity: .6; }
