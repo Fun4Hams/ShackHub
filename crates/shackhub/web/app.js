@@ -1557,6 +1557,14 @@ function openRadioForm(name, cfg) {
       <label data-t="http">Read values (optional, one per line: name path [json pointer] [every ms])
         <textarea name="hpoll" rows="2" placeholder="temperature /api/status /temp 2000&#10;licht3 /item.json?path=Keller.Licht3 /0/value">${esc(c.kind === "http" ? (c.poll || []).map((p) => [p.name, p.path, p.json || "", p.interval_ms && p.interval_ms !== 2000 ? p.interval_ms : ""].filter(Boolean).join(" ")).join("\n") : "")}</textarea></label>
       <p class="note" data-t="http">A token goes in a header, e.g. <code>Authorization: Bearer …</code>. Read values appear as <code>http.&lt;name&gt;.&lt;value name&gt;</code>. Buttons send requests with the <b>HTTP request</b> action in a mapping.</p>
+      <label data-t="${POLLED}">Ask for the values every (ms) <input name="poll_ms" type="number" min="50" max="60000" placeholder="500" value="${esc(c.poll_ms && c.poll_ms !== 500 ? c.poll_ms : "")}"></label>
+      <details data-t="${OWN_COMMANDS}" class="wl-adv" ${ownCommands(c).length ? "open" : ""}>
+        <summary>Own commands</summary>
+        <p class="note">For something the radio can do and ShackHub has no key for. Each command makes a key <code>radio.NAME.…</code> for mappings, panels and displays.
+          In the text <code>{value}</code> is the value, with a format if needed: <code>{value:int}</code>, <code>{value:000}</code>, <code>{value:01}</code>. More in COMMANDS.md.</p>
+        <div id="own-commands"></div>
+        <button type="button" class="small" data-own="add">Add a command</button>
+      </details>
       <p class="note" data-t="zz">In Thetis: Setup → CAT Control → enable TCP/IP CAT and use its port here.</p>
       <p class="note" data-t="yaesu">Radio menu: CAT RATE must match the baud rate. Over the network: address and port of the CAT server, e.g. the ESP32 bridge on port 4533.</p>
       <p class="note" data-t="icom">Radio menu (Set → Connectors → CI-V): the CI-V address and the baud rate must match; turn <b>CI-V Transceive</b> on so dial changes show at once. Over the network: a TCP bridge that passes CI-V bytes through (e.g. ser2net), not the Icom LAN/RS-BA1 protocol.</p>
@@ -1603,6 +1611,14 @@ function openRadioForm(name, cfg) {
     $(".test", f).classList.add("hidden");
   };
   antennaSwitchEvents(f);
+  const own = $("#own-commands", f);
+  own.append(...ownCommands(c).map(ownCommandRow));
+  $("[data-own=add]", f).onclick = () => {
+    const row = ownCommandRow();
+    own.append(row);
+    sync(false);
+    $("input", row).focus();
+  };
   f.type.onchange = () => sync(true);
   f.conn.onchange = () => sync(false);
   f.name.oninput = () => { f.name.dataset.auto = "no"; };
@@ -1610,6 +1626,33 @@ function openRadioForm(name, cfg) {
   if (!f.baud.value) f.baud.value = RADIO_TYPES[type]?.baud || 38400;
   f.classList.remove("hidden");
   f.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// Commands of the user, see COMMANDS.md. One row for each.
+const OWN_COMMANDS = "tci rigctld zz yaesu ts2000", POLLED = "rigctld zz yaesu ts2000 icom rotctld antenna_genius";
+const ownCommands = (c) => (["tci", "rigctld", "kenwood"].includes(c.kind) ? c.commands || [] : []);
+const ownParts = (o) => [o.key, o.set ?? o.command, o.update ?? o.command, o.query].map((x) => x || "");
+function ownCommandRow(old) {
+  const row = document.createElement("fieldset"), [key, set, update, query] = ownParts(old || {});
+  row.className = "own-command";
+  const field = (name, label, value, hint, more = "") => `<label ${more}>${label} <input data-part="${name}" value="${esc(value)}" placeholder="${esc(hint)}" spellcheck="false" autocomplete="off"></label>`;
+  row.innerHTML = field("key", "Key", key, "display.zoom")
+    + field("set", "Send when it is set", set, "ZZPZ{value:int}")
+    + field("update", "What the radio reports", update, "ZZPZ{value:int}")
+    + field("query", "Ask the radio with", query, "ZZPZ", 'data-t="rigctld zz yaesu ts2000"')
+    + '<button type="button" class="small danger" data-own="drop">Remove</button>';
+  $("[data-own=drop]", row).onclick = () => row.remove();
+  row.old = old;
+  return row;
+}
+// Unchanged ones stay as they were written.
+function ownCommandsFromForm(f) {
+  return $$(".own-command", f).map((row) => {
+    const now = ["key", "set", "update", "query"].map((p) => $(`[data-part=${p}]`, row).value.trim());
+    if (row.old && String(now) === String(ownParts(row.old))) return row.old;
+    const [key, set, update, query] = now;
+    return now.some(Boolean) ? { key, set: set || undefined, update: update || undefined, query: query || undefined } : null;
+  }).filter(Boolean);
 }
 
 // An antenna switch: what to send, and which radio is on which port.
@@ -1728,6 +1771,11 @@ function endpointFromForm(f) {
   const c = { ...base, kind: rt.kind };
   if (["rigctld", "kenwood", "icom"].includes(rt.kind)) Object.assign(c, { audio: f.audio.value || undefined, audio_out: f.audio_out.value || undefined });
   const val = (n) => f[n].value.trim();
+  if (POLLED.split(" ").includes(t)) c.poll_ms = Number(val("poll_ms")) || undefined;
+  if (OWN_COMMANDS.split(" ").includes(t)) {
+    const own = ownCommandsFromForm(f);
+    c.commands = own.length ? own : undefined;
+  }
   switch (t) {
     case "tci": c.url = val("url"); break;
     case "rigctld": c.address = val("address"); break;

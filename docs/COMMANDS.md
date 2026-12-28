@@ -380,6 +380,9 @@ Each `tci`, `kenwood` and `rigctld` endpoint takes a list of `commands`. They
 come before the built-in ones, so they also fix a command that your radio
 software implements differently.
 
+In the web UI: **Devices → the radio → Edit → Own commands**, one row for each
+command. As text:
+
 ```yaml
 endpoints:
   thetis:
