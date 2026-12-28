@@ -211,7 +211,8 @@ endpoints:
 | `rot.move` | `M dir speed` | `CW`, `CCW`, `UP`, `DOWN` until `rot.stop` |
 | `rot.speed` | | speed for `rot.move`, 1..100 (default 50) |
 | `rot.moving` | | true while the position changes (read only) |
-| `rot.min_az`, `rot.max_az`, `rot.min_el`, `rot.max_el` | `\dump_caps` | the limits (read only); targets are kept inside them |
+| `rot.problem` | | why the rotator did not take the last command, else empty (read only) |
+| `rot.min_az`, `rot.max_az`, `rot.min_el`, `rot.max_el` | `\dump_caps` or `\dump_state` | the limits (read only); targets are kept inside them |
 
 The limits come from rotctld; `min_az`, `max_az`, `min_el` and `max_el` in the
 endpoint override them (e.g. `max_az: 450` for an overlap rotator). The

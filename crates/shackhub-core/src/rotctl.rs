@@ -8,6 +8,7 @@
 //! - `rot.heading`: the position as a compass heading, 0..360.
 //! - `rot.target.heading`: the same for the target. Setting it turns there
 //!   the short way that the limits allow; `stop` stops.
+//! - `rot.problem`: why the rotator did not take the last command, or empty.
 //! - `rot.stop`, `rot.park`: true stops / parks.
 //! - `rot.move`: `CW`, `CCW`, `UP`, `DOWN` turns until `rot.stop`.
 //! - `rot.speed`: speed for `rot.move`, 1..100 (default 50).
@@ -55,7 +56,8 @@ pub fn parse_position(lines: &[String]) -> Option<(f64, f64)> {
     Some((field("Azimuth")?, field("Elevation")?))
 }
 
-/// Read the limits from a `+\dump_caps` answer (`Min Azimuth: -180.00` …).
+/// Read the limits from a `+\dump_caps` answer (`Min Azimuth: -180.00` …)
+/// or from `+\dump_state` (`Minimum Azimuth: -180.000000` …).
 /// Missing fields keep the given defaults.
 pub fn parse_limits(lines: &[String], mut lim: Limits) -> Limits {
     for l in lines {
@@ -66,10 +68,10 @@ pub fn parse_limits(lines: &[String], mut lim: Limits) -> Limits {
             continue;
         };
         match k.trim() {
-            "Min Azimuth" => lim.min_az = v,
-            "Max Azimuth" => lim.max_az = v,
-            "Min Elevation" => lim.min_el = v,
-            "Max Elevation" => lim.max_el = v,
+            "Min Azimuth" | "Minimum Azimuth" => lim.min_az = v,
+            "Max Azimuth" | "Maximum Azimuth" => lim.max_az = v,
+            "Min Elevation" | "Minimum Elevation" => lim.min_el = v,
+            "Max Elevation" | "Maximum Elevation" => lim.max_el = v,
             _ => {}
         }
     }
@@ -165,6 +167,9 @@ mod tests {
             (l.min_az, l.max_az, l.min_el, l.max_el),
             (-180.0, 450.0, 0.0, 180.0)
         );
+        let a = lines("Minimum Azimuth: 0.000000\nMaximum Azimuth: 450.000000\nrot_type=Az");
+        let l = parse_limits(&a, Limits::default());
+        assert_eq!((l.min_az, l.max_az), (0.0, 450.0));
     }
 
     #[test]
