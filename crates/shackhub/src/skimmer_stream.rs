@@ -16,6 +16,7 @@ use shackhub_core::skimmer::{Place, Reading, Skimmer, Station};
 use shackhub_core::spectrum::{Complex32, IqFrame};
 use shackhub_core::state::Value;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
@@ -95,7 +96,9 @@ struct Block {
 /// one processor core, and nothing else has to wait for it.
 struct Reader {
     kind: Kind,
-    blocks: mpsc::SyncSender<Block>,
+    blocks: mpsc::Sender<Block>,
+    /// Samples that wait to be read.
+    waiting: Arc<AtomicUsize>,
     news: mpsc::Receiver<Option<Heard>>,
     rate: Option<u32>,
     says: &'static str,
@@ -105,13 +108,15 @@ struct Reader {
 
 impl Reader {
     fn new(kind: Kind, mirror: bool) -> Self {
-        // About a second.
-        let (blocks, from) = mpsc::sync_channel::<Block>(128);
+        let (blocks, from) = mpsc::channel::<Block>();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let taken = waiting.clone();
         let (tx, news) = mpsc::channel();
         std::thread::spawn(move || {
             let mut s: Option<Box<dyn Skimmer>> = None;
             // Ends with the reader.
             for b in from {
+                taken.fetch_sub(b.samples.len(), Ordering::Relaxed);
                 let k = match &mut s {
                     Some(k) if k.rate() == b.rate => k,
                     _ => s.insert(kind.skimmer(b.rate, mirror)),
@@ -131,6 +136,7 @@ impl Reader {
         Reader {
             kind,
             blocks,
+            waiting,
             news,
             rate: None,
             says: "",
@@ -151,9 +157,14 @@ impl IqUse<Arc<Heard>> for Reader {
             center,
             samples: f.samples().collect(),
         };
-        self.slow = match self.blocks.try_send(b) {
-            Ok(()) => self.slow.saturating_sub(1),
-            Err(_) => 1000,
+        // Reading comes in bursts, once a second. How long a block is depends
+        // on the radio.
+        self.slow = if self.waiting.load(Ordering::Relaxed) > 2 * f.rate as usize {
+            1000
+        } else {
+            self.waiting.fetch_add(b.samples.len(), Ordering::Relaxed);
+            let _ = self.blocks.send(b);
+            self.slow.saturating_sub(1)
         };
         let new = self.news.try_iter().last()?;
         self.says = match &new {

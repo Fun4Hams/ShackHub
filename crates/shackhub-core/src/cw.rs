@@ -144,6 +144,41 @@ impl Decoded {
     }
 }
 
+/// How much worse, per frame, something is that is no text.
+const UNLIKELY: f32 = 1.0;
+
+/// How many frames are no text. Slow code, read as if it was three times as
+/// fast, fits: its dits are dahs, and its dahs mostly too. But hardly any text
+/// has several letters without a dit, only `T`, `M`, `O` and `0`.
+fn no_text(parts: &Pieces) -> usize {
+    let mut bad = 0;
+    // The letters without a dit until now: how many, their dahs, and where.
+    let (mut letters, mut dahs, mut from, mut to) = (0, 0, 0, 0);
+    let (mut sign, mut dit) = (0, false);
+    let ends = parts.last().map(|p| (Kind::Word, p.2, p.2));
+    for (kind, at, end) in parts.iter().copied().chain(ends) {
+        match kind {
+            Kind::Dit => dit = true,
+            Kind::Dah => sign += 1,
+            Kind::Inside => {}
+            Kind::Letter | Kind::Word => {
+                if !dit && sign > 0 {
+                    (letters, dahs, to) = (letters + 1, dahs + sign, at);
+                }
+                // Something else came, or this is the end.
+                if dit || end == at {
+                    if letters >= 3 && dahs >= 5 {
+                        bad += to - from;
+                    }
+                    (letters, dahs, from) = (0, 0, end);
+                }
+                (sign, dit) = (0, false);
+            }
+        }
+    }
+    bad
+}
+
 pub fn wpm(dit: f32) -> f32 {
     1.2 * FRAMES / dit
 }
@@ -166,7 +201,11 @@ pub fn decode(evidence: &[f32], dits: &[f32]) -> Decoded {
     }
     let best = dits
         .iter()
-        .map(|d| (path(&sums, *d), *d))
+        .map(|d| {
+            let (score, parts) = path(&sums, *d);
+            let score = score - UNLIKELY * no_text(&parts) as f32;
+            ((score, parts), *d)
+        })
         .max_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
     let Some(((score, parts), dit)) = best else {
         return Decoded::default();
