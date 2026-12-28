@@ -144,6 +144,32 @@ impl Decoded {
     }
 }
 
+/// How much worse, per frame, something is that is no text.
+const UNLIKELY: f32 = 0.3;
+
+/// Slow code, read as if it was three times as fast, fits: its dits are dahs,
+/// and its dahs mostly too. But there are no such words, only `T`, `M`, `O`
+/// and `0`. Fast code that is read as slow code has signs that do not exist.
+fn is_no_text(parts: &Pieces) -> bool {
+    let (mut dits, mut dahs, mut signs, mut unknown) = (0, 0, 0, 0);
+    let mut code = String::new();
+    for (kind, _, _) in parts {
+        match kind {
+            Kind::Dit => (dits, code) = (dits + 1, code + "."),
+            Kind::Dah => (dahs, code) = (dahs + 1, code + "-"),
+            Kind::Inside => {}
+            Kind::Letter | Kind::Word => {
+                if !code.is_empty() {
+                    signs += 1;
+                    unknown += (letter(&code) == '*') as u32;
+                }
+                code.clear();
+            }
+        }
+    }
+    (dahs >= 4 && dits * 5 <= dahs) || (unknown >= 1 && unknown * 4 >= signs)
+}
+
 pub fn wpm(dit: f32) -> f32 {
     1.2 * FRAMES / dit
 }
@@ -166,7 +192,15 @@ pub fn decode(evidence: &[f32], dits: &[f32]) -> Decoded {
     }
     let best = dits
         .iter()
-        .map(|d| (path(&sums, *d), *d))
+        .map(|d| {
+            let (score, parts) = path(&sums, *d);
+            let score = if is_no_text(&parts) {
+                score - UNLIKELY * evidence.len() as f32
+            } else {
+                score
+            };
+            ((score, parts), *d)
+        })
         .max_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
     let Some(((score, parts), dit)) = best else {
         return Decoded::default();
