@@ -1916,7 +1916,10 @@ async fn ft8_session(
             }
             Ok(()) = changed => {
                 let s = qso.as_mut().expect("it changed").borrow_and_update().clone();
-                let mut m = serde_json::json!({ "qso": s });
+                let mut m = serde_json::json!({ "qso": &s });
+                // The clock of the page may be wrong.
+                let left = (s.until as f64 - crate::ft8_stream::unix_ms()).max(0.0);
+                m["qso"]["left"] = serde_json::json!(left);
                 m["qso"]["levels"] = serde_json::json!(api.levels.of(&endpoint));
                 Message::Text(m.to_string().into())
             }
