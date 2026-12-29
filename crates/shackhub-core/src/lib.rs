@@ -15,6 +15,7 @@ pub mod curve;
 pub mod cw;
 pub mod cw_keyer;
 pub mod cw_skimmer;
+mod cw_words;
 pub mod default_panel;
 pub mod dxcluster;
 pub mod encoder;

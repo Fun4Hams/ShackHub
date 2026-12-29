@@ -4,13 +4,16 @@
 
 use crate::audio_stream::{self, Source};
 use crate::live_stream::{self, Feed, Watching};
+use mfsk_core::decoder::{ApMode, QsoContext, QsoProgress, Station};
 use mfsk_core::prelude::{AnyDecoder, Mode as Kind, SlotInput};
 use serde::Serialize;
 use shackhub_core::ft8::{Heard, Mode, Period, Slicer};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::mpsc::Sender;
 
 /// The sound, the mode, the key of the frequency, and our callsign.
 type Wanted = (String, Mode, String, String);
@@ -108,6 +111,14 @@ impl Dial {
     }
 }
 
+/// Whose messages are looked for closely.
+pub struct Us {
+    /// Our callsign, or nothing.
+    pub mine: String,
+    /// The station that is worked now, if any.
+    pub partner: Box<dyn Fn() -> Option<String> + Send + Sync>,
+}
+
 /// Periods a page may be late.
 const BACKLOG: usize = 8;
 
@@ -117,24 +128,23 @@ pub fn watch(
     sounds: &audio_stream::Streams,
     source: &Source,
     mode: Mode,
-    mine: &str,
+    us: Us,
     dial: Dial,
     also: impl Fn(Arc<Decodes>) + Send + Sync + 'static,
 ) -> Watching<Arc<Decodes>> {
-    let mine = mine.to_string();
     let sound = match source {
         Source::Tci((url, receiver)) => format!("{url} {receiver}"),
         Source::Device(name) => name.clone(),
     };
     streams.watch(
-        (sound, mode, dial.key.clone(), mine.clone()),
+        (sound, mode, dial.key.clone(), us.mine.clone()),
         BACKLOG,
         |feed| {
             tokio::spawn(run(
                 feed,
                 sounds.watch(source),
                 mode,
-                mine,
+                us,
                 dial,
                 unix_ms,
                 also,
@@ -152,17 +162,24 @@ async fn run(
     feed: Feed<Wanted, Arc<Decodes>>,
     mut sound: Watching<audio_stream::Packet>,
     mode: Mode,
-    mine: String,
+    us: Us,
     mut dial: Dial,
     clock: impl Fn() -> f64,
     also: impl Fn(Arc<Decodes>),
 ) {
-    let mut slicer = Slicer::new(mode);
     // Knows the callsigns heard so far, so it is kept for the next period.
     let mut decoder = Decoder::new(mode);
     // Compound calls are sent as a hash: it has to know its own.
-    decoder.inner.learn_callsign(&mine);
+    decoder.inner.learn_callsign(&us.mine);
+    decoder.expect(&us.mine);
+    // Most of the work is done before the period is over, so that an answer
+    // can go out at the beginning of the next one.
+    let mut slicer = Slicer::new(mode).early(decoder.inner.prefix_points());
     let mut decoder = Some(decoder);
+    // One that is over, while the decoder still has the beginning of it.
+    let mut waiting: Option<(Period, Option<f64>)> = None;
+    // Whether what it decodes now is a whole period.
+    let mut whole = false;
     let (done_tx, mut done) = tokio::sync::mpsc::channel(1);
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
     let mut moved = false;
@@ -185,19 +202,29 @@ async fn run(
                 if moved {
                     continue;
                 }
-                // Too slow a computer leaves periods out.
                 let Some(mut d) = decoder.take() else {
-                    feed.say(SLOW);
+                    if p.whole && !whole && waiting.is_none() {
+                        waiting = Some((p, dial.hz));
+                    } else if p.whole {
+                        // Too slow a computer leaves periods out.
+                        feed.say(SLOW);
+                    }
                     continue;
                 };
-                let (hz, done) = (dial.hz, done_tx.clone());
-                tokio::task::spawn_blocking(move || {
-                    let out = d.decode(&p, hz);
-                    let _ = done.blocking_send((d, out));
-                });
+                whole = p.whole;
+                d.works((us.partner)());
+                d.start(p, dial.hz, done_tx.clone());
             }
-            Some((d, out)) = done.recv() => {
-                decoder = Some(d);
+            Some((mut d, out)) = done.recv() => {
+                match waiting.take() {
+                    Some((p, hz)) => {
+                        whole = true;
+                        d.works((us.partner)());
+                        d.start(p, hz, done_tx.clone());
+                    }
+                    None => decoder = Some(d),
+                }
+                let Some(out) = out else { continue };
                 feed.say("");
                 let out = Arc::new(out);
                 also(out.clone());
@@ -216,11 +243,17 @@ async fn run(
     }
 }
 
+/// FT8 stations are looked for from here up: some send below the usual 200 Hz.
+/// The search for FT4 begins there anyway.
+const LOWEST_HZ: f32 = 100.0;
+
 const SLOW: &str = "This computer is too slow to decode every period";
 
 struct Decoder {
     mode: Mode,
     inner: AnyDecoder,
+    /// Where each station was heard, in Hz.
+    places: HashMap<String, f32>,
 }
 
 impl Decoder {
@@ -229,17 +262,57 @@ impl Decoder {
             Mode::Ft8 => Kind::Ft8,
             Mode::Ft4 => Kind::Ft4,
         };
+        let mut inner = AnyDecoder::with_defaults(kind);
+        if mode == Mode::Ft8 {
+            inner.params_mut().band_hz.0 = LOWEST_HZ;
+        }
         Decoder {
             mode,
-            inner: AnyDecoder::with_defaults(kind),
+            inner,
+            places: HashMap::new(),
         }
     }
 
-    fn decode(&mut self, p: &Period, dial: Option<f64>) -> Decodes {
+    /// Look for messages to this callsign as well that are too weak to be
+    /// read without knowing whom they are for ("AP" in WSJT-X).
+    fn expect(&mut self, mine: &str) {
+        if !mine.is_empty() {
+            let p = self.inner.params_mut();
+            p.station = Station::new(mine, "");
+            p.ap = ApMode::Full;
+        }
+    }
+
+    /// Look closely where the station is that is worked now.
+    fn works(&mut self, call: Option<String>) {
+        let known = call.and_then(|c| Some((self.places.get(&c).copied()?, c)));
+        let p = self.inner.params_mut();
+        p.rx_freq_hz = known.as_ref().map(|(hz, _)| *hz);
+        // Without its grid square it is left out to try whole messages one
+        // by one: that finds a wrong report now and then.
+        p.qso = known.map_or(QsoContext::default(), |(_, c)| {
+            QsoContext::new(&c, "", QsoProgress::RogerReport)
+        });
+    }
+
+    /// Decode on a thread of its own, and hand itself back.
+    fn start(mut self, p: Period, dial: Option<f64>, done: Sender<(Self, Option<Decodes>)>) {
+        tokio::task::spawn_blocking(move || {
+            let out = self.decode(&p, dial);
+            let _ = done.blocking_send((self, out));
+        });
+    }
+
+    /// Nothing for a period that is not over: it only remembers what it found.
+    fn decode(&mut self, p: &Period, dial: Option<f64>) -> Option<Decodes> {
         let began = Instant::now();
         let slot = SlotInput::i16(&p.samples).period(p.index);
         let mut list: Vec<Decode> = Vec::new();
-        for row in &self.inner.decode(&slot).rows {
+        let found = self.inner.decode_prefix(&slot);
+        if !p.whole {
+            return None;
+        }
+        for row in &found.rows {
             let d = &row.decoded;
             // The same signal can be found twice.
             if list.iter().any(|o| o.text == d.text) {
@@ -254,13 +327,18 @@ impl Decoder {
             });
         }
         list.sort_by(|a, b| a.hz.total_cmp(&b.hz));
-        Decodes {
+        for d in &list {
+            if let Some(call) = &d.heard.call {
+                self.places.insert(call.clone(), d.hz);
+            }
+        }
+        Some(Decodes {
             mode: self.mode,
             start: p.start,
             dial,
             took_ms: began.elapsed().as_millis() as u64,
             list,
-        }
+        })
     }
 }
 
@@ -343,8 +421,10 @@ mod tests {
                 index: 7,
                 start: 7 * mode.period_ms(),
                 samples,
+                whole: true,
             };
-            let d = Decoder::new(mode).decode(&p, Some(14_074_000.0));
+            let mut decoder = Decoder::new(mode);
+            let d = decoder.decode(&p, Some(14_074_000.0)).unwrap();
             assert_eq!(
                 texts(&d),
                 ["CQ DL1ABC JN58", "K1ABC DL2XYZ -12", "CQ DX JA1XYZ PM95"],
@@ -365,8 +445,107 @@ mod tests {
             index: 1,
             start: 15_000,
             samples: band(Mode::Ft8, &[]),
+            whole: true,
         };
-        assert!(Decoder::new(Mode::Ft8).decode(&p, None).list.is_empty());
+        let d = Decoder::new(Mode::Ft8).decode(&p, None).unwrap();
+        assert!(d.list.is_empty());
+    }
+
+    #[test]
+    fn weak_answers_to_us_are_found() {
+        let count = |mine: &str| {
+            let calls: Vec<(String, f32, f32)> = (0..12)
+                .map(|i| {
+                    let c = (b'A' + i) as char;
+                    let text = format!("DL1XYZ K{}{c}BC -12", i % 10);
+                    (text, 400.0 + 180.0 * i as f32, -21.5)
+                })
+                .collect();
+            let calls: Vec<_> = calls.iter().map(|(t, h, s)| (t.as_str(), *h, *s)).collect();
+            let p = Period {
+                index: 1,
+                start: 15_000,
+                samples: band(Mode::Ft8, &calls),
+                whole: true,
+            };
+            let mut d = Decoder::new(Mode::Ft8);
+            d.expect(mine);
+            let d = d.decode(&p, None).unwrap();
+            assert!(texts(&d).iter().all(|t| calls.iter().any(|c| c.0 == *t)));
+            d.list.len()
+        };
+        let (without, with) = (count(""), count("DL1XYZ"));
+        assert!(with >= without + 2, "{without} {with}");
+    }
+
+    #[test]
+    fn weak_answers_in_a_qso_are_found() {
+        let count = |partner: Option<&str>| {
+            let mut d = Decoder::new(Mode::Ft8);
+            d.expect("DL1XYZ");
+            let strong = ("CQ K1ABC FN42", 1500.0, 0.0);
+            let weak = ("DL1XYZ K1ABC RR73", 1500.0, -22.5);
+            let mut found = 0;
+            for i in 0..8 {
+                let one = if i == 0 {
+                    strong
+                } else {
+                    (weak.0, 1500.0 + i as f32 * 1.7, weak.2)
+                };
+                let p = Period {
+                    index: i,
+                    start: i * 15_000,
+                    samples: band(Mode::Ft8, &[one]),
+                    whole: true,
+                };
+                d.works(partner.map(String::from));
+                let out = d.decode(&p, None).unwrap();
+                assert!(texts(&out).iter().all(|t| *t == one.0), "{:?}", texts(&out));
+                found += (i > 0) as usize * out.list.len();
+            }
+            found
+        };
+        let (without, with) = (count(None), count(Some("K1ABC")));
+        assert!(with > without + 2, "{without} {with}");
+    }
+
+    #[test]
+    fn the_lowest_stations_are_found() {
+        let p = Period {
+            index: 1,
+            start: 0,
+            samples: band(Mode::Ft8, &[("CQ DL1ABC JN58", 112.0, -5.0)]),
+            whole: true,
+        };
+        let got = Decoder::new(Mode::Ft8).decode(&p, None).unwrap();
+        assert_eq!(texts(&got), ["CQ DL1ABC JN58"]);
+    }
+
+    #[test]
+    fn beginning_early_finds_the_same() {
+        let calls: Vec<(String, f32, f32)> = (0..24)
+            .map(|i| {
+                let c = (b'A' + i) as char;
+                let text = format!("CQ DL{}{c}X JN58", i % 10);
+                (text, 300.0 + 100.0 * i as f32, i as f32 - 20.0)
+            })
+            .collect();
+        let calls: Vec<_> = calls.iter().map(|(t, h, s)| (t.as_str(), *h, *s)).collect();
+        let samples = band(Mode::Ft8, &calls);
+        let part = |index, n: usize, whole| Period {
+            index,
+            start: index * 15_000,
+            samples: samples[..n].to_vec(),
+            whole,
+        };
+        let mut d = Decoder::new(Mode::Ft8);
+        let once = d.decode(&part(1, samples.len(), true), None).unwrap();
+        assert!(once.list.len() > 12, "{}", once.list.len());
+        for n in d.inner.prefix_points() {
+            assert!(d.decode(&part(2, *n, false), None).is_none());
+        }
+        let steps = d.decode(&part(2, samples.len(), true), None).unwrap();
+        assert_eq!(texts(&steps), texts(&once));
     }
 
     /// From packets of sound to the messages, with a clock of its own.
@@ -388,7 +567,11 @@ mod tests {
             |feed| {
                 let dial = Dial::new(key.clone(), Some(14_080_000.0), changes);
                 let sound = Watching { items, says };
-                tokio::spawn(run(feed, sound, Mode::Ft4, "".into(), dial, clock, |_| {}));
+                let us = Us {
+                    mine: "".into(),
+                    partner: Box::new(|| None),
+                };
+                tokio::spawn(run(feed, sound, Mode::Ft4, us, dial, clock, |_| {}));
             },
         );
         let sound = band(Mode::Ft4, &[("CQ DL1ABC JN58", 900.0, 0.0)]);

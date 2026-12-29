@@ -3,8 +3,12 @@
 //! are. `cw.rs` reads the code of each one.
 
 use crate::cw::{self, FRAMES};
-use crate::skimmer::{end, Band, Cut, Heard, Origin, Place, Reading, Skimmer, Station, Talk};
+use crate::cw_words::{clearly, split};
+use crate::skimmer::{
+    end, usual, Band, Cut, Heard, Origin, Place, Reading, Skimmer, Station, Talk, FORGET_S,
+};
 use rustfft::num_complex::Complex32;
+use std::collections::VecDeque;
 
 /// Width of a slice of the band, in Hz.
 const SLICE: f64 = 31.25;
@@ -56,6 +60,16 @@ const PAUSE: f32 = 0.6;
 /// before and after.
 const SIDE: std::ops::RangeInclusive<usize> = 4..=7;
 const AROUND: usize = 16;
+/// A station that comes back is at most so far from where it was, in Hz.
+const SAME: f64 = 35.0;
+/// So many gaps tell how long someone makes them.
+const GAPS: usize = 40;
+/// The shortest gap between words while too few are known to tell, in dits.
+const WORD: f32 = 4.65;
+/// A gap this clear ends a word, whatever it is, see `clearly`.
+const CLEAR: f32 = 1.4;
+/// With so many characters after it a word doesn't change any more.
+const SETTLED: usize = 5;
 /// Seconds that tell the speed of what follows.
 const KEEP: f32 = 2.5;
 
@@ -77,6 +91,11 @@ struct Track {
     gone: u32,
     /// Frames of a dit, once known.
     dit: Option<f32>,
+    /// The last gaps after characters, in dits.
+    gaps: VecDeque<f32>,
+    /// The last characters, which may still be split into words another way,
+    /// and how clearly the gap after each ends a word.
+    open: Vec<(char, f32)>,
     talk: Talk,
     snr: f32,
 }
@@ -84,6 +103,9 @@ struct Track {
 pub struct CwSkimmer {
     band: Band,
     tracks: Vec<Track>,
+    /// Those that ended, and when: whoever sends there next is mostly the
+    /// same station again.
+    ended: Vec<(Track, f64)>,
     /// Of the next track.
     id: u64,
     heard: Heard,
@@ -131,6 +153,7 @@ impl CwSkimmer {
         CwSkimmer {
             band,
             tracks: Vec::new(),
+            ended: Vec::new(),
             id: std::time::UNIX_EPOCH
                 .elapsed()
                 .map_or(0, |d| d.as_millis() as u64),
@@ -139,6 +162,10 @@ impl CwSkimmer {
             dial: None,
             reading: Reading::default(),
         }
+    }
+
+    fn hz(&self, t: &Track) -> f64 {
+        self.place.map_or(t.hz, |p| p.hz(t.hz))
     }
 
     /// Where the tuned station is: in the sound its tone.
@@ -246,17 +273,37 @@ impl CwSkimmer {
                 None => t.gone += 1,
             }
         }
-        self.tracks.retain(|t| t.gone < 20);
+        let now = self.band.now();
+        self.ended.retain(|(_, at)| now - at < FORGET_S);
+        for t in self.tracks.extract_if(.., |t| t.gone >= 20) {
+            self.ended.push((t, now));
+        }
         peaks.sort_by(|a, b| (mean[*b] / noise[*b]).total_cmp(&(mean[*a] / noise[*a])));
         for p in peaks {
             if self.tracks.len() >= TRACKS {
                 break;
             }
-            self.id += 1;
+            let hz = self.band.exact(&mean, p);
+            let off = |e: &(Track, f64)| (e.0.hz - hz).abs();
+            let same = (0..self.ended.len())
+                .filter(|i| off(&self.ended[*i]) < SAME)
+                .min_by(|a, b| off(&self.ended[*a]).total_cmp(&off(&self.ended[*b])));
+            let old = same.map(|i| self.ended.swap_remove(i).0);
+            let (id, dit, gaps, talk) = match old {
+                Some(mut t) => {
+                    t.settle(0);
+                    t.talk.pause();
+                    (t.id, t.dit, t.gaps, t.talk)
+                }
+                None => {
+                    self.id += 1;
+                    (self.id, None, VecDeque::new(), Talk::default())
+                }
+            };
             self.tracks.push(Track {
-                id: self.id,
+                id,
                 slice: p,
-                hz: self.band.exact(&mean, p),
+                hz,
                 power: self.band.rows.iter().map(|r| r[p] / noise[p]).collect(),
                 beside: if self.place.is_some() {
                     let rows = self.band.rows.iter();
@@ -266,8 +313,10 @@ impl CwSkimmer {
                 },
                 before: Vec::new(),
                 gone: 0,
-                dit: None,
-                talk: Talk::default(),
+                dit,
+                gaps,
+                open: Vec::new(),
+                talk,
                 snr: 0.0,
             });
         }
@@ -282,6 +331,7 @@ impl Skimmer for CwSkimmer {
     fn push(&mut self, samples: Vec<Complex32>, center: f64) -> bool {
         if self.band.feed(samples, center) {
             self.tracks.clear();
+            self.ended.clear();
         }
         let mut news = false;
         while self.band.next() {
@@ -336,6 +386,29 @@ impl Skimmer for CwSkimmer {
         self.heard.list(self.band.now())
     }
 
+    fn unnamed(&self) -> Vec<Station> {
+        let named = self.stations();
+        let known = |t: &Track| named.iter().any(|s| (s.hz - self.hz(t)).abs() < 40.0);
+        let mut all: Vec<Station> = self
+            .tracks
+            .iter()
+            .filter(|t| t.is_text() && !known(t))
+            .map(|t| Station {
+                call: String::new(),
+                hz: self.hz(t),
+                wpm: t.speed(),
+                rtty: None,
+                snr: t.db(),
+                cq: false,
+                age: t.gone,
+                text: end(&t.talk.text, SHOWN).to_string(),
+                unreadable: false,
+            })
+            .collect();
+        all.sort_by(|a, b| a.hz.total_cmp(&b.hz));
+        all
+    }
+
     fn push_sound(&mut self, samples: &mut dyn Iterator<Item = f32>, place: Place) -> bool {
         if self.place != Some(place) {
             self.place = Some(place);
@@ -348,6 +421,15 @@ impl Skimmer for CwSkimmer {
 
     fn reading(&self) -> Option<&Reading> {
         self.tuned_to().map(|_| &self.reading)
+    }
+}
+
+/// Whether it looks like a callsign, also one of a station on the move.
+fn call(word: &str) -> bool {
+    match word.split_once('/') {
+        None => usual(word),
+        Some((call, "P" | "M" | "A" | "MM" | "QRP")) => usual(call),
+        Some((place, call)) => (1..=4).contains(&place.len()) && usual(call),
     }
 }
 
@@ -392,9 +474,44 @@ impl Track {
         (10.0 * (self.snr * NOISE_WIDTH / 500.0).max(1e-3).log10()).round() as i32
     }
 
+    /// Whether it has sent something that looks like text.
+    fn is_text(&self) -> bool {
+        // Other signals are read as short characters.
+        let all = self.talk.text.chars().filter(|c| *c != ' ');
+        let short = all.clone().filter(|c| "ETIMNA*".contains(*c)).count();
+        if short * 10 > all.count() * 7 {
+            return false;
+        }
+        let words = self.talk.text.split_whitespace();
+        let good = |w: &&str| {
+            w.len() > 1 && !w.contains('*') && !w.trim_matches(['E', 'T', 'I']).is_empty()
+        };
+        self.dit.is_some() && words.filter(good).count() >= 2
+    }
+
     fn drop_rows(&mut self, n: usize) {
         self.power.drain(..n);
         self.beside.drain(..n.min(self.beside.len()));
+    }
+
+    /// Splits the last characters into words. Those with at least `after`
+    /// characters behind them stay as they are.
+    fn settle(&mut self, after: usize) {
+        let words = split(&self.open, call);
+        let mut left = self.open.len();
+        let done = words
+            .iter()
+            .take_while(|w| {
+                let rest = left - w.chars().count();
+                let ended = rest >= after;
+                if ended {
+                    left = rest;
+                }
+                ended
+            })
+            .count();
+        self.open.drain(..self.open.len() - left);
+        self.talk.split(&words[..done], &words[done..]);
     }
 
     /// Read on. True if there are new words. `careful`: look for another speed
@@ -479,7 +596,7 @@ impl Track {
             // Nothing for long, or something that is no code.
             if self.power.len() > (FRAMES * 9.0) as usize {
                 self.drop_rows(self.power.len() - 2 * late);
-                self.talk.space();
+                self.settle(0);
             }
             return false;
         };
@@ -487,12 +604,27 @@ impl Track {
         let mut loud = power[..(d.chars[last].end + 1).min(power.len())].to_vec();
         let k = loud.len() * 4 / 5;
         self.snr = *loud.select_nth_unstable_by(k, f32::total_cmp).1;
+        // A longer silence is no gap that someone is used to.
+        let usual = |c: &&cw::Char| c.gap > 0 && (c.gap as f32) < 14.0 * d.dit && c.sure >= SURE;
+        let new = d.chars[..done].iter().filter(usual);
+        self.gaps.extend(new.map(|c| c.gap as f32 / d.dit));
+        while self.gaps.len() > GAPS {
+            self.gaps.pop_front();
+        }
+        let word = cw::word_gap(self.gaps.iter().copied()).unwrap_or(WORD);
         for c in &d.chars[..done] {
-            self.talk.text.push(if c.sure < SURE { '*' } else { c.c });
-            if c.space {
-                self.talk.space();
+            let clear = match c.gap {
+                0 if c.space => CLEAR + 0.1,
+                0 => -1.0,
+                gap => clearly(gap as f32 / d.dit, word),
+            };
+            self.open
+                .push((if c.sure < SURE { '*' } else { c.c }, clear));
+            if clear > CLEAR {
+                self.settle(0);
             }
         }
+        self.settle(SETTLED);
         let end = d.chars[last].end + d.dit as usize;
         self.before.extend(&power[..end]);
         self.drop_rows(end);
@@ -514,6 +646,9 @@ mod tests {
         /// In 500 Hz.
         snr: f32,
         after: f32,
+        /// How much longer than usual the gaps between letters are, and those
+        /// between words.
+        wide: (f32, f32),
     }
 
     fn sender(text: &str, hz: f64, wpm: f32, snr: f32) -> Sender {
@@ -523,6 +658,7 @@ mod tests {
             wpm,
             snr,
             after: 0.7,
+            wide: (1.0, 1.0),
         }
     }
 
@@ -534,7 +670,17 @@ mod tests {
             .map(|_| Complex32::new(noise(&mut seed), noise(&mut seed)) * 0.001)
             .collect();
         for s in all {
-            let keys = cw::keyed(&s.text, || 0.06 * noise(&mut hand));
+            let mut keys = cw::keyed(&s.text, || 0.06 * noise(&mut hand));
+            let gaps: Vec<f32> = keys.windows(2).map(|k| k[1].0 - k[0].1).collect();
+            let mut more = 0.0;
+            for (k, gap) in keys[1..].iter_mut().zip(gaps) {
+                more += match gap {
+                    ..2.0 => 0.0,
+                    ..5.0 => 3.0 * (s.wide.0 - 1.0),
+                    _ => 7.0 * (s.wide.1 - 1.0),
+                };
+                *k = (k.0 + more, k.1 + more);
+            }
             let dit = 1.2 / s.wpm * rate as f32;
             let long = (keys.last().unwrap().1 + 20.0) * dit;
             // Noise has 2e-6 over the whole rate.
@@ -590,6 +736,54 @@ mod tests {
                 k.reading().unwrap().text.trim().to_string()
             })
             .collect()
+    }
+
+    /// A callsign counts twice even if there was a long silence in between.
+    #[test]
+    fn a_station_that_comes_back() {
+        let rate = 12_000;
+        let mut k = CwSkimmer::new(rate, false);
+        for i in 0..3 {
+            let mut one = sender("CQ DE DJ4GX K", 7_002e3 + 8.0 * i as f64, 25.0, 25.0);
+            one.after = 1.0;
+            let mut s = band(rate, 7_002e3, 40, &[one]);
+            // Only once.
+            let quiet = band(rate, 7_002e3, 30, &[]);
+            let n = s.len();
+            s[10 * rate as usize..].copy_from_slice(&quiet[..n - 10 * rate as usize]);
+            k.push(s, 7_002e3);
+            assert_eq!(k.stations().len(), (i > 0) as usize, "{i}");
+        }
+    }
+
+    /// By hand, letters are often further apart than they should be.
+    #[test]
+    fn gaps_as_people_make_them() {
+        let text = "GM DR HANS TNX FER CALL UR RST 579 579 NAME IS PETER QTH NR MUNICH";
+        let words: Vec<&str> = text.split(' ').collect();
+        for (wide, right) in [
+            ((1.0, 1.0), 9),
+            ((1.3, 1.0), 9),
+            ((1.5, 1.3), 8),
+            ((0.9, 0.7), 9),
+        ] {
+            let rate = 12_000;
+            let all = [(18.0, 7_001e3), (25.0, 7_002e3), (32.0, 7_003e3)];
+            let all = all.map(|(wpm, hz)| Sender {
+                wide,
+                ..sender(text, hz, wpm, 15.0)
+            });
+            let mut k = CwSkimmer::new(rate, false);
+            k.push(band(rate, 7_002e3, 45, &all), 7_002e3);
+            for s in k.unnamed() {
+                let got: Vec<&str> = s.text.trim().split(' ').skip(1).collect();
+                let good = got.iter().filter(|w| words.contains(w)).count();
+                println!("{wide:?} {:?}: {good} of {}: {}", s.wpm, got.len(), s.text);
+                // The first words tell how long the gaps are.
+                let (n, wpm) = (got.len(), s.wpm.unwrap());
+                assert!(wpm < 22 || good * 10 >= n * right, "{wide:?} {}", s.text);
+            }
+        }
     }
 
     /// The end of an exchange is what counts in a contest.

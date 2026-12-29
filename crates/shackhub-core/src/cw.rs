@@ -118,6 +118,8 @@ pub struct Char {
     pub end: usize,
     /// A word ends here.
     pub space: bool,
+    /// Frames of silence after it, as far as it is known.
+    pub gap: usize,
     /// How sure it is, per frame of its tones; about 1 and more is good.
     pub sure: f32,
 }
@@ -352,12 +354,13 @@ fn path(sums: &[f32], dit: f32) -> (f32, Pieces) {
 fn read(sums: &[f32], parts: &Pieces) -> Decoded {
     let mut out = Decoded::default();
     let (mut code, mut sure, mut len, mut end) = (String::new(), 0.0, 0, 0);
-    let mut finish = |code: &mut String, sure: &mut f32, len: &mut usize, end, space| {
+    let mut finish = |code: &mut String, sure: &mut f32, len: &mut usize, end, space, gap| {
         if !code.is_empty() {
             out.chars.push(Char {
                 c: letter(code),
                 end,
                 space,
+                gap,
                 sure: *sure / (*len).max(1) as f32,
             });
         }
@@ -372,12 +375,34 @@ fn read(sums: &[f32], parts: &Pieces) -> Decoded {
                 (sure, len, end) = (sure + e, len + to - from, *to);
             }
             Kind::Inside => (sure, len) = (sure - e, len + to - from),
-            Kind::Letter => finish(&mut code, &mut sure, &mut len, end, false),
-            Kind::Word => finish(&mut code, &mut sure, &mut len, end, true),
+            Kind::Letter => finish(&mut code, &mut sure, &mut len, end, false, to - from),
+            Kind::Word => finish(&mut code, &mut sure, &mut len, end, true, to - from),
         }
     }
-    finish(&mut code, &mut sure, &mut len, end, false);
+    finish(&mut code, &mut sure, &mut len, end, false, 0);
     out
+}
+
+/// The shortest gap between two words, in dits, for someone who sends with
+/// these gaps between letters and words: by hand they are often longer than
+/// they should be. None if that can't be told.
+pub fn word_gap(gaps: impl Iterator<Item = f32>) -> Option<f32> {
+    let mut all: Vec<f32> = gaps.map(f32::ln).collect();
+    let n = all.len();
+    if n < 12 {
+        return None;
+    }
+    all.sort_by(f32::total_cmp);
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+    // Where the two groups are furthest apart. Words have two letters or more
+    // on average.
+    let at = |i: usize| {
+        let (a, b) = (mean(&all[..i]), mean(&all[i..]));
+        (i as f32 * (n - i) as f32 * (b - a).powi(2), a, b)
+    };
+    let best = (n / 2..n).map(at).max_by(|x, y| x.0.total_cmp(&y.0))?;
+    let (_, a, b) = best;
+    (b - a > 0.45).then(|| ((a + b) / 2.0).exp().clamp(4.2, 9.0))
 }
 
 /// When the key is down: from and to, in dits. `loose` moves the edges as a

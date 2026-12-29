@@ -834,6 +834,8 @@ was sent last. Stations that call CQ or for a contest are green. Click one to tu
 the radio goes to CW if it is in another mode. The callsigns are in the spectrum of the
 same page too.
 
+- **Every signal has a line** once its text can be read, marked "no call" until the callsign
+  is known. **With callsign** hides the others.
 - **A callsign appears** when it was read twice and came after DE, CQ, TEST or the like.
   That takes 10 to 30 seconds, and keeps most wrong ones out. A callsign can still be
   wrong, so listen before you call. It goes away after three minutes of silence. **Clear**
@@ -1071,6 +1073,8 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
    logged, or why not. A green line in the list stays. QSOs that are not logged yet are
    kept when ShackHub restarts.
 
+- **It listens closely** for messages to your callsign, and at the frequency of the station
+  you work. Such messages are read a few dB weaker than others.
 - **It gives up** after 10 CQs or 6 messages without an answer, and when the
   station answers someone else.
 - **It does not transmit** when the radio was tuned, is not in USB or DIGU, or in split;
@@ -1078,8 +1082,9 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
   connected (a message on air is finished first). The PTT time limit, the
   interlock and the antenna lock count as well.
 - **Several QSOs at once:** choose up to 4. Each is a signal of its own next to the
-  first one, so they share the power: two at once are 6 dB weaker each. Use drive that keeps
-  the transmitter linear. Many consider this bad manners on the usual FT8
+  first one, so they share the power: two at once are 6 dB weaker each, four 12 dB. Of 100 W
+  each of four gets 6 W, which many stations that you hear can't hear any more: with **1 QSO**
+  you mostly get more of them into the log. Use drive that keeps the transmitter linear. Many consider this bad manners on the usual FT8
   frequencies; it is meant for a frequency of your own, for example on an expedition.
 - **Auto CQ** calls CQ again after each QSO, and **Auto call** answers CQ calls, the
   strongest first. It leaves out stations worked on this band in this mode (as Wavelog

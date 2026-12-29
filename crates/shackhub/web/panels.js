@@ -1269,6 +1269,18 @@ const panels = (() => {
     };
   }
 
+  // Tunes a radio, and changes its mode if one is given.
+  async function tuneTo(set, state, hz, mode) {
+    // First the frequency: a radio may bring a mode of its own along.
+    const a = await set("vfo.a.freq", hz);
+    if (!a.ok || !mode) return a;
+    await set("mode", mode);
+    // Between CW and other modes some radios move by the pitch, such as Thetis.
+    await new Promise((done) => setTimeout(done, 600));
+    const off = Math.abs(Number(state("vfo.a.freq")) - hz);
+    return off && off <= 1200 ? set("vfo.a.freq", hz) : a;
+  }
+
   // ---------------------------------------------------------- FT8 and FT4
   // ShackHub decodes while a page asks for it. Like the sound it goes on
   // while you look at something else.
@@ -1363,9 +1375,9 @@ const panels = (() => {
     const tell = (m) => decoders.get(id)?.send(m);
     const hz = el("input"), most = el("select"), boxes = {};
     Object.assign(hz, { type: "number", min: 200, max: 2900, step: 10, value: kept.hz ?? 1500, title: "Audio frequency to transmit on, in Hz" });
-    for (const n of [1, 2, 3, 4]) { const o = el("option", "", `${n} QSO${n > 1 ? "s at once" : ""}`); o.value = n; most.append(o); }
+    for (const n of [1, 2, 3, 4]) { const o = el("option", "", n > 1 ? `${n} QSOs at once, each −${Math.round(20 * Math.log10(n))} dB` : "1 QSO, full power"); o.value = n; most.append(o); }
     most.value = kept.most ?? 1;
-    most.title = "Each QSO is a signal of its own. They share the power: two at once are 6 dB weaker each";
+    most.title = "Each QSO is a signal of its own. They share the power: with 100 W, two at once have 25 W each, and four have 6 W. Weak stations then hear you no longer";
     const own = el("label", "", "TX"), cq = btn("Call CQ", "Calls CQ until someone answers, at most 10 times", () => { settings(); tell({ t: "cq" }); });
     own.append(hz, "Hz");
     const free = btn("Free", "Look for a free frequency", () => { hz.value = quiet(); settings(); });
@@ -1618,12 +1630,10 @@ const panels = (() => {
       if (!r || !hz) return;
       const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rx${r[2]}.${k}`), v);
       try {
-        // First the frequency: a radio may bring a mode of its own along.
-        const a = await set("vfo.a.freq", hz);
+        const a = await tuneTo(set, state, hz, UPPER.test(state("mode") ?? "") ? "" : "DIGU");
         if (!a.ok) return problem(a.data?.message || "The radio could not be tuned");
-        if (!UPPER.test(state("mode") ?? "")) await set("mode", "DIGU");
-        // A filter for speech or one signal would hide most of them.
         await new Promise((done) => setTimeout(done, 700));
+        // A filter for speech or one signal would hide most of them.
         const width = Number(state("filter.width"));
         if (width && width < 2500 && Number(state("vfo.a.freq")) === hz) await set("filter.width", 3000);
       } catch { problem("No answer from ShackHub"); }
@@ -1790,7 +1800,7 @@ const panels = (() => {
     const rtty = c.type === "rtty_skimmer";
     const key = `${name}/${id}`, kept = { ...ft8Kept.get(key) }, seen = ft8Lists.get(key) || ft8Lists.set(key, { rows: [], signals: 0 }).get(key);
     const e = el("div", "pc pc-ft8 pc-cw" + (rtty ? " pc-rtty" : "")), head = el("div", "pc-head"), dial = el("span", "pc-value"), tools = el("div", "ft8-tools");
-    const run = el("button"), only = el("input"), just = el("label", "", "CQ only"), order = el("select"), others = el("input"), more = el("label", "", "Other speeds"), count = el("span", "muted"), clear = el("button", "", "Clear");
+    const run = el("button"), only = el("input"), just = el("label", "", "CQ only"), order = el("select"), others = el("input"), more = el("label", "", "Other speeds"), calls = el("input"), named = el("label", "", "With callsign"), count = el("span", "muted"), clear = el("button", "", "Clear");
     const list = el("div", "ft8-list"), says = el("p", "pc-says");
     run.type = clear.type = "button";
     only.type = "checkbox";
@@ -1804,7 +1814,11 @@ const panels = (() => {
     others.checked = !!kept.others;
     more.title = "Also look for 50 and 75 baud, and for 425 and 850 Hz between the tones. Takes about three times the computing power. Hardly anyone sends like that";
     more.prepend(others);
-    tools.append(run, order, just, ...(rtty ? [more] : []), count, clear);
+    calls.type = "checkbox";
+    calls.checked = !!kept.calls;
+    named.title = "Leave out signals whose callsign was not heard yet";
+    named.prepend(calls);
+    tools.append(run, order, just, named, ...(rtty ? [more] : []), count, clear);
     // What the tuned station sends, from a radio's receive sound.
     const along = el("div", "cw-along hidden"), alongText = el("bdo"), alongInfo = el("span");
     alongText.dir = "ltr";
@@ -1829,15 +1843,13 @@ const panels = (() => {
         // It is answered the way it sends.
         const now = rttySetup(r[1]);
         if (rtty && !s.unreadable) for (const k of ["baud", "shift", "reverse"]) if (s.rtty && s.rtty[k] !== now[k]) await api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rtty.${k}`), s.rtty[k]);
-        // First the frequency: a radio may bring a mode of its own along.
-        const a = await set("vfo.a.freq", place(s, !own()));
+        const a = await tuneTo(set, state, place(s, !own()), own() || (rtty && lsb()) ? "" : rtty ? "DIGL" : "CWU");
         if (!a.ok) return problem(a.data?.message || "The radio could not be tuned");
-        if (!own() && !(rtty && lsb())) await set("mode", rtty ? "DIGL" : "CWU");
       } catch { problem("No answer from ShackHub"); }
     }
     function fill() {
       const by = { hz: (a, b) => a.hz - b.hz, new: (a, b) => a.age - b.age || a.hz - b.hz, snr: (a, b) => b.snr - a.snr }[order.value], hz = Number(state("vfo.a.freq"));
-      const rows = seen.rows.filter((s) => !kept.cq || s.cq).sort(by), was = list.scrollTop;
+      const rows = seen.rows.filter((s) => (!kept.cq || s.cq) && (!kept.calls || s.call)).sort(by), was = list.scrollTop;
       list.replaceChildren(...rows.map((s) => {
         const d = el("div", "cw-row" + (s.cq ? " cq" : "") + (Math.abs(place(s, lsb()) - hz) < 100 ? " on" : ""));
         d.style.opacity = 1 - Math.min(0.55, s.age / 180);
@@ -1853,7 +1865,7 @@ const panels = (() => {
         return d;
       }));
       if (rows.length) list.prepend(titles);
-      else list.append(el("p", "", decoders.has(id) ? `Listening. A station appears once its callsign was heard twice${rtty ? ", other signals once their text can be read" : ""}.` : ""));
+      else list.append(el("p", "", decoders.has(id) ? `Listening. A signal appears once its text can be read, with its callsign once that was heard twice.` : ""));
       list.scrollTop = was;
     }
     const titles = el("div", "cw-row top");
@@ -1921,6 +1933,7 @@ const panels = (() => {
       fill();
     });
     only.addEventListener("change", () => { kept.cq = only.checked; ft8Kept.set(key, kept); fill(); });
+    calls.addEventListener("change", () => { kept.calls = calls.checked; ft8Kept.set(key, kept); fill(); });
     others.addEventListener("change", () => { kept.others = others.checked; ft8Kept.set(key, kept); if (!editor) decoders.get(id)?.check(); });
     order.addEventListener("change", () => { kept.order = order.value; ft8Kept.set(key, kept); fill(); });
     clear.addEventListener("click", () => {
