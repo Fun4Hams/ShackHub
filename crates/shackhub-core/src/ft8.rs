@@ -54,7 +54,7 @@ pub struct Period {
 const RESTART_MS: f64 = 3_000.0;
 /// If every packet from one on comes more than this too late, the sound before
 /// it is lost: radios leave some out when PTT switches.
-const LOST_MS: f64 = 15.0;
+const LOST_MS: f64 = 25.0;
 /// So long it takes to tell that from a network that is slow for a moment.
 const LOST_AFTER_MS: f64 = 1_500.0;
 /// Kept from the period before, to tell how late packets usually are.
