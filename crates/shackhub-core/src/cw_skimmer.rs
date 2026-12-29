@@ -439,7 +439,10 @@ fn call(word: &str) -> Guess {
         Some((place, call)) if (1..=4).contains(&place.len()) => call,
         _ => return Guess::No,
     };
-    if usual(call) {
+    // `TU 5NN` and a report without a gap.
+    if call.starts_with("TU5N") || call.ends_with("5NN") {
+        Guess::No
+    } else if usual(call) {
         Guess::Yes
     } else if plausible(call) {
         // `YO0YOTA`, or `DL1ABC` and a letter of the next word.

@@ -39,17 +39,29 @@ SOLEIL PLUIE FAMILLE MATIN SOIR AU REVOIR BIENTOT NOEL MEILLEURS VOEUX SANTE VOU
 HOLA BUENOS BUENAS DIAS TARDES NOCHES GRACIAS POR MUY FELIZ NAVIDAD ANO AMIGO SALUDOS SUERTE NOMBRE EL
 ";
 
+/// The most usual ones. They are sent so often that one that seems to be there
+/// mostly is.
+const USUAL: &str = "
+CQ DE TU UR ES GM GA GE GD DR OM FB TNX TKS TEST 5NN 599 73 RST QTH BK KN PSE CPY QRZ RR 55N 579 559 NAME
+";
+
+static OFTEN: LazyLock<HashSet<&str>> = LazyLock::new(|| USUAL.split_whitespace().collect());
 static KNOWN: LazyLock<HashSet<&str>> = LazyLock::new(|| WORDS.split_whitespace().collect());
 
 /// What a word that is known counts, by its length, against how clear the gaps
 /// are. Short ones are found by chance in many others.
 const COUNTS: [f32; 7] = [0.0, 0.0, 0.2, 0.5, 1.12, 1.4, 1.68];
+/// The same for the most usual ones.
+const OFTEN_COUNTS: [f32; 5] = [0.0, 0.0, 0.9, 1.3, 1.5];
 /// A callsign is hardly ever found by chance.
 const CALL: f32 = 2.4;
 /// Hardly anyone sends a letter alone.
 const ALONE: f32 = 0.7;
 /// Short words that nobody knows are mostly pieces.
 const PIECE: f32 = 0.5;
+/// An unreadable character mostly belongs to what is beside it, and what is
+/// left without it is no callsign: `*B5B`.
+const UNREAD: f32 = 3.0;
 /// No word is longer.
 const LONGEST: usize = 14;
 
@@ -73,7 +85,11 @@ pub fn split(all: &[(char, f32)], call: impl Fn(&str) -> Guess) -> Vec<String> {
     // is, and where its last word begins.
     let mut best = vec![(0.0f32, 0usize)];
     for to in 1..=all.len() {
-        let ends = all[to - 1].1.clamp(-2.0, 2.0);
+        let mut ends = all[to - 1].1.clamp(-2.0, 2.0);
+        let unread = all[to - 1].0 == '*' || all.get(to).is_some_and(|c| c.0 == '*');
+        if unread && ends <= 0.0 {
+            ends -= UNREAD;
+        }
         let mut inside = 0.0;
         let mut word = String::new();
         let mut top = (f32::MIN, 0);
@@ -89,8 +105,10 @@ pub fn split(all: &[(char, f32)], call: impl Fn(&str) -> Guess) -> Vec<String> {
                 _ if word.contains(['=', '+']) => -2.0 * ALONE,
                 _ if "AKRU".contains(word.as_str()) => -ALONE / 2.0,
                 _ if n == 1 => -ALONE,
+                _ if OFTEN.contains(word.as_str()) => OFTEN_COUNTS[n.min(4)],
                 _ if KNOWN.contains(word.as_str()) => COUNTS[n.min(6)],
-                Guess::Yes => CALL,
+                // `DE OK2PSC` is not `DEO K2PSC`.
+                Guess::Yes => CALL + 0.15 * (n as f32 - 5.0),
                 Guess::Maybe => CALL - 0.5,
                 Guess::No if n <= 3 => -PIECE,
                 Guess::No => 0.0,
@@ -131,6 +149,7 @@ mod tests {
         }
         let call = |w: &str| match w {
             "IV3VZR" | "OK1ZEP" => Guess::Yes,
+            "OK2PSC" | "K2PSC" | "B5B" => Guess::Yes,
             "YO0YOTA" => Guess::Maybe,
             _ => Guess::No,
         };
@@ -144,6 +163,8 @@ mod tests {
             ("BUON_AN_NO_NU_O_VO", "BUON ANNO NUOVO"),
             ("CQ_CQ_DE_OK1_ZEP", "CQ CQ DE OK1ZEP"),
             ("DE_YO0YOT_A_YO0YOTA", "DE YO0YOTA YO0YOTA"),
+            ("DE_O_K2PSC_TU_5NN", "DE OK2PSC TU 5NN"),
+            ("TEST_DE *_B5B", "TEST DE *B5B"),
             ("GM_DR_OM_TNX_FER_CALL", "GM DR OM TNX FER CALL"),
         ] {
             assert_eq!(sent(text, 3.0, 7.0), right);
