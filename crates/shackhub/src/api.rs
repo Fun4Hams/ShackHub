@@ -32,6 +32,7 @@
 //!   endpoint (see `shackhub_core::qso::NewQso`)
 //! - `GET  /api/qsos/{endpoint}/stations` the station locations of its accounts
 //! - `GET  /api/qsos/{endpoint}/lookup?account=&radio=&mode=&call=&callbook=` what Wavelog knows
+//! - `GET`, `PUT /api/contest`      the contest and its number: `{on, name, sent, count}`
 //! - `GET  /api/qsos`               QSOs that are not in Wavelog yet
 //! - `POST`, `DELETE /api/qsos/waiting/{id}` send one again now, or give it up
 //! - `POST /api/spots/{cluster}`    send a spot to a DX cluster (see `shackhub_core::dxcluster::NewSpot`)
@@ -133,6 +134,7 @@ struct Api {
     levels: Book,
     qrz: crate::qrz_client::Client,
     psk: Reporter,
+    contest: std::sync::Arc<crate::contest::Counter>,
 }
 
 impl Api {
@@ -255,6 +257,7 @@ pub async fn serve(
             axum::routing::put(put_enabled),
         )
         .route("/api/spots/{cluster}", post(send_spot))
+        .route("/api/contest", get(contest).put(set_contest))
         .route("/api/qsos", get(waiting_qsos))
         .route("/api/qsos/{endpoint}", post(log_qso))
         .route("/api/qsos/{endpoint}/stations", get(qso_stations))
@@ -282,6 +285,7 @@ pub async fn serve(
     };
     let api = Api {
         events: events.clone(),
+        contest: std::sync::Arc::new(crate::contest::Counter::beside(&path, hub.clone())),
         hub,
         auth: Auth::new(path.clone()),
         streams: Default::default(),
@@ -1044,6 +1048,19 @@ async fn log_qso(
 }
 
 async fn log_to(api: &Api, endpoint: &str, q: NewQso) -> Result<Waiting, String> {
+    let log = |q| hand_over(api, endpoint, q);
+    api.contest.log(endpoint, q, log).await
+}
+
+async fn contest(State(api): State<Api>) -> Json<crate::contest::Contest> {
+    Json(api.contest.now())
+}
+
+async fn set_contest(State(api): State<Api>, Json(c): Json<crate::contest::Change>) -> Response {
+    json_or_why(api.contest.set(c))
+}
+
+async fn hand_over(api: &Api, endpoint: &str, q: NewQso) -> Result<Waiting, String> {
     let p = Profile::from_yaml(&api.read_profile()?).map_err(|e| e.to_string())?;
     if let Some(Endpoint::Logger {
         send_to, send_as, ..
@@ -1574,6 +1591,7 @@ async fn ws_session(api: Api, mut socket: WebSocket, page: PanelPage) {
         "logs": api.hub.recent_logs(),
         "panels": api.hub.panels(),
         "spots": api.hub.spots_snapshot(),
+        "contest": api.contest.now(),
     });
     if socket
         .send(Message::Text(hello.to_string().into()))

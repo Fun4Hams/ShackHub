@@ -19,6 +19,8 @@ use serde_json::{json, Value as Json};
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct NewQso {
+    /// The same for each try to log this QSO, and each place it goes to.
+    pub id: String,
     pub radio: String,
     pub account: String,
     /// The station location in Wavelog; 0 for another logging program.
