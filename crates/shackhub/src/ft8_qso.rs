@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use shackhub_core::config::Station;
 use shackhub_core::engine::band_of;
 use shackhub_core::ft8::Mode;
-use shackhub_core::ft8_qso::{callers, is_report, Contact, Qso};
+use shackhub_core::ft8_qso::{callers, is_report, Contact, Qso, CALLS};
 use shackhub_core::qso::NewQso;
 use shackhub_core::state::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -40,6 +40,8 @@ const PRESENT: Duration = Duration::from_secs(7);
 const ALONE: u32 = 30;
 /// The most it may ask for.
 const ALONE_MOST: u32 = 240;
+/// The most calls to a station that does not answer.
+const CALLS_MOST: u32 = 20;
 /// A station that did not answer is left alone for so long.
 const REST_MS: f64 = 10.0 * 60_000.0;
 /// So many periods ago a station called that still gets an answer.
@@ -78,6 +80,9 @@ pub struct Settings {
     pub most: usize,
     pub auto_cq: bool,
     pub auto_call: bool,
+    /// Give up a station after so many calls without an answer; 0: the usual
+    /// number.
+    pub calls: u32,
     /// The automatic ones stop so many minutes after the last action; 0: the
     /// usual time.
     pub alone: u32,
@@ -736,6 +741,10 @@ impl Run {
                     }
                 }
                 self.set = set;
+                let calls = self.calls();
+                for a in &mut self.qsos {
+                    a.qso.call_at_most(calls);
+                }
                 let last = self.last.take();
                 let old = (self.now)() - 2.5 * self.mode.period_ms() as f64;
                 if let Some(d) = last.filter(|d| begins && d.start as f64 > old) {
@@ -846,7 +855,15 @@ impl Run {
         slot.rem_euclid(2)
     }
 
-    fn add(&mut self, qso: Qso) {
+    fn calls(&self) -> u32 {
+        match self.set.calls {
+            0 => CALLS,
+            n => n.min(CALLS_MOST),
+        }
+    }
+
+    fn add(&mut self, mut qso: Qso) {
+        qso.call_at_most(self.calls());
         let step = limits(self.mode).1;
         let base = self.set.hz.clamp(200.0, 2_900.0);
         // Upwards if there is room for all of them.
@@ -1672,11 +1689,23 @@ mod tests {
         // Longer, if chosen.
         let mut set = set;
         (set.alone, set.auto_call) = (60, false);
-        w.command(Command::Set { set: set.clone() }, set).await;
+        set.calls = 2;
+        w.command(Command::Set { set: set.clone() }, set.clone())
+            .await;
         let begins = T0 + 125 * 15_000;
         w.period(126, &[]).await;
         assert_eq!(w.op.status.borrow().until, begins + 60 * 60_000);
-        for i in (128..364).step_by(2) {
+        // Two calls are enough, if chosen.
+        set.auto_call = true;
+        w.command(Command::Set { set: set.clone() }, set.clone())
+            .await;
+        let begins = (w.op.env.clock)() as i64;
+        for (i, want) in [(128, "W1AW"), (130, "W1AW"), (132, "CQ")] {
+            w.period(i, &["CQ W1AW FN31"]).await;
+            assert!(w.on_air(i + 1).await[0].starts_with(want));
+        }
+        assert_eq!(w.op.status.borrow().until, begins + 60 * 60_000);
+        for i in (134..364).step_by(2) {
             w.period(i, &[]).await;
         }
         assert!(w.op.status.borrow().active);

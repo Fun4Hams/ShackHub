@@ -1075,7 +1075,8 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
 - **It listens closely** for messages to your callsign, and at the frequency of the station
   you work. Such messages are read a few dB weaker than others.
 - **It gives up** after 10 CQs or 6 messages without an answer, and when the
-  station answers someone else.
+  station answers someone else. **Give up after** sets how often a station is called
+  that has not answered yet.
 - **It does not transmit** when the radio was tuned, is not in USB or DIGU, or in split;
   when the signals heard say that the computer's clock is wrong; or when no panel is
   connected (a message on air is finished first). The PTT time limit, the
