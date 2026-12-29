@@ -468,6 +468,8 @@ pub(crate) struct Talk {
     calls: HashMap<String, Call>,
     /// The points that the last word brought.
     gained: u32,
+    /// So much at the end of the text may still be split into other words.
+    open: usize,
     /// Characters that `shorten` took away.
     pub dropped: usize,
     /// Words came since `news` was asked.
@@ -523,6 +525,25 @@ impl Talk {
             word
         };
         self.dropped + done
+    }
+
+    /// Adds words that have ended, and then shows `open`: words that may still
+    /// change.
+    pub fn split(&mut self, ended: &[String], open: &[String]) {
+        self.text.truncate(self.text.len() - self.open);
+        for w in ended {
+            self.text.push_str(w);
+            self.space();
+        }
+        let from = self.text.len();
+        for (i, w) in open.iter().enumerate() {
+            let last = i + 1 == open.len();
+            if last || !is_noise(w) {
+                self.text.push_str(w);
+                self.text.push_str(if last { "" } else { " " });
+            }
+        }
+        self.open = self.text.len() - from;
     }
 
     /// A word has ended.
@@ -695,7 +716,7 @@ impl Talk {
 }
 
 /// Whether it looks like most callsigns: up to three letters at the end.
-fn usual(call: &str) -> bool {
+pub(crate) fn usual(call: &str) -> bool {
     let last = call.rfind(|c: char| c.is_ascii_digit());
     let letters = |s: &str| s.bytes().all(|b| b.is_ascii_uppercase());
     last.is_some_and(|i| (1..=3).contains(&(call.len() - i - 1)) && letters(&call[i + 1..]))
