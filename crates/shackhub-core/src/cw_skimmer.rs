@@ -3,8 +3,9 @@
 //! are. `cw.rs` reads the code of each one.
 
 use crate::cw::{self, FRAMES};
+use crate::cw_words::{clearly, split};
 use crate::skimmer::{
-    end, Band, Cut, Heard, Origin, Place, Reading, Skimmer, Station, Talk, FORGET_S,
+    end, usual, Band, Cut, Heard, Origin, Place, Reading, Skimmer, Station, Talk, FORGET_S,
 };
 use rustfft::num_complex::Complex32;
 use std::collections::VecDeque;
@@ -63,6 +64,12 @@ const AROUND: usize = 16;
 const SAME: f64 = 35.0;
 /// So many gaps tell how long someone makes them.
 const GAPS: usize = 40;
+/// The shortest gap between words while too few are known to tell, in dits.
+const WORD: f32 = 4.65;
+/// A gap this clear ends a word, whatever it is, see `clearly`.
+const CLEAR: f32 = 1.4;
+/// With so many characters after it a word doesn't change any more.
+const SETTLED: usize = 5;
 /// Seconds that tell the speed of what follows.
 const KEEP: f32 = 2.5;
 
@@ -86,6 +93,9 @@ struct Track {
     dit: Option<f32>,
     /// The last gaps after characters, in dits.
     gaps: VecDeque<f32>,
+    /// The last characters, which may still be split into words another way,
+    /// and how clearly the gap after each ends a word.
+    open: Vec<(char, f32)>,
     talk: Talk,
     snr: f32,
 }
@@ -281,6 +291,7 @@ impl CwSkimmer {
             let old = same.map(|i| self.ended.swap_remove(i).0);
             let (id, dit, gaps, talk) = match old {
                 Some(mut t) => {
+                    t.settle(0);
                     t.talk.pause();
                     (t.id, t.dit, t.gaps, t.talk)
                 }
@@ -304,6 +315,7 @@ impl CwSkimmer {
                 gone: 0,
                 dit,
                 gaps,
+                open: Vec::new(),
                 talk,
                 snr: 0.0,
             });
@@ -412,6 +424,15 @@ impl Skimmer for CwSkimmer {
     }
 }
 
+/// Whether it looks like a callsign, also one of a station on the move.
+fn call(word: &str) -> bool {
+    match word.split_once('/') {
+        None => usual(word),
+        Some((call, "P" | "M" | "A" | "MM" | "QRP")) => usual(call),
+        Some((place, call)) => (1..=4).contains(&place.len()) && usual(call),
+    }
+}
+
 /// The noise around a slice in one row: what most slices there have.
 fn beside(row: &[f32], slice: usize) -> f32 {
     let below = SIDE.filter_map(|k| slice.checked_sub(k));
@@ -471,6 +492,26 @@ impl Track {
     fn drop_rows(&mut self, n: usize) {
         self.power.drain(..n);
         self.beside.drain(..n.min(self.beside.len()));
+    }
+
+    /// Splits the last characters into words. Those with at least `after`
+    /// characters behind them stay as they are.
+    fn settle(&mut self, after: usize) {
+        let words = split(&self.open, call);
+        let mut left = self.open.len();
+        let done = words
+            .iter()
+            .take_while(|w| {
+                let rest = left - w.chars().count();
+                let ended = rest >= after;
+                if ended {
+                    left = rest;
+                }
+                ended
+            })
+            .count();
+        self.open.drain(..self.open.len() - left);
+        self.talk.split(&words[..done], &words[done..]);
     }
 
     /// Read on. True if there are new words. `careful`: look for another speed
@@ -555,7 +596,7 @@ impl Track {
             // Nothing for long, or something that is no code.
             if self.power.len() > (FRAMES * 9.0) as usize {
                 self.drop_rows(self.power.len() - 2 * late);
-                self.talk.space();
+                self.settle(0);
             }
             return false;
         };
@@ -570,19 +611,20 @@ impl Track {
         while self.gaps.len() > GAPS {
             self.gaps.pop_front();
         }
-        let word = cw::word_gap(self.gaps.iter().copied());
-        let splits = |c: &cw::Char| word.map_or(c.space, |w| c.gap as f32 > w * d.dit);
-        for (i, c) in d.chars[..done].iter().enumerate() {
-            self.talk.text.push(if c.sure < SURE { '*' } else { c.c });
-            // A single dit or dah after a gap that is only a little too long
-            // belongs to the word before it.
-            let next = d.chars.get(i + 1);
-            let alone = next.is_some_and(|n| matches!(n.c, 'E' | 'T') && splits(n));
-            let short = (c.gap as f32) < 6.0 * d.dit;
-            if splits(c) && !(alone && short) {
-                self.talk.space();
+        let word = cw::word_gap(self.gaps.iter().copied()).unwrap_or(WORD);
+        for c in &d.chars[..done] {
+            let clear = match c.gap {
+                0 if c.space => CLEAR + 0.1,
+                0 => -1.0,
+                gap => clearly(gap as f32 / d.dit, word),
+            };
+            self.open
+                .push((if c.sure < SURE { '*' } else { c.c }, clear));
+            if clear > CLEAR {
+                self.settle(0);
             }
         }
+        self.settle(SETTLED);
         let end = d.chars[last].end + d.dit as usize;
         self.before.extend(&power[..end]);
         self.drop_rows(end);
