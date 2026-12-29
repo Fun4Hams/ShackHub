@@ -1363,9 +1363,9 @@ const panels = (() => {
     const tell = (m) => decoders.get(id)?.send(m);
     const hz = el("input"), most = el("select"), boxes = {};
     Object.assign(hz, { type: "number", min: 200, max: 2900, step: 10, value: kept.hz ?? 1500, title: "Audio frequency to transmit on, in Hz" });
-    for (const n of [1, 2, 3, 4]) { const o = el("option", "", `${n} QSO${n > 1 ? "s at once" : ""}`); o.value = n; most.append(o); }
+    for (const n of [1, 2, 3, 4]) { const o = el("option", "", n > 1 ? `${n} QSOs at once, each −${Math.round(20 * Math.log10(n))} dB` : "1 QSO, full power"); o.value = n; most.append(o); }
     most.value = kept.most ?? 1;
-    most.title = "Each QSO is a signal of its own. They share the power: two at once are 6 dB weaker each";
+    most.title = "Each QSO is a signal of its own. They share the power: with 100 W, two at once have 25 W each, and four have 6 W. Weak stations then hear you no longer";
     const own = el("label", "", "TX"), cq = btn("Call CQ", "Calls CQ until someone answers, at most 10 times", () => { settings(); tell({ t: "cq" }); });
     own.append(hz, "Hz");
     const free = btn("Free", "Look for a free frequency", () => { hz.value = quiet(); settings(); });
