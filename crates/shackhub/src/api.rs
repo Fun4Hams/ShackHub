@@ -1825,18 +1825,29 @@ async fn ft8_session(
     };
     let dial = format!("radio.{endpoint}.rx{}.vfo.a.freq", receiver + 1);
     let state = api.ask(ApiRequest::GetState).await.unwrap_or_default();
+    // The radio transmits on its first receiver's frequency.
+    let operator = (receiver == 0).then(|| api.ft8_tx.of(&endpoint, || ft8_env(&api, &endpoint)));
     let watch = |state: &BTreeMap<String, Value>| {
         let hz = match state.get(&dial) {
             Some(Value::Number(hz)) => Some(*hz),
             _ => None,
         };
         let mine = station(&api).map(|s| s.call).unwrap_or_default();
+        let qso = operator.as_ref().map(|o| o.status());
+        let us = crate::ft8_stream::Us {
+            mine,
+            partner: Box::new(move || {
+                let s = qso.as_ref()?.borrow();
+                let mut calls = s.qsos.iter().map(|q| &q.call);
+                calls.find(|c| !c.is_empty()).cloned()
+            }),
+        };
         crate::ft8_stream::watch(
             &api.ft8,
             &api.sounds,
             &source,
             mode,
-            &mine,
+            us,
             crate::ft8_stream::Dial::new(dial.clone(), hz, api.hub.tuned().subscribe()),
             {
                 let (psk, radio) = (api.psk.clone(), endpoint.clone());
@@ -1846,8 +1857,6 @@ async fn ft8_session(
     };
     let mut watching = watch(&state);
     watching.says.mark_changed();
-    // The radio transmits on its first receiver's frequency.
-    let operator = (receiver == 0).then(|| api.ft8_tx.of(&endpoint, || ft8_env(&api, &endpoint)));
     let mut qso = operator.as_ref().map(|o| o.status());
     if let Some(q) = &mut qso {
         q.mark_changed();
