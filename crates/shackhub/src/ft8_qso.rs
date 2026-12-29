@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use shackhub_core::config::Station;
 use shackhub_core::engine::band_of;
 use shackhub_core::ft8::Mode;
-use shackhub_core::ft8_qso::{callers, Contact, Qso};
+use shackhub_core::ft8_qso::{callers, is_report, Contact, Qso};
 use shackhub_core::qso::NewQso;
 use shackhub_core::state::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -39,6 +39,8 @@ const PRESENT: Duration = Duration::from_secs(7);
 const WATCHDOG_MS: f64 = 30.0 * 60_000.0;
 /// A station that did not answer is left alone for so long.
 const REST_MS: f64 = 10.0 * 60_000.0;
+/// So many periods ago a station called that still gets an answer.
+const CALLED: i64 = 4;
 const NO_LOG: &str = "no logbook is set up for this radio, see Devices";
 /// PTT stays on after the last tone, for sound still on its way.
 const TAIL_MS: f64 = 150.0;
@@ -90,6 +92,11 @@ pub enum Command {
     Cq,
     /// New settings; also a sign that someone is there.
     Set {
+        set: Settings,
+    },
+    /// The settings of a page that just opened, for what it starts later.
+    /// They change nothing that runs: another page may have started it.
+    Open {
         set: Settings,
     },
     /// Give up one station.
@@ -354,6 +361,7 @@ impl Operator {
                 }
                 return;
             }
+            Command::Open { .. } => return,
             Command::Halt => {
                 self.halt();
                 c
@@ -396,7 +404,12 @@ impl Operator {
             op: self.clone(),
             me,
             mode: s.mode,
-            set: s.settings,
+            // What is automatic comes with the command: then it begins at once.
+            set: Settings {
+                auto_cq: false,
+                auto_call: false,
+                ..s.settings
+            },
             late: s.late,
             last: s.last,
             qsos: Vec::new(),
@@ -407,6 +420,9 @@ impl Operator {
             missing: 0,
             first: true,
             resting: HashMap::new(),
+            dropped: HashSet::new(),
+            ended: Vec::new(),
+            callers: Vec::new(),
             playing: None,
         };
         tokio::spawn(run.run(commands, s.decodes, self.env.halts.subscribe()));
@@ -540,6 +556,12 @@ struct Run {
     first: bool,
     /// Stations that did not answer, until when.
     resting: HashMap<String, f64>,
+    /// Stations the operator gave up.
+    dropped: HashSet<String>,
+    /// QSOs that are over, and since when. Some go on later.
+    ended: Vec<(Qso, f64)>,
+    /// Stations that called while there was no room, and in which period.
+    callers: Vec<(Decode, i64)>,
     playing: Option<OnAir>,
     /// When the operator last did something.
     touched: f64,
@@ -586,6 +608,8 @@ impl Run {
             };
             if let Err(why) = r {
                 self.stop();
+                let _ =
+                    (self.op.env.events).send(Event::Log(format!("{}: {why}", name(self.mode))));
                 self.op.says(why);
                 break;
             }
@@ -682,14 +706,27 @@ impl Run {
             Command::Set { set } => {
                 let calls = set.auto_call && !self.set.auto_call;
                 let begins = calls || (set.auto_cq && !self.set.auto_cq);
+                for (text, was, is) in [
+                    ("Auto CQ", self.set.auto_cq, set.auto_cq),
+                    ("Auto call", self.set.auto_call, set.auto_call),
+                ] {
+                    if was != is {
+                        let what = if is { "on" } else { "off" };
+                        let text = format!("{}: {text} switched {what}", name(self.mode));
+                        let _ = self.op.env.events.send(Event::Log(text));
+                    }
+                }
                 self.set = set;
-                if let (true, Some(d)) = (begins, self.last.take()) {
+                let last = self.last.take();
+                let old = (self.now)() - 2.5 * self.mode.period_ms() as f64;
+                if let Some(d) = last.filter(|d| begins && d.start as f64 > old) {
                     self.start_more(&d).await;
                 }
             }
             Command::Drop { call } => {
                 let at = self.touched + REST_MS;
                 self.resting.insert(call.clone(), at);
+                self.dropped.insert(call.clone());
                 self.qsos.retain(|a| a.qso.his() != call);
                 if self.qsos.is_empty() {
                     self.quiet();
@@ -747,10 +784,14 @@ impl Run {
                     return Ok(());
                 }
                 self.resting.remove(q.his());
+                self.dropped.remove(q.his());
                 self.op.says("");
                 self.add(q);
             }
-            Command::Log { .. } | Command::Forget { .. } | Command::Level { .. } => {}
+            Command::Open { .. }
+            | Command::Log { .. }
+            | Command::Forget { .. }
+            | Command::Level { .. } => {}
         }
         Ok(())
     }
@@ -797,25 +838,30 @@ impl Run {
             self.late.pop_front();
         }
         let index = d.start.div_euclid(self.mode.period_ms());
-        if !self.qsos.is_empty() && self.odd == Some(index.rem_euclid(2)) {
-            return; // one of ours
+        // One of ours, also if the QSO is over: whoever answers is heard in
+        // the next one.
+        let ours = !self.qsos.is_empty() && self.odd == Some(index.rem_euclid(2));
+        if ours || self.slot == index {
+            return;
         }
         self.heard = index;
         self.missing = 0;
         let taken: Vec<String> = self.qsos.iter().map(|a| a.qso.his().into()).collect();
-        let was_cq = taken.iter().any(|c| c.is_empty()) || self.set.auto_cq;
+        let open = taken.iter().any(|c| c.is_empty()) || self.set.auto_cq || self.set.auto_call;
         for a in &mut self.qsos {
             // Another QSO of ours has them.
             let mine = |x: &&Decode| {
                 let from = x.heard.call.as_deref().unwrap_or("");
-                !a.qso.his().is_empty() || !taken.iter().any(|t| t == from)
+                !a.qso.his().is_empty()
+                    || !taken.iter().any(|t| t == from) && !self.dropped.contains(from)
             };
             let heard: Vec<_> = d.list.iter().filter(mine).map(plain).collect();
             a.qso.hear(heard.into_iter(), d.start);
         }
         self.tidy();
-        if was_cq {
+        if open {
             self.others_who_call(d);
+            self.tidy();
         }
         self.start_more(d).await;
         self.last = Some(d.clone());
@@ -826,6 +872,7 @@ impl Run {
         let now = (self.now)();
         let mut done = Vec::new();
         let mut says = None;
+        let mut ended = Vec::new();
         self.qsos.retain_mut(|a| {
             if let Some(c) = a.qso.take_contact() {
                 done.push((c, a.hz));
@@ -839,8 +886,13 @@ impl Run {
                 }
                 says = Some(why);
             }
+            if !a.qso.his().is_empty() {
+                ended.push((std::mem::replace(&mut a.qso, Qso::cq(&self.me)), now));
+            }
             false
         });
+        self.ended.retain(|(_, at)| now - at < REST_MS);
+        self.ended.extend(ended);
         if let Some(why) = says {
             self.op.says(why);
         }
@@ -886,32 +938,73 @@ impl Run {
         }
     }
 
-    /// With more QSOs at once, a CQ takes everyone who answers.
+    /// Whoever calls us gets an answer: now, or as soon as there is room.
     fn others_who_call(&mut self, d: &Decodes) {
-        let me = self.me.call.clone();
-        let mut calls: Vec<&Decode> = d
+        let index = d.start.div_euclid(self.mode.period_ms());
+        let mut calls: Vec<(Decode, i64)> = d
             .list
             .iter()
-            .filter(|x| x.heard.to.as_deref() == Some(&me))
+            .filter(|x| x.heard.to.as_deref() == Some(&self.me.call))
+            .map(|x| (x.clone(), index))
             .collect();
-        calls.sort_by_key(|x| -x.snr);
-        for x in calls {
-            // A report we did not wait for is from a QSO that is over.
-            let fresh = x.heard.grid.is_some() || x.text.split_whitespace().count() == 2;
-            if !self.room() || !fresh {
-                continue;
-            }
-            let Ok(q) = Qso::answer(&self.me, &x.text, x.snr, d.start) else {
-                continue;
-            };
-            let new = self.qsos.iter().all(|a| a.qso.his() != q.his());
-            if new && carries(self.mode, &self.me, q.his()) {
-                if self.qsos.is_empty() {
-                    self.odd = Some(self.after(d));
-                }
-                self.add(q);
+        calls.sort_by_key(|(x, _)| -x.snr);
+        // Then those who called shortly before, unless they do something else
+        // now. They must listen when we send.
+        for (x, i) in std::mem::take(&mut self.callers) {
+            let from = |y: &Decode| y.heard.call == x.heard.call;
+            if index - i <= CALLED && (index - i) % 2 == 0 && !d.list.iter().any(from) {
+                calls.push((x, i));
             }
         }
+        for (x, i) in calls {
+            let Some(his) = x.heard.call.clone() else {
+                continue;
+            };
+            if self.dropped.contains(&his)
+                || self.qsos.iter().any(|a| a.qso.his() == his)
+                || !carries(self.mode, &self.me, &his)
+            {
+                continue;
+            }
+            let at = i * self.mode.period_ms();
+            let before = self.ended.iter().rposition(|(q, _)| q.his() == his);
+            let first = x.heard.grid.is_some() || x.text.split_whitespace().count() == 2;
+            // Another report after a QSO that is over starts no new one.
+            let first = first || is_report(&x.text) && !self.worked_now(&his, d);
+            if before.is_none() && !first {
+                continue;
+            }
+            // A CQ gives way.
+            let real = self.qsos.iter().filter(|a| !a.qso.his().is_empty()).count();
+            if real >= self.most() {
+                self.callers.push((x, i));
+                continue;
+            }
+            let old = before.and_then(|b| {
+                let q = &mut self.ended[b].0;
+                q.resume(&x.text, x.snr, at).then(|| self.ended.remove(b).0)
+            });
+            let new = || {
+                first
+                    .then(|| Qso::answer(&self.me, &x.text, x.snr, at).ok())
+                    .flatten()
+            };
+            let Some(q) = old.or_else(new) else { continue };
+            if !self.room() {
+                self.qsos.retain(|a| !a.qso.his().is_empty());
+            }
+            if self.qsos.is_empty() {
+                self.odd = Some(self.after(d));
+            }
+            self.add(q);
+        }
+    }
+
+    /// Whether there was a QSO since ShackHub started.
+    fn worked_now(&self, call: &str, d: &Decodes) -> bool {
+        let band = band_of(d.dial.or(self.dial).unwrap_or(0.0)).to_string();
+        let key = (call.to_string(), band, self.mode);
+        self.op.worked.lock().unwrap().contains(&key)
     }
 
     /// The periods after this one.
@@ -939,6 +1032,7 @@ impl Run {
                 let Ok(q) = Qso::answer(&self.me, text, snr, d.start) else {
                     continue;
                 };
+                let q = q.automatic();
                 if !self.room() {
                     self.qsos.retain(|a| !a.qso.his().is_empty());
                 }
@@ -1541,6 +1635,81 @@ mod tests {
         w.at(125 * 15_000).await;
         assert!(w.says().contains("30 minutes"), "{}", w.says());
         assert!(!w.op.status.borrow().active);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_page_changes_nothing_that_runs() {
+        let w = world();
+        let set = Settings {
+            auto_cq: true,
+            ..settings()
+        };
+        w.at(1_000).await;
+        w.command(Command::Set { set: set.clone() }, set).await;
+        w.period(0, &[]).await;
+        assert_eq!(w.on_air(1).await, ["CQ DL1ABC JN58"]);
+        let open = Command::Open { set: settings() };
+        w.command(open, settings()).await;
+        w.period(2, &[]).await;
+        assert_eq!(w.on_air(3).await, ["CQ DL1ABC JN58"]);
+        assert!(w.op.status.borrow().auto_cq);
+        // Switched off, on whichever page: the CQ under way goes on.
+        w.command(Command::Set { set: settings() }, settings())
+            .await;
+        w.at(3 * 15_000 + 8_000).await;
+        assert!(!w.op.status.borrow().auto_cq);
+        assert!(w.op.status.borrow().active);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_answers_and_a_pause_after_each_qso() {
+        let w = world();
+        let set = Settings {
+            auto_cq: true,
+            auto_call: true,
+            ..settings()
+        };
+        w.at(1_000).await;
+        w.command(Command::Set { set: set.clone() }, set.clone())
+            .await;
+        w.period(0, &["CQ K1XYZ FN42"]).await;
+        assert_eq!(w.on_air(1).await, ["K1XYZ DL1ABC JN58"]);
+        // It takes someone else first.
+        w.period(2, &["F5BB K1XYZ -03", "CQ G4AAA IO91"]).await;
+        assert_eq!(w.on_air(3).await, ["G4AAA DL1ABC JN58"]);
+        // There is no room for it yet.
+        let both = ["DL1ABC G4AAA -01", "DL1ABC K1XYZ -12"];
+        w.period(4, &both).await;
+        assert_eq!(w.on_air(5).await, ["G4AAA DL1ABC R-08"]);
+        w.period(6, &["DL1ABC G4AAA RR73"]).await;
+        assert_eq!(w.on_air(7).await, ["G4AAA DL1ABC 73"]);
+        // What is heard while we send tells nothing.
+        w.period(7, &[]).await;
+        assert!(w.on_air(8).await.is_empty());
+        // Now it gets its answer, though it was not heard again.
+        w.period(8, &[]).await;
+        assert_eq!(w.on_air(9).await, ["K1XYZ DL1ABC R-08"]);
+        w.period(10, &["DL1ABC K1XYZ RR73"]).await;
+        assert_eq!(w.on_air(11).await, ["K1XYZ DL1ABC 73"]);
+        assert_eq!(w.op.status.borrow().done.len(), 2);
+        // A report instead of a locator, from someone new.
+        w.period(12, &["DL1ABC W1AW -05"]).await;
+        assert_eq!(w.on_air(13).await, ["W1AW DL1ABC R-08"]);
+        // Given up by the operator: it stays so.
+        let drop = Command::Drop {
+            call: "W1AW".into(),
+        };
+        w.command(drop, set).await;
+        w.period(14, &["DL1ABC W1AW -05"]).await;
+        assert_eq!(w.on_air(15).await, ["CQ DL1ABC JN58"]);
+        // Nobody else hears the one that is called: three times are enough.
+        w.period(16, &["CQ F5BB JN18"]).await;
+        assert_eq!(w.on_air(17).await, ["F5BB DL1ABC JN58"]);
+        w.period(18, &[]).await;
+        w.period(20, &[]).await;
+        assert_eq!(w.on_air(21).await, ["F5BB DL1ABC JN58"]);
+        w.period(22, &[]).await;
+        assert_eq!(w.on_air(23).await, ["CQ DL1ABC JN58"]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -16,6 +16,11 @@ use serde::{Deserialize, Serialize};
 pub const CQ_CALLS: u32 = 10;
 /// So often any other message is repeated.
 pub const CALLS: u32 = 6;
+/// So many periods in a row without a sign of a station called
+/// automatically: it is gone, and there are others.
+const SILENT: u32 = 3;
+/// So often a QSO is taken up again after it was given up.
+const AGAIN: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
@@ -90,6 +95,12 @@ pub struct Qso {
     tries: u32,
     /// Whether the other station has answered us.
     answered: bool,
+    /// Periods in a row in which it was not heard at all.
+    silent: u32,
+    /// Nobody chose this station: do not wait long for it.
+    automatic: bool,
+    /// How often it was taken up again.
+    again: u32,
     began: Option<i64>,
     contact: Option<Contact>,
     /// Why there is nothing more to send. Empty after a complete QSO.
@@ -107,6 +118,9 @@ impl Qso {
             step,
             tries: 0,
             answered: false,
+            silent: 0,
+            automatic: false,
+            again: 0,
             began: None,
             contact: None,
             over: None,
@@ -142,6 +156,34 @@ impl Qso {
             }
         }
         Ok(q)
+    }
+
+    /// Call it only as long as it is heard.
+    pub fn automatic(mut self) -> Self {
+        self.automatic = true;
+        self
+    }
+
+    /// Go on with a QSO that was given up, if `text` to us does. A station
+    /// often answers only when it is done with others.
+    pub fn resume(&mut self, text: &str, snr: i32, at: i64) -> bool {
+        use Step::*;
+        let fits = match said(text) {
+            Said::Call => matches!(self.step, Grid | Report),
+            Said::Report(_) => matches!(self.step, Grid | Report | RogerReport),
+            // Also when it did not hear our RR73.
+            Said::Roger(_) => matches!(self.step, Report | RogerBye),
+            Said::RogerBye | Said::Bye => self.step == RogerReport,
+            Said::Other => false,
+        };
+        if !fits || self.again >= AGAIN {
+            return false;
+        }
+        self.again += 1;
+        self.over = None;
+        self.tries = 0;
+        self.hear(std::iter::once((text, snr)), at);
+        true
     }
 
     /// The other station, once there is one.
@@ -227,12 +269,14 @@ impl Qso {
             .filter(|(_, _, h)| from_him(h))
             .max_by_key(|(_, _, h)| to_me(h))
         else {
+            self.silent += 1;
             // No repetition: the RR73 was heard.
             if self.step == Step::RogerBye && self.tries > 0 {
                 self.over = Some(String::new());
             }
             return;
         };
+        self.silent = 0;
         if !to_me(h) {
             let busy = !matches!(said(text), Said::RogerBye | Said::Bye);
             if let (false, Some(to), true) = (self.answered, &h.to, busy) {
@@ -281,6 +325,10 @@ impl Qso {
         if let Some(why) = &self.over {
             return Err(why.clone());
         }
+        let waits = self.automatic && self.step == Step::Grid;
+        if waits && self.silent >= SILENT {
+            return Err(format!("{} is not heard any more", self.his));
+        }
         if self.tries >= self.limit() {
             return Err(match self.step {
                 Step::Cq => "Nobody answered the CQ".into(),
@@ -324,6 +372,11 @@ impl Qso {
             }
         }
     }
+}
+
+/// Whether a message to us starts a QSO with a report, without a locator.
+pub fn is_report(text: &str) -> bool {
+    matches!(said(text), Said::Report(_))
 }
 
 /// Stations that call CQ and may be answered without asking the operator,
@@ -463,6 +516,49 @@ mod tests {
         for bad in ["TNX BOB 73 GL", "CQ DL1ABC JN58", "MR1SQV 0F1ZYI/P CE14"] {
             assert!(Qso::answer(&me(), bad, 0, 0).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_station_called_automatically_must_be_heard() {
+        let mut q = Qso::answer(&me(), "CQ K1XYZ FN42", 0, 0)
+            .unwrap()
+            .automatic();
+        step(&mut q, &[], 0);
+        step(&mut q, &[], 0);
+        // It is heard again: that counts from the start.
+        step(&mut q, &[("CQ K1XYZ FN42", 0)], 0);
+        step(&mut q, &[], 0);
+        assert_eq!(step(&mut q, &[], 0), "K1XYZ DL1ABC JN58");
+        assert_eq!(step(&mut q, &[], 0), "over: K1XYZ is not heard any more");
+        // It was: now it answers.
+        assert!(q.resume("DL1ABC K1XYZ -12", -7, 0));
+        assert_eq!(q.message().unwrap()[0], "K1XYZ DL1ABC R-07");
+    }
+
+    #[test]
+    fn goes_on_where_it_was_given_up() {
+        // It was with someone else first.
+        let mut q = Qso::answer(&me(), "CQ K1XYZ FN42", -3, 0).unwrap();
+        step(&mut q, &[], 0);
+        step(&mut q, &[("G4AAA K1XYZ -03", 0)], 0);
+        assert!(q.message().is_err());
+        assert!(!q.resume("DL1ABC K1XYZ RR73", -7, 0));
+        assert!(q.resume("DL1ABC K1XYZ -12", -7, 0));
+        assert_eq!(step(&mut q, &[], 0), "K1XYZ DL1ABC R-07");
+        // Our RR73 was not heard. The QSO counts once.
+        let mut q = Qso::answer(&me(), "DL1ABC K1XYZ FN42", -3, 0).unwrap();
+        step(&mut q, &[], 0);
+        step(&mut q, &[("DL1ABC K1XYZ R-12", 0)], 0);
+        assert!(q.take_contact().is_some());
+        assert_eq!(step(&mut q, &[], 0), "over: ");
+        for _ in 0..AGAIN {
+            assert!(q.resume("DL1ABC K1XYZ R-12", 0, 0));
+            assert_eq!(step(&mut q, &[], 0), "K1XYZ DL1ABC RR73");
+            assert_eq!(q.take_contact(), None);
+            assert_eq!(step(&mut q, &[], 0), "over: ");
+        }
+        // Not forever.
+        assert!(!q.resume("DL1ABC K1XYZ R-12", 0, 0));
     }
 
     #[test]
