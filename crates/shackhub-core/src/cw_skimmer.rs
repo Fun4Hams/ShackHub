@@ -433,6 +433,8 @@ impl Skimmer for CwSkimmer {
 
 /// How much a word looks like a callsign, also one of a station on the move.
 fn call(word: &str) -> Guess {
+    // The next character is unreadable, but this one is whole.
+    let word = word.strip_suffix('*').unwrap_or(word);
     let call = match word.split_once('/') {
         None => word,
         Some((call, "P" | "M" | "A" | "MM" | "QRP")) => call,
@@ -442,10 +444,11 @@ fn call(word: &str) -> Guess {
     // `TU 5NN` and a report without a gap.
     if call.starts_with("TU5N") || call.ends_with("5NN") {
         Guess::No
-    } else if usual(call) {
+    } else if usual(call) && !call.ends_with("5N") {
         Guess::Yes
     } else if plausible(call) {
-        // `YO0YOTA`, or `DL1ABC` and a letter of the next word.
+        // `YO0YOTA`, or `DL1ABC` and a letter of the next word. `I5N` is mostly
+        // a part of 5NN.
         Guess::Maybe
     } else {
         Guess::No
