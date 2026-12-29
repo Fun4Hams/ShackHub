@@ -151,13 +151,35 @@ fn levels(power: &[f32]) -> Vec<f32> {
     (0..power.len()).map(|i| level[i / step]).collect()
 }
 
+/// Makes the levels follow quick fading: one of the tones is always on, so
+/// both together tell how strong the signal is just now.
+fn follow(power: [&[f32]; 2], level: &mut [Vec<f32>; 2]) {
+    /// Rows on each side: a bit at least, as it gets weak from one to the next.
+    const AROUND: usize = 6;
+    let n = power[0].len();
+    // Summed up, to take averages quickly.
+    let mut sum = Vec::with_capacity(n + 1);
+    sum.push(0.0f64);
+    for i in 0..n {
+        let part = |k: usize| (power[k][i] / level[k][i].max(1.0)) as f64;
+        sum.push(sum[i] + part(0) + part(1));
+    }
+    for i in 0..n {
+        let (from, to) = (i.saturating_sub(AROUND), (i + AROUND + 1).min(n));
+        let now = ((sum[to] - sum[from]) / (to - from) as f64) as f32;
+        for l in level.iter_mut() {
+            l[i] *= now.min(1.0);
+        }
+    }
+}
+
 /// How much each row speaks for the tone, against noise.
-fn evidence(power: &[f32]) -> Vec<f32> {
+fn evidence(power: &[f32], level: &[f32]) -> Vec<f32> {
     /// Stronger signals need not match the model any better.
     const MOST: f32 = 16.0;
     let mut out: Vec<f32> = power
         .iter()
-        .zip(levels(power))
+        .zip(level)
         .map(|(p, level)| {
             let s = (level - 1.0).max(3.0);
             let less = (MOST / s).min(1.0);
@@ -188,7 +210,10 @@ pub fn decode(mark: &[f32], space: &[f32]) -> (Vec<Code>, f32) {
     }
     let less = |w: Way, cost: f32| (w.0 - cost, w.1);
     let n = mark.len().min(space.len());
-    let (m, s) = (evidence(&mark[..n]), evidence(&space[..n]));
+    let (mark, space) = (&mark[..n], &space[..n]);
+    let mut level = [levels(mark), levels(space)];
+    follow([mark, space], &mut level);
+    let (m, s) = (evidence(mark, &level[0]), evidence(space, &level[1]));
     // Each code, and the one before it.
     let mut codes: Vec<(Code, Option<usize>)> = Vec::new();
     // A character has just ended, nobody sends, or only the upper tone.
@@ -475,6 +500,31 @@ mod tests {
         for hz in [1600.0, 1800.0, 2620.0, 2820.0] {
             assert!(power(hz) < mark * 1e-4, "{hz}: {}", power(hz) / mark);
         }
+    }
+
+    #[test]
+    fn quick_fading_loses_nothing() {
+        let text = "CQ TEST DL1ABC DL1ABC CQ OK2XYZ 599 123 123 OK2XYZ";
+        let bits = keyed(text);
+        // Strong, and twice a second for a moment 16 dB weaker.
+        let row = |on: bool| {
+            let quiet = std::iter::repeat_n(0.7, 31);
+            let sent = bits.iter().flat_map(|b| [*b == on; 3]).enumerate();
+            let sent = sent.map(|(i, on)| {
+                let turn = std::f32::consts::TAU * i as f32 / 68.0;
+                let dip = 16.0 * (0.5 + 0.5 * turn.cos()).powi(3);
+                if on {
+                    300.0 * 10f32.powf(-dip / 10.0)
+                } else {
+                    0.7
+                }
+            });
+            quiet.clone().chain(sent).chain(quiet).collect::<Vec<f32>>()
+        };
+        let mut r = Reader::default();
+        let (codes, _) = decode(&row(true), &row(false));
+        let got: String = codes.iter().filter_map(|c| r.read(c.bits)).collect();
+        assert_eq!(got, text);
     }
 
     #[test]
