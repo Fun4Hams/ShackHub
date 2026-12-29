@@ -673,6 +673,20 @@ location /shackhub/ {
 }
 ```
 
+Apache 2.4.47 or newer, with the modules `proxy`, `proxy_http` and `proxy_wstunnel`
+(`a2enmod` turns them on), in the `<VirtualHost>` of your HTTPS site:
+
+```apache
+# This holds for the whole site: check other proxies in it.
+ProxyPreserveHost On
+RedirectMatch ^/shackhub$ /shackhub/
+ProxyPass        /shackhub/ http://127.0.0.1:8737/ upgrade=websocket timeout=3600
+ProxyPassReverse /shackhub/ http://127.0.0.1:8737/
+```
+
+If ShackHub has a name of its own, such as `shackhub.example.org`, write `/` instead of
+`/shackhub/` and leave out the `RedirectMatch`.
+
 Caddy: `handle_path /shackhub/* { reverse_proxy 127.0.0.1:8737 }`. Keep
 ShackHub on `127.0.0.1` then, so only the proxy reaches it, and add accounts:
 the proxy makes the UI reachable from wherever the proxy is.
