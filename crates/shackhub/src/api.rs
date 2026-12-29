@@ -1952,7 +1952,7 @@ async fn ft8_session(
                         }
                         continue;
                     }
-                    if let Command::Set { set } = &c {
+                    if let Command::Set { set } | Command::Open { set } = &c {
                         settings = set.clone();
                     }
                     let state = api.ask(ApiRequest::GetState).await.unwrap_or_default();

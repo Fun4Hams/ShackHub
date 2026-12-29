@@ -1088,8 +1088,11 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
 - **Auto CQ** calls CQ again after each QSO, and **Auto call** answers CQ calls, the
   strongest first. It leaves out stations worked on this band in this mode (as Wavelog
   and ShackHub know them), those that did not answer in the last 10 minutes, and
-  calls such as `CQ DX`. Both are off when a page is opened, and stop 30 minutes after
-  you last did something in the panel. You are responsible for what your station
+  calls such as `CQ DX`. It gives up a station that is not heard any more after three
+  calls. Who answers late, after ShackHub gave up, or while you work someone else still
+  gets an answer. Both switches are off after a start of ShackHub, and stop 30 minutes
+  after you last did something in the panel. Other pages may be opened, reloaded or
+  closed meanwhile, as long as one that may transmit stays open. You are responsible for what your station
   sends: check what your licence says about automatic operation, and stay at the
   radio.
 

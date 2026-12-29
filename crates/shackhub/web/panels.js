@@ -1445,14 +1445,14 @@ const panels = (() => {
       drawHeard();
     }
     const target = () => rx()?.[2] === "1" && ctx.enabled && app.me?.tx !== false && app.me?.role !== "viewer";
-    function settings() {
+    function settings(t = "set") {
       kept.hz = Math.min(2900, Math.max(200, Math.round(+hz.value) || 1500));
       kept.most = +most.value;
       ft8Kept.set(key, kept);
-      tell({ t: "set", set: { hz: kept.hz, most: kept.most, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(rx()?.[1] ?? "") } });
+      tell({ t, set: { hz: kept.hz, most: kept.most, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(rx()?.[1] ?? "") } });
     }
     hz.addEventListener("change", () => { settings(); hz.value = kept.hz; });
-    most.addEventListener("change", settings);
+    most.addEventListener("change", () => settings());
     // The middle of the widest gap between what was heard last.
     function quiet() {
       const last = heard.rows.at(-1)?.start ?? 0, used = heard.rows.filter((r) => !r.sent && last - r.start < 60000).map((r) => r.hz);
@@ -1783,9 +1783,9 @@ const panels = (() => {
       el: e,
       fresh() { fill(); draw(); },
       opened() {
-        // A new connection knows no settings. What runs keeps its own.
-        const q = decoders.get(id)?.qso;
-        if (!q?.active && target()) loadPlaces(rx()?.[1] ?? "").then(settings);
+        // A new connection knows no settings. What runs keeps its own: this
+        // page or another one may have started it.
+        if (target()) loadPlaces(rx()?.[1] ?? "").then(() => settings("open"));
       },
       changed: draw,
       show() { decoders.get(id)?.check(); draw(); },
