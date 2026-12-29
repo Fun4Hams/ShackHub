@@ -33,6 +33,11 @@ const TEXT: usize = 15;
 /// Seconds that an unreadable signal stays in the list: there are moments in
 /// which nothing is found in it.
 const STAYS: f64 = 20.0;
+/// The tones of an unreadable signal must both be so strong, in multiples of
+/// the noise, and differ by no more than this: a CW station has only one tone,
+/// and beside it are its clicks.
+const THERE: f32 = 4.0;
+const ALIKE: f32 = 8.0;
 /// Shifts that are noticed: 200 and 450 Hz are close enough to these.
 const NOTICED: [f64; 3] = [SHIFT, 425.0, 850.0];
 
@@ -78,6 +83,8 @@ struct Track {
     sense: Sense,
     talk: Talk,
     snr: f32,
+    /// How strong each tone was lately while it was on, the lower first.
+    tones: [f32; 2],
     /// How well it was read lately.
     good: f32,
     /// There is news in `talk`.
@@ -265,7 +272,7 @@ impl RttySkimmer {
                 let text = t.talk.text.trim();
                 let sure = text.chars().filter(|c| !matches!(c, '*' | ' ')).count();
                 let unsure = text.matches('*').count();
-                let unreadable = match t.sense.text() {
+                let unreadable = match t.is_text() {
                     _ if t.swapped.is_none() || t.wrong => continue,
                     Some(true) if sure >= TEXT && unsure * 5 <= sure => false,
                     Some(false) => true,
@@ -329,10 +336,14 @@ impl RttySkimmer {
             }
             t.talk.shorten(ALONG);
         }
-        let known = |t: &&Track| t.swapped.is_some() && !t.talk.text.trim().is_empty();
+        // CW is no text here, and nothing unreadable either.
+        let known = |t: &&Track| {
+            let cw = t.sense.text() == Some(false) && t.is_text().is_none();
+            t.swapped.is_some() && !cw && !t.talk.text.trim().is_empty()
+        };
         let best = r.tracks.iter().filter(known);
         if let Some(t) = best.max_by(|a, b| a.snr.total_cmp(&b.snr)) {
-            let unreadable = t.sense.text() == Some(false);
+            let unreadable = t.is_text() == Some(false);
             self.reading = Reading {
                 text: if unreadable {
                     String::new()
@@ -577,6 +588,7 @@ impl Reads {
                 sense: Sense::default(),
                 talk: Talk::default(),
                 snr: 0.0,
+                tones: [0.0; 2],
                 good: 0.0,
                 new: false,
                 joined: false,
@@ -620,6 +632,14 @@ impl Track {
     /// is the mark, which is the lower one in the sound of a radio in LSB.
     fn reverse(&self, place: Option<Place>) -> bool {
         self.swapped == Some(!place.is_some_and(|p| p.lower))
+    }
+
+    /// Whether it is text. None if that is not known, or if it isn't RTTY at
+    /// all.
+    fn is_text(&self) -> Option<bool> {
+        let [a, b] = self.tones;
+        let both = a.min(b) > THERE && a.max(b) < ALIKE * a.min(b);
+        self.sense.text().filter(|text| *text || both)
     }
 
     /// Read on. True if there is something new.
@@ -680,6 +700,16 @@ impl Track {
             } else {
                 0.85 * self.good + 0.15 * sure
             };
+            for (tone, power) in self.tones.iter_mut().zip([low, high]) {
+                let mut power = power.clone();
+                let k = power.len() * 9 / 10;
+                let now = *power.select_nth_unstable_by(k, f32::total_cmp).1;
+                *tone = if *tone == 0.0 {
+                    now
+                } else {
+                    0.8 * *tone + 0.2 * now
+                };
+            }
             if good >= 6 {
                 let mut both: Vec<f32> = low.iter().zip(high).map(|(a, b)| a.max(*b)).collect();
                 let k = both.len() * 3 / 4;
@@ -714,6 +744,7 @@ impl Track {
         }
         if self.bad > 4 {
             self.swapped = None;
+            self.tones = [0.0; 2];
             self.sense = Sense::default();
         }
         let mut cut = codes.last().map_or(limit - long, |c| c.start + long - 2);
@@ -985,6 +1016,48 @@ mod tests {
                 }
                 assert!(k.stations().is_empty());
             }
+        }
+    }
+
+    /// CW is no RTTY, not even two stations at the distance of its tones.
+    #[test]
+    fn cw_is_no_rtty() {
+        let rate = 48_000;
+        let mut seed = 3;
+        let text = "CQ CQ DE DL1ABC DL1ABC PSE K UR RST 599 599 NAME IS PETER ".repeat(3);
+        for (all, snr) in [
+            (&[(0.0, 25.0f32)][..], 35.0f32),
+            (&[(0.0, 25.0)], 55.0),
+            (&[(0.0, 25.0), (170.0, 25.0)], 25.0),
+            (&[(0.0, 22.0), (170.0, 33.0)], 25.0),
+            (&[(0.0, 28.0), (170.0, 18.0), (340.0, 30.0)], 20.0),
+            (&[(0.0, 27.0), (40.0, 24.0)], 30.0),
+        ] {
+            let mut s: Vec<Complex32> = (0..rate * 50)
+                .map(|_| Complex32::new(noise(&mut seed), noise(&mut seed)) * 0.001)
+                .collect();
+            let a = (2e-6 * 500.0 / rate as f32 * 10f32.powf(snr / 10.0)).sqrt();
+            for (off, wpm) in all {
+                let dit = 1.2 / wpm * rate as f32;
+                for (x, y) in crate::cw::keyed(&text, || 0.05 * noise(&mut seed)) {
+                    let (x, y) = ((x * dit) as usize, (y * dit) as usize);
+                    let edge = 0.004 * rate as f32;
+                    for i in x..y.min(s.len()) {
+                        let ramp = ((i - x).min(y - i) as f32 / edge).min(1.0);
+                        let p = std::f64::consts::TAU * (off - 1000.0) * i as f64 / rate as f64;
+                        s[i] += Complex32::from_polar(a * ramp, (p % std::f64::consts::TAU) as f32);
+                    }
+                }
+            }
+            let mut k = RttySkimmer::new(rate as u32, false, false);
+            k.tuned(7_024e3);
+            let mut seen = 0;
+            for c in s.chunks(rate) {
+                k.push(c.to_vec(), 7_025e3);
+                seen += k.unnamed().len();
+            }
+            println!("{all:?} {snr} dB: {seen}");
+            assert_eq!(seen, 0, "{all:?} {snr} dB: {:?}", k.unnamed());
         }
     }
 
