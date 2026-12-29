@@ -1373,7 +1373,7 @@ const panels = (() => {
     const send = el("div", "ft8-tools ft8-send"), now = el("div", "ft8-now"), logs = el("div", "ft8-done");
     const btn = (text, title, act) => { const b = el("button", "", text); b.type = "button"; b.title = title; b.addEventListener("click", () => { if (!editor) act(); }); return b; };
     const tell = (m) => decoders.get(id)?.send(m);
-    const hz = el("input"), most = el("select"), boxes = {};
+    const hz = el("input"), most = el("select"), alone = el("select"), boxes = {};
     Object.assign(hz, { type: "number", min: 200, max: 2900, step: 10, value: kept.hz ?? 1500, title: "Audio frequency to transmit on, in Hz" });
     for (const n of [1, 2, 3, 4]) { const o = el("option", "", n > 1 ? `${n} QSOs at once, each −${Math.round(20 * Math.log10(n))} dB` : "1 QSO, full power"); o.value = n; most.append(o); }
     most.value = kept.most ?? 1;
@@ -1381,6 +1381,9 @@ const panels = (() => {
     const own = el("label", "", "TX"), cq = btn("Call CQ", "Calls CQ until someone answers, at most 10 times", () => { settings(); tell({ t: "cq" }); });
     own.append(hz, "Hz");
     const free = btn("Free", "Look for a free frequency", () => { hz.value = quiet(); settings(); });
+    for (const [n, t] of [[30, "30 min"], [60, "1 hour"], [120, "2 hours"], [240, "4 hours"]]) alone.append(new Option(`Stop after ${t}`, n));
+    alone.value = kept.alone ?? 30;
+    alone.title = "Auto CQ and Auto call stop so long after you last did something here. Your licence may ask you to stay at the radio";
     const halt = btn("Halt TX", "Stops at once, and switches PTT off in any case", () => tell({ t: "halt" }));
     halt.classList.add("danger");
     // The automatic ones are never kept: they are off when the page opens.
@@ -1400,7 +1403,7 @@ const panels = (() => {
         settings();
       });
     }
-    send.append(own, free, cq, most, ...Object.values(boxes).map((b) => b.parentElement), halt);
+    send.append(own, free, cq, most, ...Object.values(boxes).map((b) => b.parentElement), alone, halt);
     // ------------------------------------------------ levels
     // What comes from the radio, on the scale of WSJT-X, and how loud the
     // sound for it is. The radio's own meters say whether that is right.
@@ -1448,11 +1451,12 @@ const panels = (() => {
     function settings(t = "set") {
       kept.hz = Math.min(2900, Math.max(200, Math.round(+hz.value) || 1500));
       kept.most = +most.value;
+      kept.alone = +alone.value;
       ft8Kept.set(key, kept);
-      tell({ t, set: { hz: kept.hz, most: kept.most, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(rx()?.[1] ?? "") } });
+      tell({ t, set: { hz: kept.hz, most: kept.most, alone: kept.alone, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(rx()?.[1] ?? "") } });
     }
     hz.addEventListener("change", () => { settings(); hz.value = kept.hz; });
-    most.addEventListener("change", () => settings());
+    for (const s of [most, alone]) s.addEventListener("change", () => settings());
     // The middle of the widest gap between what was heard last.
     function quiet() {
       const last = heard.rows.at(-1)?.start ?? 0, used = heard.rows.filter((r) => !r.sent && last - r.start < 60000).map((r) => r.hz);
@@ -1477,13 +1481,19 @@ const panels = (() => {
         boxes[k].checked = auto[k];
       }
       e.classList.toggle("sending", !!q?.sending.length);
+      // Red as long as anything may go out.
+      send.classList.toggle("on", !!q?.active || onAir());
       now.replaceChildren(...(q?.qsos || []).map((x) => {
         const row = el("div", q.sending.includes(x.text) ? "on" : ""), drop = btn("×", "Give up this station", () => tell({ t: "drop", call: x.call }));
         row.append(el("span", "", `${q.sending.includes(x.text) ? "Sending" : "Next"} · ${Math.round(x.hz)} Hz · ${Math.min(x.tries + 1, x.of)} of ${x.of}`), el("b", "", x.text));
         if (can) row.append(drop);
         return row;
       }));
-      if (q?.says) now.append(el("p", "", q.says));
+      if (q?.says) {
+        const p = el("p", !q.active && /^(Stopped|Halted|Not sent)/.test(q.says) ? "bad" : "", q.says);
+        if (q.said) p.prepend(el("small", "", new Date(q.said).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + " "));
+        now.append(p);
+      }
       logs.replaceChildren(...(q?.done || []).map((x) => {
         const row = el("div"), n = (v) => (v < 0 ? "−" : "+") + String(Math.abs(v)).padStart(2, "0");
         row.append(el("b", "", x.call), el("span", x.why ? "bad" : "", [x.grid, `sent ${n(x.sent)}, received ${n(x.rcvd)}`, x.busy ? "logging…" : x.why ? `not logged: ${x.why}` : "not logged yet"].filter(Boolean).join(" · ")));

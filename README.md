@@ -1091,7 +1091,9 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
   calls such as `CQ DX`. It gives up a station that is not heard any more after three
   calls. Who answers late, after ShackHub gave up, or while you work someone else still
   gets an answer. Both switches are off after a start of ShackHub, and stop 30 minutes
-  after you last did something in the panel. Other pages may be opened, reloaded or
+  after you last did something in the panel (**Stop after** offers up to 4 hours). The
+  panel then shows when and why it stopped. **Halt TX** is red as long as anything may
+  be sent. Other pages may be opened, reloaded or
   closed meanwhile, as long as one that may transmit stays open. You are responsible for what your station
   sends: check what your licence says about automatic operation, and stay at the
   radio.
