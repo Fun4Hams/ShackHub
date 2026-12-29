@@ -2,7 +2,7 @@
 //! Finds the RTTY stations in a radio's signal stream (TCI IQ) and who they
 //! are. `rtty.rs` reads the characters of each one.
 
-use crate::rtty::{self, Reader, Setup, BIT, FRAMES, SHIFT, SPEEDS};
+use crate::rtty::{self, Reader, Sense, Setup, BIT, FRAMES, SHIFT, SPEEDS};
 use crate::skimmer::{end, Band, Cut, Heard, Place, Reading, Skimmer, Station, Talk};
 use rustfft::num_complex::Complex32;
 
@@ -71,6 +71,8 @@ struct Track {
     /// Times in a row that nothing could be read.
     bad: u32,
     reader: Reader,
+    /// Whether it is text at all.
+    sense: Sense,
     talk: Talk,
     snr: f32,
     /// How well it was read lately.
@@ -194,7 +196,7 @@ impl RttySkimmer {
         let place = self.place;
         for r in &mut self.all {
             for t in &mut r.tracks {
-                if !std::mem::take(&mut t.new) || t.wrong {
+                if !std::mem::take(&mut t.new) || t.wrong || t.sense.text() == Some(false) {
                     continue;
                 }
                 t.talk.shorten(SHOWN);
@@ -216,6 +218,7 @@ impl RttySkimmer {
                             cq,
                             age: 0,
                             text: end(&t.talk.text, SHOWN).to_string(),
+                            unreadable: false,
                         };
                         self.heard.add(s, now);
                     }
@@ -241,8 +244,14 @@ impl RttySkimmer {
         let known = |t: &&Track| t.swapped.is_some() && !t.talk.text.trim().is_empty();
         let best = r.tracks.iter().filter(known);
         if let Some(t) = best.max_by(|a, b| a.snr.total_cmp(&b.snr)) {
+            let unreadable = t.sense.text() == Some(false);
             self.reading = Reading {
-                text: t.talk.text.clone(),
+                text: if unreadable {
+                    String::new()
+                } else {
+                    t.talk.text.clone()
+                },
+                unreadable,
                 wpm: None,
                 snr: t.db(&r.band),
                 reverse: Some(t.reverse(self.place)),
@@ -306,9 +315,12 @@ impl Skimmer for RttySkimmer {
                 let text = t.talk.text.trim();
                 let sure = text.chars().filter(|c| !matches!(c, '*' | ' ')).count();
                 let unsure = text.matches('*').count();
-                if t.swapped.is_none() || t.wrong || sure < TEXT || unsure * 5 > sure {
-                    continue;
-                }
+                let unreadable = match t.sense.text() {
+                    _ if t.swapped.is_none() || t.wrong => continue,
+                    Some(true) if sure >= TEXT && unsure * 5 <= sure => false,
+                    Some(false) => true,
+                    _ => continue,
+                };
                 let hz = self.place.map_or(t.mark(), |p| p.hz(t.mark()));
                 let snr = t.db(&r.band);
                 // Of a station in the list, or a strong one read beside it.
@@ -325,7 +337,12 @@ impl Skimmer for RttySkimmer {
                         snr,
                         cq: false,
                         age: t.gone + 2 * t.bad,
-                        text: end(text, SHOWN).to_string(),
+                        text: if unreadable {
+                            String::new()
+                        } else {
+                            end(text, SHOWN).to_string()
+                        },
+                        unreadable,
                     });
                 }
             }
@@ -335,6 +352,16 @@ impl Skimmer for RttySkimmer {
             let better = |o: &Station| o.snr > s.snr + 3 && (o.hz - s.hz).abs() < 500.0;
             !twice.iter().any(better)
         });
+        // The same signal is found several times if no shift fits.
+        all.sort_by_key(|s| (s.unreadable, -s.snr));
+        let mut kept: Vec<Station> = Vec::new();
+        for s in all {
+            let same = |o: &Station| (o.hz - s.hz).abs() < 900.0;
+            if !s.unreadable || !kept.iter().any(same) {
+                kept.push(s);
+            }
+        }
+        let mut all = kept;
         all.sort_by(|a, b| a.hz.total_cmp(&b.hz));
         all
     }
@@ -508,6 +535,7 @@ impl Reads {
                 swapped: None,
                 bad: 0,
                 reader: Reader::default(),
+                sense: Sense::default(),
                 talk: Talk::default(),
                 snr: 0.0,
                 good: 0.0,
@@ -619,6 +647,7 @@ impl Track {
                 self.snr = *both.select_nth_unstable_by(k, f32::total_cmp).1;
             }
             let mut last = 0;
+            let mut before = None;
             for c in if ended { &codes[..sent] } else { codes } {
                 // It was away for a moment.
                 if c.start > last + 3 * long {
@@ -628,8 +657,11 @@ impl Track {
                 last = c.start;
                 if c.sure < SURE {
                     self.talk.text.push('*');
+                    before = None;
                     continue;
                 }
+                self.sense.add(c, before);
+                before = Some(c);
                 match self.reader.read(c.bits) {
                     Some(' ') => self.talk.space(),
                     Some(x) => self.talk.text.push(x),
@@ -643,6 +675,7 @@ impl Track {
         }
         if self.bad > 4 {
             self.swapped = None;
+            self.sense = Sense::default();
         }
         let mut cut = codes.last().map_or(limit - long, |c| c.start + long - 2);
         if !ok && self.swapped.is_none() {
@@ -683,13 +716,23 @@ mod tests {
 
     /// A band with stations that repeat their text, around `center`.
     fn band(rate: u32, center: f64, seconds: usize, all: &[Sender]) -> Vec<Complex32> {
+        let all: Vec<_> = all.iter().map(|s| (s, rtty::keyed(&s.text))).collect();
+        band_of(rate, center, seconds, &all)
+    }
+
+    /// With any bits, each as long as half a bit.
+    fn band_of(
+        rate: u32,
+        center: f64,
+        seconds: usize,
+        all: &[(&Sender, Vec<bool>)],
+    ) -> Vec<Complex32> {
         let n = rate as usize * seconds;
         let mut seed = 77;
         let mut out: Vec<Complex32> = (0..n)
             .map(|_| Complex32::new(noise(&mut seed), noise(&mut seed)) * 0.001)
             .collect();
-        for (k, s) in all.iter().enumerate() {
-            let bits = rtty::keyed(&s.text);
+        for (k, (s, bits)) in all.iter().enumerate() {
             let half = rate as f64 / s.setup.speed() as f64 / 2.0;
             // Noise has 2e-6 over the whole rate.
             let a = (2e-6 * 500.0 / rate as f32 * 10f32.powf(s.snr / 10.0)).sqrt();
@@ -847,6 +890,62 @@ mod tests {
             }
             assert_eq!(k.stations().len(), found);
             assert_eq!(k.listens(), found > 0);
+        }
+    }
+
+    /// Encrypted signals sound like RTTY, and letters can be found in any bits.
+    #[test]
+    fn knows_what_is_no_text() {
+        let mut seed = 5;
+        let mut any = |n: usize| {
+            (0..n)
+                .map(|_| noise(&mut seed) > 0.0)
+                .collect::<Vec<bool>>()
+        };
+        let secret: Vec<bool> = any(50 * 60).iter().flat_map(|b| [*b; 2]).collect();
+        // By hand: each character by itself, with pauses in between.
+        let slow: Vec<bool> = rtty::keyed(&"THANKS FOR THE NICE REPORT PETER ".repeat(3))
+            .chunks(15)
+            .zip(any(1000).chunks(7))
+            .flat_map(|(c, r)| {
+                let more = r.iter().filter(|x| **x).count() * 4;
+                c.iter().copied().chain(std::iter::repeat_n(true, more))
+            })
+            .collect();
+        for (snr, baud, shift, bits, text) in [
+            (22.0, 50.0, 500.0, &secret, false),
+            (8.0, 50.0, 450.0, &secret, false),
+            (15.0, 45.45, 170.0, &secret, false),
+            (15.0, 75.0, 170.0, &secret, false),
+            (15.0, 45.45, 170.0, &slow, true),
+            (6.0, 45.45, 170.0, &slow, true),
+        ] {
+            let one = Sender {
+                setup: setup(baud, shift, false),
+                ..sender("", 14_081_000.0, snr)
+            };
+            for others in [false, true] {
+                let s = band_of(48_000, 14_085_000.0, 50, &[(&one, bits.clone())]);
+                let mut k = RttySkimmer::new(48_000, false, others);
+                for (i, c) in s.chunks(48_000).enumerate() {
+                    k.push(c.to_vec(), 14_085_000.0);
+                    for x in k.unnamed() {
+                        assert!(text || x.unreadable || i < 1, "{i} s: {x:?}");
+                        assert!(!text || !x.unreadable, "{i} s: {x:?}");
+                    }
+                }
+                let found = k.unnamed();
+                println!("{snr} dB, {baud} baud, {shift} Hz, {others}: {found:?}");
+                for t in k.all.iter().flat_map(|r| &r.tracks) {
+                    println!("  {:.0} {:?} {:?}", t.hz, t.swapped, t.sense);
+                }
+                assert!(found.len() <= 1);
+                // With another speed or shift not everything is noticed.
+                if text || baud == 45.45 || (others && snr > 10.0) {
+                    assert_eq!(found.len(), 1);
+                }
+                assert!(k.stations().is_empty());
+            }
         }
     }
 

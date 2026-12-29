@@ -115,7 +115,12 @@ fn rtty_band(count: usize) -> Vec<f32> {
             "{:.2} kHz, RTTY {baud:.0} baud {shift} Hz{turned}, {db} dB: {text}",
             hz as f64 / 1000.0
         );
-        let bits = rtty::keyed(&text);
+        // One is encrypted.
+        let bits = if i % 20 == 14 {
+            (0..1500).flat_map(|_| [r(2) == 1; 2]).collect()
+        } else {
+            rtty::keyed(&text)
+        };
         let half = RATE as f64 / baud as f64 / 2.0;
         let space = if reverse { shift } else { -shift };
         let long = bits.len() + 180 + r(200);

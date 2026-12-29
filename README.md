@@ -919,8 +919,9 @@ So far it has only been tested with simulated stations, not on a real band.
   mode or its own RTTY mode.
 - **Signals without a callsign** are listed as "no call" once their text can be read, such as
   weather reports or the middle of a QSO. **Signals** at the top counts everything it can
-  read. If that stays at 0 although you hear RTTY, or the text makes no sense, try **Other
-  speeds**. Many signals that sound alike are encrypted or not RTTY.
+  read. If that stays at 0 although you hear RTTY, try **Other speeds**.
+- **Not readable** signals sound like RTTY, but there is no text in them. Most are encrypted.
+  Others use another speed or shift, so try **Other speeds** once.
 - **The frequency you are tuned to** is always read, on any band. What is sent there is above
   the list, also without a callsign.
 - **It covers** the bands from 160 m to 70 cm too, without the parts for CW, as far as the
