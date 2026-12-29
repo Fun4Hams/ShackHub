@@ -655,7 +655,7 @@ pub(crate) fn noise(seed: &mut u64) -> f32 {
 /// What a radio with a filter from `low` to `high` lets one hear, with
 /// AGC, a little distortion, and 16 bit.
 #[cfg(test)]
-pub(crate) fn filtered(low: f64, high: f64, rate: u32, s: Vec<Complex32>) -> Vec<f32> {
+pub(crate) fn passed(low: f64, high: f64, rate: u32, s: Vec<Complex32>) -> Vec<f32> {
     let n = s.len().next_power_of_two();
     let mut planner = rustfft::FftPlanner::new();
     let mut x = s;
@@ -669,11 +669,16 @@ pub(crate) fn filtered(low: f64, high: f64, rate: u32, s: Vec<Complex32>) -> Vec
         }
     }
     planner.plan_fft_inverse(n).process(&mut x);
+    x[..len].iter().map(|v| v.re / n as f32).collect()
+}
+
+/// As a radio sends it: not louder than it can be, and not quite clean.
+#[cfg(test)]
+pub(crate) fn filtered(low: f64, high: f64, rate: u32, s: Vec<Complex32>) -> Vec<f32> {
     let mut level = 0.0f32;
-    x[..len]
-        .iter()
+    passed(low, high, rate, s)
+        .into_iter()
         .map(|v| {
-            let v = v.re / n as f32;
             level = (level * 0.99995).max(v.abs()).max(1e-4);
             let v = v / level * 0.3;
             let v = v + 0.01 * v * v;

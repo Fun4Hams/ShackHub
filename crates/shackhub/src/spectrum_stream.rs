@@ -12,6 +12,10 @@ pub type Streams = live_stream::Streams<TciSource, Arc<Row>>;
 
 const NO_SIGNAL: &str =
     "The radio sends no signal data (IQ) over TCI. Is it switched on, and does its software support it?";
+/// Whether this line says that the radio sends no signal data.
+pub fn is_missing(says: &str) -> bool {
+    says == NO_SIGNAL || says == NO_CENTER
+}
 const NO_CENTER: &str = "The radio doesn't say where its signal data belongs (TCI: dds)";
 
 pub fn watch(streams: &Streams, url: &str, receiver: u32, tuned: Tuned) -> Watching<Arc<Row>> {

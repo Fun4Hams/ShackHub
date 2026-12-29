@@ -17,7 +17,7 @@ use shackhub_core::spectrum::{Complex32, IqFrame};
 use shackhub_core::state::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::UnboundedSender;
@@ -26,6 +26,9 @@ use tokio::sync::oneshot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Cw,
+    /// Only the station that the radio is tuned to, from the signal stream.
+    /// Not while the radio transmits.
+    CwAlong,
     /// Whether to look for unusual speeds and shifts too.
     Rtty {
         others: bool,
@@ -37,7 +40,7 @@ type Wanted = (String, u32, Kind, bool);
 pub type Streams = live_stream::Streams<Wanted, Arc<Heard>>;
 
 /// Sent about once a second.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Heard {
     pub stations: Vec<Station>,
     /// Signals that are read now but without a callsign, only for RTTY.
@@ -57,13 +60,14 @@ impl Kind {
     fn skimmer(self, rate: u32, mirror: bool) -> Box<dyn Skimmer> {
         match self {
             Self::Cw => Box::new(CwSkimmer::new(rate, mirror)),
+            Self::CwAlong => Box::new(CwSkimmer::along(rate, mirror)),
             Self::Rtty { others } => Box::new(RttySkimmer::new(rate, mirror, others)),
         }
     }
 
     fn sound(self, rate: u32) -> Box<dyn Skimmer> {
         match self {
-            Self::Cw => Box::new(CwSkimmer::sound(rate)),
+            Self::Cw | Self::CwAlong => Box::new(CwSkimmer::sound(rate)),
             Self::Rtty { others } => Box::new(RttySkimmer::sound(rate, others)),
         }
     }
@@ -71,6 +75,7 @@ impl Kind {
     fn no_band(self) -> &'static str {
         match self {
             Self::Cw => "There is no CW band where the radio is tuned",
+            Self::CwAlong => NO_DIAL,
             Self::Rtty { .. } => "There is no RTTY band where the radio is tuned",
         }
     }
@@ -87,6 +92,53 @@ pub fn watch(
     let source = (url.to_string(), receiver);
     streams.watch((url.to_string(), receiver, kind, mirror), 2, |feed| {
         tokio::spawn(iq(feed, source, tuned, move || Reader::new(kind, mirror)));
+    })
+}
+
+/// What the tuned station sends, from the signal stream: there the AGC and
+/// the noise reduction of the radio do no harm.
+pub fn watch_along(
+    streams: &Streams,
+    url: &str,
+    radio: &str,
+    receiver: u32,
+    mirror: bool,
+    tuned: Tuned,
+    events: UnboundedSender<Event>,
+) -> Watching<Arc<Heard>> {
+    let source = (url.to_string(), receiver);
+    let kind = Kind::CwAlong;
+    let receiver = format!("radio.{radio}.rx{}", receiver + 1);
+    let radio = format!("radio.{radio}");
+    streams.watch((source.0.clone(), source.1, kind, mirror), 2, |feed| {
+        let now = Arc::new(Mutex::new(Err(NO_DIAL)));
+        let reads = now.clone();
+        // Ends with the reading.
+        let look = async move {
+            let mut look = tokio::time::interval(Duration::from_millis(100));
+            loop {
+                look.tick().await;
+                let (tx, rx) = oneshot::channel();
+                let _ = events.send(Event::Api(ApiRequest::GetState(tx)));
+                let Ok(state) = rx.await else { return };
+                let place = place(Kind::Cw, &state, &radio, &receiver);
+                *now.lock().unwrap() = match place {
+                    // Only in CW it is known where the tuned station is.
+                    Ok(Some(p)) if p.pitch.is_none() => Err(ONLY_CW),
+                    p => p.map(|p| p.is_some()),
+                };
+            }
+        };
+        tokio::spawn(async move {
+            let make = move || Reader {
+                listens: Some(reads.clone()),
+                ..Reader::new(kind, mirror)
+            };
+            tokio::select! {
+                () = iq(feed, source, tuned, make) => {}
+                () = look => {}
+            }
+        });
     })
 }
 
@@ -109,6 +161,8 @@ struct Reader {
     says: &'static str,
     /// Blocks until "too slow" is forgotten.
     slow: u32,
+    /// Whether it listens now, or why it can't.
+    listens: Option<Arc<Mutex<Result<bool, &'static str>>>>,
 }
 
 impl Reader {
@@ -151,6 +205,7 @@ impl Reader {
             rate: None,
             says: "",
             slow: 0,
+            listens: None,
         }
     }
 }
@@ -162,6 +217,19 @@ impl IqUse<Arc<Heard>> for Reader {
 
     fn push(&mut self, f: &IqFrame, center: f64, dial: Option<f64>) -> Option<Arc<Heard>> {
         self.rate = Some(f.rate);
+        let listens = self.listens.as_ref().map(|l| *l.lock().unwrap());
+        match listens {
+            Some(Ok(false)) => return None,
+            Some(Err(why)) => {
+                // Said once.
+                if self.says == why {
+                    return None;
+                }
+                self.says = why;
+                return Some(Arc::new(Heard::default()));
+            }
+            _ => {}
+        }
         let b = Block {
             rate: f.rate,
             center,
@@ -225,6 +293,7 @@ pub fn watch_sound(
 /// Tone of a tuned station if the radio does not tell it.
 const PITCH: f64 = 700.0;
 const NO_CW: &str = "To hear CW stations, switch the radio to CW, USB or LSB";
+const ONLY_CW: &str = "To read what a station sends, switch the radio to CW";
 const NO_RTTY: &str = "To hear RTTY stations, switch the radio to DIGL or LSB";
 const NO_DIAL: &str = "The radio has not reported its frequency yet";
 
@@ -261,7 +330,7 @@ fn place(
         "RTTYU" if kind != Kind::Cw => false,
         _ => {
             return Err(match kind {
-                Kind::Cw => NO_CW,
+                Kind::Cw | Kind::CwAlong => NO_CW,
                 Kind::Rtty { .. } => NO_RTTY,
             })
         }
@@ -444,5 +513,36 @@ mod tests {
         for kind in [Kind::Cw, Kind::Rtty { others: false }] {
             assert_eq!(listen(kind, 7_650_000.0, dial), (0, ""));
         }
+    }
+
+    /// Reading along waits while the radio transmits, and says why it can't.
+    #[test]
+    fn reads_along_only_in_cw() {
+        let mut f = Vec::new();
+        for w in [0u32, 48_000, 3, 0, 0, 2 * 1024, 0, 2] {
+            f.extend(w.to_le_bytes());
+        }
+        f.resize(64 + 2 * 1024 * 4, 0);
+        let f = IqFrame::parse(&f).unwrap();
+        let now = Arc::new(Mutex::new(Ok(false)));
+        let mut r = Reader {
+            listens: Some(now.clone()),
+            ..Reader::new(Kind::CwAlong, false)
+        };
+        let push = |r: &mut Reader| r.push(&f, 7e6, Some(7e6));
+        assert!(push(&mut r).is_none());
+        *now.lock().unwrap() = Err(ONLY_CW);
+        assert!(push(&mut r).is_some_and(|h| h.reading.is_none()));
+        assert_eq!(r.says(), ONLY_CW);
+        assert!(push(&mut r).is_none(), "said once");
+        *now.lock().unwrap() = Ok(true);
+        for _ in 0..2000 {
+            if push(&mut r).is_some_and(|h| h.reading.is_some()) {
+                assert_eq!(r.says(), "");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("nothing came");
     }
 }

@@ -877,10 +877,11 @@ version 2.10.3.13, and with the Yaesu FTX-1.
 
 ![Sending CW, with a station picked from the CW skimmer](docs/images/panel-cw-sending.png)
 
-- **What the tuned station sends** is at the top, read from the receive sound, also from callers up
-  to 200 Hz beside the frequency. A click on a callsign fills it in, without tuning the radio.
-  **Clear** empties the text. The radio has to be in CW, and needs sound in ShackHub, as for
-  [Receive audio](#receive-audio).
+- **What the tuned station sends** is at the top, also from callers up to 200 Hz beside the
+  frequency. A click on a callsign fills it in, without tuning the radio. **Clear** empties the
+  text. The radio has to be in CW. With a radio that sends its signal data (IQ) over TCI, such as
+  Thetis, AGC, filter and noise reduction make no difference. Any other radio needs sound in
+  ShackHub, as for [Receive audio](#receive-audio).
 - **Stop** ends it at once. So does Escape, and PTT off.
 - **Messages** can be changed in the panel editor, one in each line, such as
   `CQ = CQ CQ DE {mycall} {mycall} K`. `{mycall}` is your callsign from the profile, `{call}`

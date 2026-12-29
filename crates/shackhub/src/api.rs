@@ -2134,7 +2134,8 @@ struct SkimmerQuery {
     /// RTTY: look for unusual speeds and shifts too.
     #[serde(default)]
     others: bool,
-    /// From the receive sound, also if there is a signal stream.
+    /// To read along what the tuned station sends: RTTY from the receive
+    /// sound, CW from the signal stream if there is one.
     #[serde(default)]
     sound: bool,
 }
@@ -2205,12 +2206,8 @@ async fn skimmer_session(
             return;
         }
     };
-    let mut watching = match &source {
-        Source::Tci((url, _)) if !q.sound => {
-            let tuned = Tuned::new(&api.hub, &endpoint, receiver);
-            crate::skimmer_stream::watch(&api.skimmers, url, receiver, kind, q.mirror, tuned)
-        }
-        _ => crate::skimmer_stream::watch_sound(
+    let sound = || {
+        crate::skimmer_stream::watch_sound(
             &api.skimmers,
             &api.sounds,
             &source,
@@ -2218,7 +2215,28 @@ async fn skimmer_session(
             receiver,
             kind,
             api.events.clone(),
-        ),
+        )
+    };
+    // The sound does it too if no signal data comes.
+    let mut or_sound = false;
+    let tuned = Tuned::new(&api.hub, &endpoint, receiver);
+    let mut watching = match &source {
+        Source::Tci((url, _)) if !q.sound => {
+            crate::skimmer_stream::watch(&api.skimmers, url, receiver, kind, q.mirror, tuned)
+        }
+        Source::Tci((url, _)) if kind == Kind::Cw => {
+            or_sound = true;
+            crate::skimmer_stream::watch_along(
+                &api.skimmers,
+                url,
+                &endpoint,
+                receiver,
+                q.mirror,
+                tuned,
+                api.events.clone(),
+            )
+        }
+        _ => sound(),
     };
     watching.says.mark_changed();
     let mut levels = api.levels.changes();
@@ -2233,6 +2251,12 @@ async fn skimmer_session(
             },
             Ok(()) = watching.says.changed() => {
                 let s = watching.says.borrow_and_update().to_string();
+                if or_sound && crate::spectrum_stream::is_missing(&s) {
+                    or_sound = false;
+                    watching = sound();
+                    watching.says.mark_changed();
+                    continue;
+                }
                 says(&s)
             }
             // How loud RTTY is sent.
