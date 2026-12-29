@@ -43,7 +43,10 @@ pub struct Period {
     pub index: i64,
     /// Unix time in ms.
     pub start: i64,
+    /// All of it, or what was heard of it so far.
     pub samples: Vec<i16>,
+    /// Whether it is over: there is one of these, after the early ones.
+    pub whole: bool,
 }
 
 /// Sound that arrives this much later than the samples before it say was
@@ -66,6 +69,8 @@ pub struct Slicer {
     /// Samples of this period that never came.
     missing: usize,
     done: bool,
+    /// After so many samples it is handed out before it is over.
+    early: &'static [usize],
 }
 
 impl Slicer {
@@ -78,7 +83,15 @@ impl Slicer {
             samples: Vec::new(),
             missing: 0,
             done: false,
+            early: &[],
         }
+    }
+
+    /// Also hand out what was heard after so many samples of a period, for a
+    /// decoder that begins before it is over.
+    pub fn early(mut self, early: &'static [usize]) -> Self {
+        self.early = early;
+        self
     }
 
     /// Add a packet as `audio::Packer` makes them, which came at `now` (Unix
@@ -138,6 +151,14 @@ impl Slicer {
             self.samples.resize(at, 0);
         }
         self.samples.push(s);
+        if self.early.contains(&self.samples.len()) {
+            return Some(Period {
+                index,
+                start: index * long,
+                samples: self.samples.clone(),
+                whole: false,
+            });
+        }
         if at < (self.mode.heard_ms() * RATE as i64 / 1000) as usize {
             return None;
         }
@@ -151,6 +172,7 @@ impl Slicer {
             index,
             start: index * long,
             samples,
+            whole: true,
         })
     }
 }
@@ -356,6 +378,16 @@ mod tests {
         let starts: Vec<i64> = p.iter().map(|p| p.start).collect();
         assert_eq!(starts, [1_800_000_007_500, 1_800_000_015_000]);
         assert!(p.iter().all(|p| p.samples.len() == 90_000));
+    }
+
+    #[test]
+    fn the_beginning_comes_early() {
+        let mut s = Slicer::new(Mode::Ft8).early(&[60_000, 120_000]);
+        let p = listen(&mut s, 24_000, 1_800_000_000_000.0, 30, |_| 0.0);
+        let got: Vec<_> = p.iter().map(|p| (p.samples.len(), p.whole)).collect();
+        let one = [(60_000, false), (120_000, false), (180_000, true)];
+        assert_eq!(got, [one, one].concat());
+        assert_eq!(p[0].samples, p[2].samples[..60_000]);
     }
 
     #[test]
