@@ -299,7 +299,9 @@ impl Sense {
         if n < Self::FEW {
             return None;
         }
-        if self.likely() > 0.0 || self.even() > 0.8 {
+        // The fewer there are, the more can be chance.
+        let least = if n < Self::ENOUGH { 0.25 } else { 0.0 };
+        if self.likely() > least || self.even() > 0.8 {
             return Some(true);
         }
         (n >= Self::ENOUGH).then_some(false)

@@ -30,6 +30,9 @@ const TRY_S: u32 = 5;
 /// So many characters, most of them sure, are a text worth showing although
 /// nobody is named in it.
 const TEXT: usize = 15;
+/// Seconds that an unreadable signal stays in the list: there are moments in
+/// which nothing is found in it.
+const STAYS: f64 = 20.0;
 /// Shifts that are noticed: 200 and 450 Hz are close enough to these.
 const NOTICED: [f64; 3] = [SHIFT, 425.0, 850.0];
 
@@ -109,6 +112,8 @@ pub struct RttySkimmer {
     along: Option<Reads>,
     setup: Setup,
     heard: Heard,
+    /// Signals without a callsign, and when they were there.
+    unnamed: Vec<(Station, f64)>,
     place: Option<Place>,
     reading: Reading,
 }
@@ -140,6 +145,7 @@ impl RttySkimmer {
             along: None,
             setup,
             heard: Heard::default(),
+            unnamed: Vec::new(),
             place: None,
             reading: Reading::default(),
         }
@@ -226,6 +232,88 @@ impl RttySkimmer {
             }
         }
         self.heard.forget(now);
+        self.note_unnamed(now);
+    }
+
+    /// Unreadable signals keep their frequency, and stay for a while.
+    fn note_unnamed(&mut self, now: f64) {
+        let mut new: Vec<(Station, f64)> =
+            self.find_unnamed().into_iter().map(|s| (s, now)).collect();
+        for (old, at) in std::mem::take(&mut self.unnamed) {
+            if !old.unreadable || now - at > STAYS {
+                continue;
+            }
+            let near = |hz: f64| (hz - old.hz).abs() < 900.0;
+            let named = |s: &Station| near(s.hz) && s.age < 10;
+            match new.iter_mut().find(|(s, _)| near(s.hz)) {
+                Some((s, _)) if s.unreadable => s.hz = old.hz,
+                Some(_) => {}
+                None if self.heard.list(now).iter().any(named) => {}
+                None => new.push((old, at)),
+            }
+        }
+        new.sort_by(|a, b| a.0.hz.total_cmp(&b.0.hz));
+        self.unnamed = new;
+    }
+
+    /// Signals that can be read now but name nobody.
+    fn find_unnamed(&self) -> Vec<Station> {
+        let named = self.stations();
+        let mut all: Vec<Station> = Vec::new();
+        for r in &self.all {
+            for t in &r.tracks {
+                let text = t.talk.text.trim();
+                let sure = text.chars().filter(|c| !matches!(c, '*' | ' ')).count();
+                let unsure = text.matches('*').count();
+                let unreadable = match t.sense.text() {
+                    _ if t.swapped.is_none() || t.wrong => continue,
+                    Some(true) if sure >= TEXT && unsure * 5 <= sure => false,
+                    Some(false) => true,
+                    _ => continue,
+                };
+                let hz = self.place.map_or(t.mark(), |p| p.hz(t.mark()));
+                let snr = t.db(&r.band);
+                // Of a station in the list, or a strong one read beside it.
+                let known = |s: &Station| {
+                    let off = (s.hz - hz).abs();
+                    off < 40.0 || (s.snr > snr + 3 && off < 500.0 && s.age < 10)
+                };
+                if !named.iter().any(known) {
+                    all.push(Station {
+                        call: String::new(),
+                        hz,
+                        wpm: None,
+                        rtty: Some(t.setup(r.baud, self.place)),
+                        snr,
+                        cq: false,
+                        age: t.gone + 2 * t.bad,
+                        text: if unreadable {
+                            String::new()
+                        } else {
+                            end(text, SHOWN).to_string()
+                        },
+                        unreadable,
+                    });
+                }
+            }
+        }
+        let twice = all.clone();
+        all.retain(|s| {
+            let better = |o: &Station| o.snr > s.snr + 3 && (o.hz - s.hz).abs() < 500.0;
+            !twice.iter().any(better)
+        });
+        // The same signal is found several times if no shift fits.
+        all.sort_by_key(|s| (s.unreadable, -s.snr));
+        let mut kept: Vec<Station> = Vec::new();
+        for s in all {
+            let same = |o: &Station| (o.hz - s.hz).abs() < 900.0;
+            if !s.unreadable || !kept.iter().any(same) {
+                kept.push(s);
+            }
+        }
+        let mut all = kept;
+        all.sort_by(|a, b| a.hz.total_cmp(&b.hz));
+        all
     }
 
     /// The strongest signal close to the tones that were set.
@@ -308,68 +396,19 @@ impl Skimmer for RttySkimmer {
     }
 
     fn unnamed(&self) -> Vec<Station> {
-        let named = self.stations();
-        let mut all: Vec<Station> = Vec::new();
-        for r in &self.all {
-            for t in &r.tracks {
-                let text = t.talk.text.trim();
-                let sure = text.chars().filter(|c| !matches!(c, '*' | ' ')).count();
-                let unsure = text.matches('*').count();
-                let unreadable = match t.sense.text() {
-                    _ if t.swapped.is_none() || t.wrong => continue,
-                    Some(true) if sure >= TEXT && unsure * 5 <= sure => false,
-                    Some(false) => true,
-                    _ => continue,
-                };
-                let hz = self.place.map_or(t.mark(), |p| p.hz(t.mark()));
-                let snr = t.db(&r.band);
-                // Of a station in the list, or a strong one read beside it.
-                let known = |s: &Station| {
-                    let off = (s.hz - hz).abs();
-                    off < 40.0 || (s.snr > snr + 3 && off < 500.0 && s.age < 10)
-                };
-                if !named.iter().any(known) {
-                    all.push(Station {
-                        call: String::new(),
-                        hz,
-                        wpm: None,
-                        rtty: Some(t.setup(r.baud, self.place)),
-                        snr,
-                        cq: false,
-                        age: t.gone + 2 * t.bad,
-                        text: if unreadable {
-                            String::new()
-                        } else {
-                            end(text, SHOWN).to_string()
-                        },
-                        unreadable,
-                    });
-                }
-            }
-        }
-        let twice = all.clone();
-        all.retain(|s| {
-            let better = |o: &Station| o.snr > s.snr + 3 && (o.hz - s.hz).abs() < 500.0;
-            !twice.iter().any(better)
-        });
-        // The same signal is found several times if no shift fits.
-        all.sort_by_key(|s| (s.unreadable, -s.snr));
-        let mut kept: Vec<Station> = Vec::new();
-        for s in all {
-            let same = |o: &Station| (o.hz - s.hz).abs() < 900.0;
-            if !s.unreadable || !kept.iter().any(same) {
-                kept.push(s);
-            }
-        }
-        let mut all = kept;
-        all.sort_by(|a, b| a.hz.total_cmp(&b.hz));
-        all
+        let now = self.all[0].band.now();
+        let aged = |(s, at): &(Station, f64)| Station {
+            age: s.age + (now - at) as u32,
+            ..s.clone()
+        };
+        self.unnamed.iter().map(aged).collect()
     }
 
     fn push_sound(&mut self, samples: &mut dyn Iterator<Item = f32>, place: Place) -> bool {
         if self.place != Some(place) {
             self.place = Some(place);
             self.reading = Reading::default();
+            self.unnamed.clear();
             for r in self.all.iter_mut().chain(&mut self.along) {
                 r.band.retune();
             }
