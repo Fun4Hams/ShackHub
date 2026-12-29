@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 /// So often a CQ goes out without an answer.
 pub const CQ_CALLS: u32 = 10;
-/// So often any other message is repeated.
+/// So often any other message is sent without an answer, unless the operator
+/// chooses something else.
 pub const CALLS: u32 = 6;
 /// So many periods in a row without a sign of a station called
 /// automatically: it is gone, and there are others.
@@ -93,6 +94,8 @@ pub struct Qso {
     step: Step,
     /// How often this step was sent.
     tries: u32,
+    /// So often each message is sent.
+    most: u32,
     /// Whether the other station has answered us.
     answered: bool,
     /// Periods in a row in which it was not heard at all.
@@ -117,6 +120,7 @@ impl Qso {
             rcvd: None,
             step,
             tries: 0,
+            most: CALLS,
             answered: false,
             silent: 0,
             automatic: false,
@@ -164,6 +168,11 @@ impl Qso {
         self
     }
 
+    /// Give up after sending any message so often without an answer.
+    pub fn send_at_most(&mut self, most: u32) {
+        self.most = most;
+    }
+
     /// Go on with a QSO that was given up, if `text` to us does. A station
     /// often answers only when it is done with others.
     pub fn resume(&mut self, text: &str, snr: i32, at: i64) -> bool {
@@ -198,7 +207,7 @@ impl Qso {
     fn limit(&self) -> u32 {
         match self.step {
             Step::Cq => CQ_CALLS,
-            _ => CALLS,
+            _ => self.most,
         }
     }
 
@@ -482,6 +491,16 @@ mod tests {
         for _ in 0..CALLS {
             step(&mut q, &[], 0);
         }
+        assert_eq!(step(&mut q, &[], 0), "over: K1XYZ does not answer");
+        // The operator wants fewer, for each message.
+        let mut q = Qso::answer(&me(), "CQ K1XYZ FN42", 0, 0).unwrap();
+        q.send_at_most(2);
+        step(&mut q, &[], 0);
+        step(&mut q, &[], 0);
+        assert_eq!(step(&mut q, &[], 0), "over: K1XYZ does not answer");
+        assert!(q.resume("DL1ABC K1XYZ -10", 0, 0));
+        step(&mut q, &[], 0);
+        assert_eq!(step(&mut q, &[], 0), "K1XYZ DL1ABC R+00");
         assert_eq!(step(&mut q, &[], 0), "over: K1XYZ does not answer");
         // Repeating forever ends as well.
         let mut q = Qso::answer(&me(), "DL1ABC K1XYZ -10", 0, 0).unwrap();

@@ -1373,7 +1373,7 @@ const panels = (() => {
     const send = el("div", "ft8-tools ft8-send"), now = el("div", "ft8-now"), logs = el("div", "ft8-done");
     const btn = (text, title, act) => { const b = el("button", "", text); b.type = "button"; b.title = title; b.addEventListener("click", () => { if (!editor) act(); }); return b; };
     const tell = (m) => decoders.get(id)?.send(m);
-    const hz = el("input"), most = el("select"), alone = el("select"), boxes = {};
+    const hz = el("input"), most = el("select"), alone = el("select"), calls = el("select"), boxes = {};
     Object.assign(hz, { type: "number", min: 200, max: 2900, step: 10, value: kept.hz ?? 1500, title: "Audio frequency to transmit on, in Hz" });
     for (const n of [1, 2, 3, 4]) { const o = el("option", "", n > 1 ? `${n} QSOs at once, each −${Math.round(20 * Math.log10(n))} dB` : "1 QSO, full power"); o.value = n; most.append(o); }
     most.value = kept.most ?? 1;
@@ -1384,6 +1384,9 @@ const panels = (() => {
     for (const [n, t] of [[30, "30 min"], [60, "1 hour"], [120, "2 hours"], [240, "4 hours"]]) alone.append(new Option(`Stop after ${t}`, n));
     alone.value = kept.alone ?? 30;
     alone.title = "Auto CQ and Auto call stop so long after you last did something here. Your licence may ask you to stay at the radio";
+    for (const n of [1, 2, 3, 4, 6, 10, 15]) calls.append(new Option(`Give up after ${n} ${n > 1 ? "tries" : "try"}`, n));
+    calls.value = kept.calls ?? 6;
+    calls.title = "So often each message is sent when no answer comes: calls, reports and RR73. A CQ is sent up to 10 times";
     const halt = btn("Halt TX", "Stops at once, and switches PTT off in any case", () => tell({ t: "halt" }));
     halt.classList.add("danger");
     const left = btn("", "Then Auto CQ and Auto call stop. Click to start the time again", () => settings());
@@ -1412,7 +1415,7 @@ const panels = (() => {
         settings();
       });
     }
-    send.append(own, free, cq, most, ...Object.values(boxes).map((b) => b.parentElement), alone, left, halt);
+    send.append(own, free, cq, most, calls, ...Object.values(boxes).map((b) => b.parentElement), alone, left, halt);
     // ------------------------------------------------ levels
     // What comes from the radio, on the scale of WSJT-X, and how loud the
     // sound for it is. The radio's own meters say whether that is right.
@@ -1461,11 +1464,12 @@ const panels = (() => {
       kept.hz = Math.min(2900, Math.max(200, Math.round(+hz.value) || 1500));
       kept.most = +most.value;
       kept.alone = +alone.value;
+      kept.calls = +calls.value;
       ft8Kept.set(key, kept);
-      tell({ t, set: { hz: kept.hz, most: kept.most, alone: kept.alone, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(rx()?.[1] ?? "") } });
+      tell({ t, set: { hz: kept.hz, most: kept.most, alone: kept.alone, calls: kept.calls, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(rx()?.[1] ?? "") } });
     }
     hz.addEventListener("change", () => { settings(); hz.value = kept.hz; });
-    for (const s of [most, alone]) s.addEventListener("change", () => settings());
+    for (const s of [most, alone, calls]) s.addEventListener("change", () => settings());
     // The middle of the widest gap between what was heard last.
     function quiet() {
       const last = heard.rows.at(-1)?.start ?? 0, used = heard.rows.filter((r) => !r.sent && last - r.start < 60000).map((r) => r.hz);

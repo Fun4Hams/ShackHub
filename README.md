@@ -1074,8 +1074,9 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
 
 - **It listens closely** for messages to your callsign, and at the frequency of the station
   you work. Such messages are read a few dB weaker than others.
-- **It gives up** after 10 CQs or 6 messages without an answer, and when the
-  station answers someone else.
+- **It gives up** after sending a message 6 times without an answer (**Give up after** sets
+  this number for calls, reports and RR73 alike), after 10 CQs, and when the station answers
+  someone else. FT8 has no official number: each program has its own.
 - **It does not transmit** when the radio was tuned, is not in USB or DIGU, or in split;
   when the signals heard say that the computer's clock is wrong; or when no panel is
   connected (a message on air is finished first). The PTT time limit, the
