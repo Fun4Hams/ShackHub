@@ -529,7 +529,7 @@ mod tests {
             listens: Some(now.clone()),
             ..Reader::new(Kind::CwAlong, false)
         };
-        let mut push = |r: &mut Reader| r.push(&f, 7e6, Some(7e6));
+        let push = |r: &mut Reader| r.push(&f, 7e6, Some(7e6));
         assert!(push(&mut r).is_none());
         *now.lock().unwrap() = Err(ONLY_CW);
         assert!(push(&mut r).is_some_and(|h| h.reading.is_none()));
