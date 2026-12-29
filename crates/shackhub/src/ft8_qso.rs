@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use shackhub_core::config::Station;
 use shackhub_core::engine::band_of;
 use shackhub_core::ft8::Mode;
-use shackhub_core::ft8_qso::{callers, is_report, Contact, Qso, CALLS};
+use shackhub_core::ft8_qso::{callers, is_call, is_report, Contact, Qso, CALLS};
 use shackhub_core::qso::NewQso;
 use shackhub_core::state::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -1012,15 +1012,14 @@ impl Run {
             }
             let at = i * self.mode.period_ms();
             let before = self.ended.iter().rposition(|(q, _)| q.his() == his);
-            let first = x.heard.grid.is_some() || x.text.split_whitespace().count() == 2;
             // Another report after a QSO that is over starts no new one.
-            let first = first || is_report(&x.text) && !self.worked_now(&his, d);
+            let first = is_call(&x.text) || is_report(&x.text) && !self.worked_now(&his, d);
             if before.is_none() && !first {
                 continue;
             }
-            // A CQ gives way.
-            let real = self.qsos.iter().filter(|a| !a.qso.his().is_empty()).count();
-            if real >= self.most() {
+            // A CQ gives way, and a station that only we have called.
+            let gives = |a: &Active| a.qso.his().is_empty() || a.qso.may_wait();
+            if self.qsos.iter().filter(|a| !gives(a)).count() >= self.most() {
                 self.callers.push((x, i));
                 continue;
             }
@@ -1036,6 +1035,11 @@ impl Run {
             let Some(q) = old.or_else(new) else { continue };
             if !self.room() {
                 self.qsos.retain(|a| !a.qso.his().is_empty());
+            }
+            if !self.room() {
+                let waits = self.qsos.iter().rposition(|a| a.qso.may_wait());
+                let old = self.qsos.remove(waits.expect("counted above"));
+                self.ended.push((old.qso, (self.now)()));
             }
             if self.qsos.is_empty() {
                 self.odd = Some(self.after(d));
@@ -1782,14 +1786,24 @@ mod tests {
         w.command(drop, set).await;
         w.period(14, &["DL1ABC W1AW -05"]).await;
         assert_eq!(w.on_air(15).await, ["CQ DL1ABC JN58"]);
+        // Nor is this a call, but a decoding error.
+        w.period(16, &["DL1ABC JA1XX R PM95"]).await;
+        assert_eq!(w.on_air(17).await, ["CQ DL1ABC JN58"]);
+        // Someone calls while another one has not answered yet, and goes first.
+        w.period(18, &["CQ OE1AA JN88"]).await;
+        assert_eq!(w.on_air(19).await, ["OE1AA DL1ABC JN58"]);
+        w.period(20, &["CQ OE1AA JN88", "DL1ABC S51AA -11"]).await;
+        assert_eq!(w.on_air(21).await, ["S51AA DL1ABC R-08"]);
+        w.period(22, &["DL1ABC S51AA RR73"]).await;
+        assert_eq!(w.on_air(23).await, ["S51AA DL1ABC 73"]);
         // Nobody else hears the one that is called: three times are enough.
-        w.period(16, &["CQ F5BB JN18"]).await;
-        assert_eq!(w.on_air(17).await, ["F5BB DL1ABC JN58"]);
-        w.period(18, &[]).await;
-        w.period(20, &[]).await;
-        assert_eq!(w.on_air(21).await, ["F5BB DL1ABC JN58"]);
-        w.period(22, &[]).await;
-        assert_eq!(w.on_air(23).await, ["CQ DL1ABC JN58"]);
+        w.period(24, &["CQ F5BB JN18"]).await;
+        assert_eq!(w.on_air(25).await, ["F5BB DL1ABC JN58"]);
+        w.period(26, &[]).await;
+        w.period(28, &[]).await;
+        assert_eq!(w.on_air(29).await, ["F5BB DL1ABC JN58"]);
+        w.period(30, &[]).await;
+        assert_eq!(w.on_air(31).await, ["CQ DL1ABC JN58"]);
     }
 
     #[tokio::test(start_paused = true)]

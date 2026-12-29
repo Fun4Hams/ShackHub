@@ -168,6 +168,12 @@ impl Qso {
         self
     }
 
+    /// Whether it may give way to a station that calls us: nobody chose this
+    /// one, and it has not answered.
+    pub fn may_wait(&self) -> bool {
+        self.automatic && !self.answered
+    }
+
     /// Give up after sending any message so often without an answer.
     pub fn send_at_most(&mut self, most: u32) {
         self.most = most;
@@ -288,7 +294,10 @@ impl Qso {
         self.silent = 0;
         if !to_me(h) {
             let busy = !matches!(said(text), Said::RogerBye | Said::Bye);
-            if let (false, Some(to), true) = (self.answered, &h.to, busy) {
+            // A callsign that is only known as a hash: ours would be known.
+            let hidden = text.starts_with("<...>") && said(text) != Said::Call;
+            let to = h.to.clone().or(hidden.then(|| "someone else".into()));
+            if let (false, Some(to), true) = (self.answered, to, busy) {
                 self.over = Some(format!("{} answered {to}", self.his));
             } else if self.step == Step::RogerBye && self.tries > 0 {
                 self.over = Some(String::new());
@@ -381,6 +390,12 @@ impl Qso {
             }
         }
     }
+}
+
+/// Whether a message to us starts a QSO as usual. Others are decoding errors,
+/// or belong to a contest.
+pub fn is_call(text: &str) -> bool {
+    said(text) == Said::Call
 }
 
 /// Whether a message to us starts a QSO with a report, without a locator.
@@ -521,6 +536,10 @@ mod tests {
         assert_eq!(step(&mut q, &r, 0), "K1XYZ DL1ABC JN58");
         let r = [("G4AAA K1XYZ -03", 0)];
         assert_eq!(step(&mut q, &r, 0), "over: K1XYZ answered G4AAA");
+        let mut q = Qso::answer(&me(), "CQ K1XYZ FN42", 0, 0).unwrap();
+        step(&mut q, &[], 0);
+        let r = [("<...> K1XYZ R+03", 0)];
+        assert_eq!(step(&mut q, &r, 0), "over: K1XYZ answered someone else");
     }
 
     #[test]
