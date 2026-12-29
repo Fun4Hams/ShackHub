@@ -49,35 +49,59 @@ pub struct Period {
     pub whole: bool,
 }
 
-/// Sound that arrives this much later than the samples before it say was
-/// interrupted.
-const GAP_MS: f64 = 400.0;
-/// If every packet for `LOST_AFTER_MS` comes more than this too late, the
-/// sound in between is lost: radios leave some out when PTT switches.
+/// Sound that comes this much too late or too early begins anew: the radio was
+/// off, or the clock was set.
+const RESTART_MS: f64 = 3_000.0;
+/// If every packet from one on comes more than this too late, the sound before
+/// it is lost: radios leave some out when PTT switches.
 const LOST_MS: f64 = 15.0;
-/// A network that is slow for a moment catches up within this time.
-const LOST_AFTER_MS: f64 = 1_000.0;
+/// So long it takes to tell that from a network that is slow for a moment.
+const LOST_AFTER_MS: f64 = 1_500.0;
+/// Kept from the period before, to tell how late packets usually are.
+const BEFORE_MS: f64 = 3_000.0;
 /// So much of a period may be missing.
 const MISSING_MS: f64 = 2_000.0;
+
+/// What came in one packet.
+struct Piece {
+    /// When it came, in ms.
+    came: f64,
+    /// When its first sample was taken if no sound was ever lost, by the
+    /// samples before it, in ms after `Slicer::zero`.
+    at: f64,
+    /// How much later it came than that, in ms after `Slicer::zero`.
+    late: f64,
+    samples: Vec<i16>,
+}
 
 /// Cuts sound into periods by the clock of this computer.
 ///
 /// Packets are often late, never early: the earliest ones tell when the
-/// sound was taken.
+/// sound was taken. So a period is put together only when it is needed: what
+/// came later tells whether sound was lost, or only late.
 pub struct Slicer {
     mode: Mode,
     resampler: Resampler,
-    /// Time of the next sample at `RATE`, in ms.
-    next: Option<f64>,
-    /// Since when all packets were too late, and the smallest delay.
-    late: Option<(f64, f64)>,
+    pieces: VecDeque<Piece>,
+    /// Unix time in ms that the others count from: smaller numbers are exact.
+    zero: f64,
+    /// Samples so far.
+    count: u64,
     index: i64,
-    samples: Vec<i16>,
-    /// Samples of this period that never came.
-    missing: usize,
+    /// What was handed out of this period.
+    given: Vec<i16>,
     done: bool,
     /// After so many samples it is handed out before it is over.
     early: &'static [usize],
+}
+
+/// Samples in so many ms.
+fn samples(ms: f64) -> f64 {
+    ms * RATE as f64 / 1000.0
+}
+
+fn long(samples: usize) -> f64 {
+    samples as f64 * 1000.0 / RATE as f64
 }
 
 impl Slicer {
@@ -85,11 +109,11 @@ impl Slicer {
         Slicer {
             mode,
             resampler: Resampler::new(RATE),
-            next: None,
-            late: None,
+            pieces: VecDeque::new(),
+            zero: 0.0,
+            count: 0,
             index: i64::MIN,
-            samples: Vec::new(),
-            missing: 0,
+            given: Vec::new(),
             done: false,
             early: &[],
         }
@@ -118,89 +142,119 @@ impl Slicer {
             self.resampler
                 .push(i16::from_le_bytes(*b) as f32, |s| new.push(s as i16));
         }
-        let began = now - new.len() as f64 * 1000.0 / RATE as f64;
-        let next = match self.next {
-            Some(n) if (began - n).abs() <= GAP_MS => {
-                // Clocks of radios run a little faster or slower.
-                if began < n {
-                    began
-                } else {
-                    n + (began - n) * 0.001
-                }
-            }
-            _ => began,
+        if new.is_empty() {
+            return None;
+        }
+        let late = |s: &Self| now - s.zero - long(new.len()) - long(s.count as usize);
+        let last = self.pieces.back().map(|p| p.late);
+        if last.is_none_or(|l| (late(self) - l).abs() > RESTART_MS) {
+            self.pieces.clear();
+            self.zero = now.floor();
+            self.count = 0;
+            self.index = i64::MIN;
+        }
+        let piece = Piece {
+            came: now,
+            at: long(self.count as usize),
+            late: late(self),
+            samples: new,
         };
-        let next = self.found_lost(began, next, now);
-        // Not added up sample by sample: with so large numbers the rounding
-        // errors make it lose a millisecond each second.
-        let at = |i: usize| next + i as f64 * 1000.0 / RATE as f64;
-        self.next = Some(at(new.len()));
-        let mut out = None;
-        for (i, s) in new.into_iter().enumerate() {
-            out = self.add(s, at(i)).or(out);
-        }
-        out
+        self.count += piece.samples.len() as u64;
+        self.pieces.push_back(piece);
+        self.look()
     }
 
-    /// Skip what was lost at once. Bit by bit, it would spoil the whole period.
-    fn found_lost(&mut self, began: f64, next: f64, now: f64) -> f64 {
-        let by = began - next;
-        if by <= LOST_MS {
-            self.late = None;
-            return next;
-        }
-        let (since, least) = self.late.map_or((now, by), |(t, l)| (t, l.min(by)));
-        if now - since < LOST_AFTER_MS {
-            self.late = Some((since, least));
-            return next;
-        }
-        self.late = None;
-        next + least
+    /// When the first sample of each piece was taken, in ms after `zero`.
+    fn times(&self) -> Vec<f64> {
+        // Lost sound makes all that follows late.
+        let mut least = f64::MAX;
+        let mut late: Vec<f64> = self
+            .pieces
+            .iter()
+            .rev()
+            .map(|p| {
+                least = least.min(p.late);
+                least
+            })
+            .collect();
+        late.reverse();
+        let now = self.pieces.back().map_or(0.0, |p| p.came);
+        let mut by = late.first().copied().unwrap_or(0.0);
+        let each = self.pieces.iter().zip(late);
+        each.map(|(p, late)| {
+            if late > by + LOST_MS && now - p.came >= LOST_AFTER_MS {
+                by = late;
+            }
+            p.at + by
+        })
+        .collect()
     }
 
-    /// A sample that was taken at `t`.
-    fn add(&mut self, s: i16, t: f64) -> Option<Period> {
-        let long = self.mode.period_ms();
-        let index = (t / long as f64).floor() as i64;
-        if index != self.index {
+    /// Whether there is something to hand out.
+    fn look(&mut self) -> Option<Period> {
+        let times = self.times();
+        let period = self.mode.period_ms();
+        let end = times.last()? + long(self.pieces.back()?.samples.len());
+        // The last sample counts, not the time after it.
+        let index = ((self.zero + end - 0.01) / period as f64).floor() as i64;
+        if index > self.index {
             self.index = index;
-            self.samples.clear();
-            self.missing = 0;
+            self.given.clear();
             self.done = false;
         }
+        let start = (self.index * period) as f64 - self.zero;
+        let old = times.iter().take_while(|t| **t < start - BEFORE_MS).count();
+        self.pieces.drain(..old);
         if self.done {
             return None;
         }
-        let at = ((t - (index * long) as f64) * RATE as f64 / 1000.0).round() as usize;
-        // Off by a few samples is only the clock.
-        if at > self.samples.len() + 60 {
-            self.missing += at - self.samples.len();
-            self.samples.resize(at, 0);
-        }
-        self.samples.push(s);
-        if self.early.contains(&self.samples.len()) {
-            return Some(Period {
-                index,
-                start: index * long,
-                samples: self.samples.clone(),
-                whole: false,
-            });
-        }
-        if at < (self.mode.heard_ms() * RATE as i64 / 1000) as usize {
+        let have = samples(end - start).round().max(0.0) as usize;
+        let whole = have > samples(self.mode.heard_ms() as f64) as usize;
+        let given = self.given.len();
+        let points = self.early.iter().copied();
+        let point = points.filter(|n| *n > given && *n <= have).max();
+        if !whole && point.is_none() {
             return None;
         }
-        self.done = true;
-        if self.missing as f64 * 1000.0 / RATE as f64 > MISSING_MS {
-            return None;
+        let (mut sound, missing) = self.together(&times[old..], start);
+        // The decoder has the beginning already: it stays as it was.
+        sound[..given].copy_from_slice(&self.given);
+        if whole {
+            self.done = true;
+            if long(missing) > MISSING_MS {
+                return None;
+            }
+        } else {
+            sound.truncate(point?);
+            self.given.clone_from(&sound);
         }
-        let mut samples = std::mem::take(&mut self.samples);
-        samples.resize((long * RATE as i64 / 1000) as usize, 0);
         Some(Period {
-            index,
-            start: index * long,
-            samples,
-            whole: true,
+            index: self.index,
+            start: self.index * period,
+            samples: sound,
+            whole,
         })
+    }
+
+    /// The period from `start` on, and how many samples never came.
+    fn together(&self, times: &[f64], start: f64) -> (Vec<i16>, usize) {
+        let all = samples(self.mode.period_ms() as f64) as usize;
+        let mut sound = vec![0; all];
+        let (mut filled, mut missing) = (0, 0);
+        for (p, t) in self.pieces.iter().zip(times) {
+            let at = samples(t - start).round() as i64;
+            let skip = (-at).clamp(0, p.samples.len() as i64) as usize;
+            let new = &p.samples[skip..];
+            let at = at.max(0) as usize;
+            if new.is_empty() || at >= all {
+                continue;
+            }
+            let new = &new[..new.len().min(all - at)];
+            sound[at..at + new.len()].copy_from_slice(new);
+            missing += at.saturating_sub(filled);
+            filled = at + new.len();
+        }
+        (sound, missing)
     }
 }
 
@@ -455,9 +509,26 @@ mod tests {
         let ptt = |k: usize| 66.0 * ((k > 4) as u8 + (k > 548) as u8) as f64;
         assert_eq!(holes(&ptt)[1..], [0, 0]);
         assert_eq!(holes(&|k| ptt(k) + jitter(k))[1..], [0, 0]);
-        // Late for 0.8 s, then all of it comes: nothing was lost.
-        let slow = |k: usize| if (700..732).contains(&k) { 90.0 } else { 0.0 };
-        assert_eq!(holes(&|k| slow(k) + jitter(k)), [0, 0, 0]);
+        // Packets that come late and then all at once: nothing was lost.
+        let slow = |k: usize| match k % 280 {
+            r @ 0..28 => (28 - r) as f64 * 25.0,
+            _ => 0.0,
+        };
+        assert_eq!(holes(&slow), [0, 0, 0]);
+        // Both: at 13.7 s PTT goes off, in two steps.
+        let steps = |k: usize| 33.0 * ((k > 548) as u8 + (k > 551) as u8) as f64;
+        assert_eq!(holes(&|k| steps(k) + slow(k))[1..], [0, 0]);
+        // Late by chance, up to 120 ms, but in order.
+        let mut came = 0.0_f64;
+        let mut chance = 1_u32;
+        let come: Vec<f64> = (0..1_800)
+            .map(|k| {
+                chance = chance.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                came = came.max(k as f64 * 25.0 + (chance >> 16) as f64 / 65_536.0 * 120.0);
+                came - k as f64 * 25.0
+            })
+            .collect();
+        assert_eq!(holes(&|k| come[k]), [0, 0, 0]);
     }
 
     #[test]
