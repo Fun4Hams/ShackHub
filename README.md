@@ -1081,8 +1081,9 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
   connected (a message on air is finished first). The PTT time limit, the
   interlock and the antenna lock count as well.
 - **Several QSOs at once:** choose up to 4. Each is a signal of its own next to the
-  first one, so they share the power: two at once are 6 dB weaker each. Use drive that keeps
-  the transmitter linear. Many consider this bad manners on the usual FT8
+  first one, so they share the power: two at once are 6 dB weaker each, four 12 dB. Of 100 W
+  each of four gets 6 W, which many stations that you hear can't hear any more: with **1 QSO**
+  you mostly get more of them into the log. Use drive that keeps the transmitter linear. Many consider this bad manners on the usual FT8
   frequencies; it is meant for a frequency of your own, for example on an expedition.
 - **Auto CQ** calls CQ again after each QSO, and **Auto call** answers CQ calls, the
   strongest first. It leaves out stations worked on this band in this mode (as Wavelog

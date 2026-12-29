@@ -243,6 +243,10 @@ async fn run(
     }
 }
 
+/// FT8 stations are looked for from here up: some send below the usual 200 Hz.
+/// The search for FT4 begins there anyway.
+const LOWEST_HZ: f32 = 100.0;
+
 const SLOW: &str = "This computer is too slow to decode every period";
 
 struct Decoder {
@@ -258,9 +262,13 @@ impl Decoder {
             Mode::Ft8 => Kind::Ft8,
             Mode::Ft4 => Kind::Ft4,
         };
+        let mut inner = AnyDecoder::with_defaults(kind);
+        if mode == Mode::Ft8 {
+            inner.params_mut().band_hz.0 = LOWEST_HZ;
+        }
         Decoder {
             mode,
-            inner: AnyDecoder::with_defaults(kind),
+            inner,
             places: HashMap::new(),
         }
     }
@@ -499,6 +507,18 @@ mod tests {
         };
         let (without, with) = (count(None), count(Some("K1ABC")));
         assert!(with > without + 2, "{without} {with}");
+    }
+
+    #[test]
+    fn the_lowest_stations_are_found() {
+        let p = Period {
+            index: 1,
+            start: 0,
+            samples: band(Mode::Ft8, &[("CQ DL1ABC JN58", 112.0, -5.0)]),
+            whole: true,
+        };
+        let got = Decoder::new(Mode::Ft8).decode(&p, None).unwrap();
+        assert_eq!(texts(&got), ["CQ DL1ABC JN58"]);
     }
 
     #[test]
