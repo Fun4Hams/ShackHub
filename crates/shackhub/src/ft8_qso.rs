@@ -5,7 +5,7 @@
 //! It transmits only while a page of someone who may transmit is connected,
 //! and every message goes through the same rules as any PTT (`mic::Players`).
 //! With `auto` it also starts QSOs by itself, until nobody has touched it for
-//! `WATCHDOG_MS`.
+//! the time chosen in the panel (`Settings::alone`).
 
 use crate::ft8_stream::{Decode, Decodes};
 use crate::live_stream::Watching;
@@ -35,8 +35,11 @@ use tokio::time::Instant;
 const MOST: usize = 4;
 /// A page answers pings more often than this.
 const PRESENT: Duration = Duration::from_secs(7);
-/// Automatic QSOs end so long after the operator last did something.
-const WATCHDOG_MS: f64 = 30.0 * 60_000.0;
+/// Automatic QSOs end so many minutes after the operator last did something,
+/// unless the page asks for more.
+const ALONE: u32 = 30;
+/// The most it may ask for.
+const ALONE_MOST: u32 = 240;
 /// A station that did not answer is left alone for so long.
 const REST_MS: f64 = 10.0 * 60_000.0;
 /// So many periods ago a station called that still gets an answer.
@@ -75,6 +78,9 @@ pub struct Settings {
     pub most: usize,
     pub auto_cq: bool,
     pub auto_call: bool,
+    /// The automatic ones stop so many minutes after the last action; 0: the
+    /// usual time.
+    pub alone: u32,
     /// Log without asking.
     pub auto_log: bool,
     pub to: Vec<Target>,
@@ -142,9 +148,13 @@ pub struct Status {
     pub start: i64,
     pub auto_cq: bool,
     pub auto_call: bool,
+    /// When the automatic ones stop, Unix time in ms; 0: none is on.
+    pub until: i64,
     pub qsos: Vec<Shown>,
     /// Why it ended, or what is wrong.
     pub says: String,
+    /// Since when, Unix time in ms.
+    pub said: i64,
     /// Complete, but not logged yet.
     pub done: Vec<Done>,
     /// The last ones that were, since ShackHub started.
@@ -337,7 +347,8 @@ impl Operator {
 
     fn says(&self, s: impl Into<String>) {
         let s = s.into();
-        self.change(|st| st.says = s);
+        let now = (self.env.clock)() as i64;
+        self.change(|st| (st.says, st.said) = (s, now));
     }
 
     /// Stop everything, also a PTT that is on without a QSO.
@@ -493,9 +504,11 @@ impl Operator {
             });
         }
         let says = says.join(", ");
+        let now = (self.env.clock)() as i64;
         self.change_done(|l| l.retain(|d| d.id != id));
         self.change(|s| {
             s.says = format!("{}: {says}", c.call);
+            s.said = now;
             s.logged.push(Logged {
                 id,
                 call: c.call.clone(),
@@ -662,8 +675,14 @@ impl Run {
             .collect::<Vec<_>>()
             .join(", ");
         let (cq, call, mode) = (self.set.auto_cq, self.set.auto_call, self.mode);
+        let until = if cq || call {
+            (self.touched + self.alone() as f64 * 60_000.0) as i64
+        } else {
+            0
+        };
         self.op.change(|s| {
             s.active = active;
+            s.until = until;
             s.mode = mode;
             s.auto_cq = cq;
             s.auto_call = call;
@@ -801,6 +820,14 @@ impl Run {
         if self.playing.take().is_some() {
             let radio = self.op.radio.clone();
             let _ = self.op.env.events.send(Event::StopPlay(radio));
+        }
+    }
+
+    /// Minutes until the automatic ones stop, after the last action.
+    fn alone(&self) -> u32 {
+        match self.set.alone {
+            0 => ALONE,
+            n => n.min(ALONE_MOST),
         }
     }
 
@@ -1080,8 +1107,14 @@ impl Run {
             return Err("Stopped: the panel is not connected any more".into());
         }
         let auto = self.set.auto_cq || self.set.auto_call;
-        if auto && (self.now)() - self.touched > WATCHDOG_MS {
-            return Err("Stopped: nobody has used this for 30 minutes".into());
+        let alone = self.alone();
+        if auto && (self.now)() - self.touched > alone as f64 * 60_000.0 {
+            let long = match alone {
+                60 => "an hour".to_string(),
+                n if n % 60 == 0 => format!("{} hours", n / 60),
+                n => format!("{n} minutes"),
+            };
+            return Err(format!("Stopped: nobody has used this for {long}"));
         }
         let mut late: Vec<f32> = self.late.iter().copied().collect();
         late.sort_by(f32::total_cmp);
@@ -1635,6 +1668,24 @@ mod tests {
         w.at(125 * 15_000).await;
         assert!(w.says().contains("30 minutes"), "{}", w.says());
         assert!(!w.op.status.borrow().active);
+        assert_eq!((w.op.status.borrow().said - T0) / 60_000, 30);
+        // Longer, if chosen.
+        let mut set = set;
+        (set.alone, set.auto_call) = (60, false);
+        w.command(Command::Set { set: set.clone() }, set).await;
+        let begins = T0 + 125 * 15_000;
+        w.period(126, &[]).await;
+        assert_eq!(w.op.status.borrow().until, begins + 60 * 60_000);
+        for i in (128..364).step_by(2) {
+            w.period(i, &[]).await;
+        }
+        assert!(w.op.status.borrow().active);
+        for i in (364..368).step_by(2) {
+            w.period(i, &[]).await;
+        }
+        w.at(369 * 15_000).await;
+        assert!(w.says().contains("an hour"), "{}", w.says());
+        assert_eq!(w.op.status.borrow().until, 0);
     }
 
     #[tokio::test(start_paused = true)]
