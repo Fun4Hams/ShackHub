@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 /// A station is forgotten after this many seconds.
-const FORGET_S: f64 = 180.0;
+pub(crate) const FORGET_S: f64 = 180.0;
 
 /// Finds the stations of one mode in a signal stream.
 pub trait Skimmer: Send {

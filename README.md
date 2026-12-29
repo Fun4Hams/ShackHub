@@ -833,6 +833,8 @@ was sent last. Stations that call CQ or for a contest are green. Click one to tu
 the radio goes to CW if it is in another mode. The callsigns are in the spectrum of the
 same page too.
 
+- **Every signal has a line** once its text can be read, marked "no call" until the callsign
+  is known. **With callsign** hides the others.
 - **A callsign appears** when it was read twice and came after DE, CQ, TEST or the like.
   That takes 10 to 30 seconds, and keeps most wrong ones out. A callsign can still be
   wrong, so listen before you call. It goes away after three minutes of silence. **Clear**
