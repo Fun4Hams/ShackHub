@@ -1269,6 +1269,18 @@ const panels = (() => {
     };
   }
 
+  // Tunes a radio, and changes its mode if one is given.
+  async function tuneTo(set, state, hz, mode) {
+    // First the frequency: a radio may bring a mode of its own along.
+    const a = await set("vfo.a.freq", hz);
+    if (!a.ok || !mode) return a;
+    await set("mode", mode);
+    // Between CW and other modes some radios move by the pitch, such as Thetis.
+    await new Promise((done) => setTimeout(done, 600));
+    const off = Math.abs(Number(state("vfo.a.freq")) - hz);
+    return off && off <= 1200 ? set("vfo.a.freq", hz) : a;
+  }
+
   // ---------------------------------------------------------- FT8 and FT4
   // ShackHub decodes while a page asks for it. Like the sound it goes on
   // while you look at something else.
@@ -1618,12 +1630,10 @@ const panels = (() => {
       if (!r || !hz) return;
       const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rx${r[2]}.${k}`), v);
       try {
-        // First the frequency: a radio may bring a mode of its own along.
-        const a = await set("vfo.a.freq", hz);
+        const a = await tuneTo(set, state, hz, UPPER.test(state("mode") ?? "") ? "" : "DIGU");
         if (!a.ok) return problem(a.data?.message || "The radio could not be tuned");
-        if (!UPPER.test(state("mode") ?? "")) await set("mode", "DIGU");
-        // A filter for speech or one signal would hide most of them.
         await new Promise((done) => setTimeout(done, 700));
+        // A filter for speech or one signal would hide most of them.
         const width = Number(state("filter.width"));
         if (width && width < 2500 && Number(state("vfo.a.freq")) === hz) await set("filter.width", 3000);
       } catch { problem("No answer from ShackHub"); }
@@ -1833,10 +1843,8 @@ const panels = (() => {
         // It is answered the way it sends.
         const now = rttySetup(r[1]);
         if (rtty && !s.unreadable) for (const k of ["baud", "shift", "reverse"]) if (s.rtty && s.rtty[k] !== now[k]) await api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rtty.${k}`), s.rtty[k]);
-        // First the frequency: a radio may bring a mode of its own along.
-        const a = await set("vfo.a.freq", place(s, !own()));
+        const a = await tuneTo(set, state, place(s, !own()), own() || (rtty && lsb()) ? "" : rtty ? "DIGL" : "CWU");
         if (!a.ok) return problem(a.data?.message || "The radio could not be tuned");
-        if (!own() && !(rtty && lsb())) await set("mode", rtty ? "DIGL" : "CWU");
       } catch { problem("No answer from ShackHub"); }
     }
     function fill() {
