@@ -59,8 +59,8 @@ const CALL: f32 = 2.4;
 const ALONE: f32 = 0.7;
 /// Short words that nobody knows are mostly pieces.
 const PIECE: f32 = 0.5;
-/// An unreadable character mostly belongs to what is beside it, and what is
-/// left without it is no callsign: `*B5B`.
+/// An unreadable character mostly belongs to what follows, and that is no
+/// callsign without it: `*B5B`.
 const UNREAD: f32 = 3.0;
 /// No word is longer.
 const LONGEST: usize = 14;
@@ -86,8 +86,7 @@ pub fn split(all: &[(char, f32)], call: impl Fn(&str) -> Guess) -> Vec<String> {
     let mut best = vec![(0.0f32, 0usize)];
     for to in 1..=all.len() {
         let mut ends = all[to - 1].1.clamp(-2.0, 2.0);
-        let unread = all[to - 1].0 == '*' || all.get(to).is_some_and(|c| c.0 == '*');
-        if unread && ends <= 0.0 {
+        if all[to - 1].0 == '*' && ends <= 0.0 {
             ends -= UNREAD;
         }
         let mut inside = 0.0;
@@ -165,6 +164,7 @@ mod tests {
             ("DE_YO0YOT_A_YO0YOTA", "DE YO0YOTA YO0YOTA"),
             ("DE_O_K2PSC_TU_5NN", "DE OK2PSC TU 5NN"),
             ("TEST_DE *_B5B", "TEST DE *B5B"),
+            ("DE_OK1ZEP_* K", "DE OK1ZEP * K"),
             ("GM_DR_OM_TNX_FER_CALL", "GM DR OM TNX FER CALL"),
         ] {
             assert_eq!(sent(text, 3.0, 7.0), right);
