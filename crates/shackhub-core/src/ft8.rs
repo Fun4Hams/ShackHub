@@ -52,6 +52,11 @@ pub struct Period {
 /// Sound that arrives this much later than the samples before it say was
 /// interrupted.
 const GAP_MS: f64 = 400.0;
+/// If every packet for `LOST_AFTER_MS` comes more than this too late, the
+/// sound in between is lost: radios leave some out when PTT switches.
+const LOST_MS: f64 = 15.0;
+/// A network that is slow for a moment catches up within this time.
+const LOST_AFTER_MS: f64 = 1_000.0;
 /// So much of a period may be missing.
 const MISSING_MS: f64 = 2_000.0;
 
@@ -64,6 +69,8 @@ pub struct Slicer {
     resampler: Resampler,
     /// Time of the next sample at `RATE`, in ms.
     next: Option<f64>,
+    /// Since when all packets were too late, and the smallest delay.
+    late: Option<(f64, f64)>,
     index: i64,
     samples: Vec<i16>,
     /// Samples of this period that never came.
@@ -79,6 +86,7 @@ impl Slicer {
             mode,
             resampler: Resampler::new(RATE),
             next: None,
+            late: None,
             index: i64::MIN,
             samples: Vec::new(),
             missing: 0,
@@ -122,17 +130,36 @@ impl Slicer {
             }
             _ => began,
         };
-        self.next = Some(next);
+        let next = self.found_lost(began, next, now);
+        // Not added up sample by sample: with so large numbers the rounding
+        // errors make it lose a millisecond each second.
+        let at = |i: usize| next + i as f64 * 1000.0 / RATE as f64;
+        self.next = Some(at(new.len()));
         let mut out = None;
-        for s in new {
-            out = self.add(s).or(out);
+        for (i, s) in new.into_iter().enumerate() {
+            out = self.add(s, at(i)).or(out);
         }
         out
     }
 
-    fn add(&mut self, s: i16) -> Option<Period> {
-        let t = self.next.expect("set by push");
-        self.next = Some(t + 1000.0 / RATE as f64);
+    /// Skip what was lost at once. Bit by bit, it would spoil the whole period.
+    fn found_lost(&mut self, began: f64, next: f64, now: f64) -> f64 {
+        let by = began - next;
+        if by <= LOST_MS {
+            self.late = None;
+            return next;
+        }
+        let (since, least) = self.late.map_or((now, by), |(t, l)| (t, l.min(by)));
+        if now - since < LOST_AFTER_MS {
+            self.late = Some((since, least));
+            return next;
+        }
+        self.late = None;
+        next + least
+    }
+
+    /// A sample that was taken at `t`.
+    fn add(&mut self, s: i16, t: f64) -> Option<Period> {
         let long = self.mode.period_ms();
         let index = (t / long as f64).floor() as i64;
         if index != self.index {
@@ -408,6 +435,29 @@ mod tests {
         let x = &p[0].samples;
         assert!(x[72_400..77_600].iter().all(|v| *v == 0));
         assert!(x[78_500..79_500].iter().any(|v| *v > 7000));
+    }
+
+    #[test]
+    fn sound_lost_while_switching_ptt_does_not_spoil_the_next_period() {
+        // How many silent samples are within the signals of each period.
+        let holes = |late: &dyn Fn(usize) -> f64| -> Vec<usize> {
+            let mut s = Slicer::new(Mode::Ft8);
+            let p = listen(&mut s, 24_000, 1_800_000_000_000.0, 45, late);
+            assert_eq!(p.len(), 3);
+            let quiet = |p: &Period| {
+                let pairs = p.samples[6_000..160_000].windows(4);
+                pairs.filter(|w| w.iter().all(|v| *v == 0)).count()
+            };
+            p.iter().map(quiet).collect()
+        };
+        let jitter = |k: usize| (k * 7 % 5) as f64 * 9.0;
+        // PTT on at 0 s and off at 13.7 s: 66 ms are gone each time.
+        let ptt = |k: usize| 66.0 * ((k > 4) as u8 + (k > 548) as u8) as f64;
+        assert_eq!(holes(&ptt)[1..], [0, 0]);
+        assert_eq!(holes(&|k| ptt(k) + jitter(k))[1..], [0, 0]);
+        // Late for 0.8 s, then all of it comes: nothing was lost.
+        let slow = |k: usize| if (700..732).contains(&k) { 90.0 } else { 0.0 };
+        assert_eq!(holes(&|k| slow(k) + jitter(k)), [0, 0, 0]);
     }
 
     #[test]
