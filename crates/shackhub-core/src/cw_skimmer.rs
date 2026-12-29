@@ -3,7 +3,8 @@
 //! are. `cw.rs` reads the code of each one.
 
 use crate::cw::{self, FRAMES};
-use crate::cw_words::{clearly, split};
+use crate::cw_words::{clearly, split, Guess};
+use crate::ft8::plausible;
 use crate::skimmer::{
     end, usual, Band, Cut, Heard, Origin, Place, Reading, Skimmer, Station, Talk, FORGET_S,
 };
@@ -68,6 +69,12 @@ const GAPS: usize = 40;
 const WORD: f32 = 4.65;
 /// A gap this clear ends a word, whatever it is, see `clearly`.
 const CLEAR: f32 = 1.4;
+/// The gaps of someone who sends more evenly than this tell more than usual
+/// words do, see `word_gap`.
+const EVEN: f32 = 3.0;
+/// Everyone forgets a gap at times: no gap is so short that there can't be the
+/// end of a word.
+const MISSED: f32 = 0.75;
 /// With so many characters after it a word doesn't change any more.
 const SETTLED: usize = 5;
 /// Seconds that tell the speed of what follows.
@@ -424,12 +431,21 @@ impl Skimmer for CwSkimmer {
     }
 }
 
-/// Whether it looks like a callsign, also one of a station on the move.
-fn call(word: &str) -> bool {
-    match word.split_once('/') {
-        None => usual(word),
-        Some((call, "P" | "M" | "A" | "MM" | "QRP")) => usual(call),
-        Some((place, call)) => (1..=4).contains(&place.len()) && usual(call),
+/// How much a word looks like a callsign, also one of a station on the move.
+fn call(word: &str) -> Guess {
+    let call = match word.split_once('/') {
+        None => word,
+        Some((call, "P" | "M" | "A" | "MM" | "QRP")) => call,
+        Some((place, call)) if (1..=4).contains(&place.len()) => call,
+        _ => return Guess::No,
+    };
+    if usual(call) {
+        Guess::Yes
+    } else if plausible(call) {
+        // `YO0YOTA`, or `DL1ABC` and a letter of the next word.
+        Guess::Maybe
+    } else {
+        Guess::No
     }
 }
 
@@ -611,15 +627,17 @@ impl Track {
         while self.gaps.len() > GAPS {
             self.gaps.pop_front();
         }
-        let word = cw::word_gap(self.gaps.iter().copied()).unwrap_or(WORD);
+        let (word, apart) = cw::word_gap(self.gaps.iter().copied()).unwrap_or((WORD, 0.0));
         for c in &d.chars[..done] {
             let clear = match c.gap {
                 0 if c.space => CLEAR + 0.1,
                 0 => -1.0,
                 gap => clearly(gap as f32 / d.dit, word),
             };
-            self.open
-                .push((if c.sure < SURE { '*' } else { c.c }, clear));
+            let c = if c.sure < SURE { '*' } else { c.c };
+            // The more even someone sends, the more the gaps tell.
+            let tells = clear * (apart / EVEN).clamp(1.0, 4.0);
+            self.open.push((c, tells.max(-MISSED)));
             if clear > CLEAR {
                 self.settle(0);
             }

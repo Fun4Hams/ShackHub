@@ -385,8 +385,9 @@ fn read(sums: &[f32], parts: &Pieces) -> Decoded {
 
 /// The shortest gap between two words, in dits, for someone who sends with
 /// these gaps between letters and words: by hand they are often longer than
-/// they should be. None if that can't be told.
-pub fn word_gap(gaps: impl Iterator<Item = f32>) -> Option<f32> {
+/// they should be. Also how far apart both kinds are, against how much each of
+/// them varies. None if that can't be told.
+pub fn word_gap(gaps: impl Iterator<Item = f32>) -> Option<(f32, f32)> {
     let mut all: Vec<f32> = gaps.map(f32::ln).collect();
     let n = all.len();
     if n < 12 {
@@ -398,11 +399,14 @@ pub fn word_gap(gaps: impl Iterator<Item = f32>) -> Option<f32> {
     // on average.
     let at = |i: usize| {
         let (a, b) = (mean(&all[..i]), mean(&all[i..]));
-        (i as f32 * (n - i) as f32 * (b - a).powi(2), a, b)
+        (i as f32 * (n - i) as f32 * (b - a).powi(2), a, b, i)
     };
     let best = (n / 2..n).map(at).max_by(|x, y| x.0.total_cmp(&y.0))?;
-    let (_, a, b) = best;
-    (b - a > 0.45).then(|| ((a + b) / 2.0).exp().clamp(4.2, 9.0))
+    let (_, a, b, i) = best;
+    let vary = |v: &[f32], mean: f32| v.iter().map(|x| (x - mean).powi(2)).sum::<f32>();
+    let vary = ((vary(&all[..i], a) + vary(&all[i..], b)) / n as f32).max(0.01);
+    let gap = ((a + b) / 2.0).exp().clamp(4.2, 9.0);
+    (b - a > 0.45).then(|| (gap, (b - a) / vary.sqrt()))
 }
 
 /// When the key is down: from and to, in dits. `loose` moves the edges as a
