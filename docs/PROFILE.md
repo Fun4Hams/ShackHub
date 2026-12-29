@@ -33,7 +33,7 @@ feedback:                                    # a controller shows something
 | `automations`, `sync` | what happens by itself | [below](#automations-and-sync) |
 | `selectors` | one set of controls for several radios | [below](#selectors) |
 | `safety`, `antenna_ports` | limits for transmitting | [below](#safety) |
-| `station`, `memories`, `directions`, `psk_reporter`, `qrz`, `iaru_region`, `server`, `users` | your station and the web UI | [below](#station-memories-and-web-ui) |
+| `station`, `operators`, `memories`, `directions`, `psk_reporter`, `qrz`, `iaru_region`, `server`, `users` | your station and the web UI | [below](#station-memories-and-web-ui) |
 
 **Keys** name every value ShackHub knows, such as `radio.sdr.rx1.mode`. The
 **State** tab shows those that have a value right now, [COMMANDS.md](COMMANDS.md)
@@ -438,6 +438,7 @@ by itself.
 
 ```yaml
 station: { call: DL1ABC, grid: JN58 }        # for FT8, CW and RTTY
+operators: [{ call: DL2XYZ, grid: JN58 }]    # others who take turns with it
 psk_reporter: { enabled: true, antenna: "Dipole, 10 m up" }   # public website
 qrz: { username: DL1ABC, password: "secret" }                 # callsign lookup
 iaru_region: 1                               # band plan: 1 (default), 2 or 3

@@ -511,9 +511,13 @@ data only to accounts with an XML subscription. For a call such as
 
 **Contest** opens the fields for a contest: its name as in ADIF, such as `ARRL-RTTY`, and the exchange
 sent and received. With **Counts up** the one sent is a number that goes up with each logged QSO;
-without it, it stays, such as an age or a zone. Name and sent exchange are kept in this browser,
-and are the same in [CW sending](#cw-sending) and [RTTY sending](#rtty-sending), where `{nr}` in a
-message sends it. If a received number has the short N and T from CW, they are logged as 9 and
+without it, it stays, such as an age or a zone. ShackHub keeps the contest and the number in a
+file next to the profile (`profile.contest.json`), so they are the same in every window and on every
+computer that uses this ShackHub, and also after a restart. The number goes up when the QSO is
+logged, once, even if the connection is lost just then. To correct it, type another one. For the ARRL
+RTTY Roundup, for example, choose `ARRL-RTTY`, type `001` and leave **Counts up** on. Each callsign
+that [takes turns](#several-operators) here has its own number. The number is the same in
+[CW sending](#cw-sending) and [RTTY sending](#rtty-sending), where `{nr}` in a message sends it. If a received number has the short N and T from CW, they are logged as 9 and
 0: `2T` becomes 20. ShackHub checks no duplicates and writes no Cabrillo file; Wavelog
 does that. So far it has only been tested with a simulated Wavelog.
 
@@ -521,6 +525,22 @@ Other logging programs, such as N1MM Logger+ and Log4OM, can get the QSO too,
 see [Send QSOs to a logging program](#send-qsos-to-a-logging-program).
 
 Logging needs the role operator or admin.
+
+### Several operators
+
+If several people with their own callsigns take turns at one ShackHub, enter the others under
+**Settings → Your station → Taking turns**. Then the list **Operator** at the top of the page, and
+of each panel opened alone, says who operates now, and switches it for every window:
+
+- the callsign and locator, in FT8 and FT4, in `{mycall}` of CW and RTTY messages, and for PSK
+  Reporter if that is on;
+- the Wavelog station location in **Log QSO** and for FT8: the one chosen last for this operator,
+  else one with their callsign;
+- the contest and its number: each continues where they stopped.
+
+Everyone with the role operator or admin can switch. It is refused while the radio transmits, while
+FT8 is running, and as long as an FT8 QSO is not logged yet. QSOs that wait for Wavelog still go to
+the station location they were logged for.
 
 ### Switching something over HTTP
 
@@ -1075,8 +1095,9 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
 
 - **It listens closely** for messages to your callsign, and at the frequency of the station
   you work. Such messages are read a few dB weaker than others.
-- **It gives up** after 10 CQs or 6 messages without an answer, and when the
-  station answers someone else.
+- **It gives up** after sending a message 6 times without an answer (**Give up after** sets
+  this number for calls, reports and RR73 alike), after 10 CQs, and when the station answers
+  someone else. FT8 has no official number: each program has its own.
 - **It does not transmit** when the radio was tuned, is not in USB or DIGU, or in split;
   when the signals heard say that the computer's clock is wrong; or when no panel is
   connected (a message on air is finished first). The PTT time limit, the

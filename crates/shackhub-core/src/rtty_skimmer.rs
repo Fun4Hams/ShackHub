@@ -870,7 +870,9 @@ mod tests {
         for (x, y) in found.iter().zip([&all[0], &all[1], &all[3]]) {
             assert!((x.hz - y.hz).abs() < 8.0, "{x:?}");
             assert_eq!(x.rtty, Some(y.setup), "{x:?}");
-            assert!((x.snr as f32 - y.snr).abs() < 5.0, "{x:?}");
+            // It fades by 9 dB.
+            let off = x.snr as f32 - y.snr;
+            assert!(off > -10.0 && off < 5.0, "{x:?}");
         }
         assert!(found[0].cq && found[1].cq && !found[2].cq);
         assert!(k.all[0]

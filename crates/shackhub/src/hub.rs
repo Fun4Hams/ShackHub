@@ -187,6 +187,13 @@ impl Hub {
         self.spots.lock().unwrap().retain(|(c, _)| keep(c));
     }
 
+    /// The contest and its number, for every page.
+    pub fn contest(&self, now: &crate::contest::Contest) {
+        let mut j = serde_json::json!(now);
+        j["t"] = "contest".into();
+        self.send(j);
+    }
+
     pub fn traffic(&self, text: &str) {
         if self.listening() {
             self.send(json!({ "t": "traffic", "text": text }));

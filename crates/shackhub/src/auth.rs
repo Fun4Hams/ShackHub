@@ -161,13 +161,13 @@ pub fn needed_role(method: &Method, path: &str) -> Role {
         (
             true,
             "state" | "status" | "profile" | "ws" | "spectrum" | "audio" | "ft8" | "cw" | "rtty"
-            | "host" | "me",
+            | "host" | "me" | "contest",
         ) if rest != "profile/yaml" => Role::Viewer,
         (false, "state") if *method == Method::PUT => Role::Operator,
         // Storing a frequency or a direction is part of operating a radio.
         (false, "memories" | "directions") => Role::Operator,
         // Logging QSOs too, and it uses the callbook accounts.
-        (_, "qsos") | (true, "callbook") => Role::Operator,
+        (_, "qsos" | "contest" | "operator") | (true, "callbook") => Role::Operator,
         (_, "spots") => Role::Operator,
         // POST /api/mappings/{name} presses a mapped button.
         (false, "mappings") if *method == Method::POST && rest.contains('/') => Role::Operator,
