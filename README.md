@@ -1072,6 +1072,8 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
    logged, or why not. A green line in the list stays. QSOs that are not logged yet are
    kept when ShackHub restarts.
 
+- **It listens closely** for messages to your callsign, and at the frequency of the station
+  you work. Such messages are read a few dB weaker than others.
 - **It gives up** after 10 CQs or 6 messages without an answer, and when the
   station answers someone else.
 - **It does not transmit** when the radio was tuned, is not in USB or DIGU, or in split;
