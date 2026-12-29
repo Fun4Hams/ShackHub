@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The contest and its number, the same for every page, in a file next to the
-//! profile (`profile.contest.json`). The number goes up here, with the QSO, so
+//! The contest and its number, the same for every page and one for each
+//! callsign of the station, in a file next to the profile
+//! (`profile.contest.json`). The number goes up here, with the QSO, so
 //! neither a page that closes nor a restart can lose or repeat one.
 
 use crate::hub::Hub;
 use serde::{Deserialize, Serialize};
+use shackhub_core::config::Profile;
 use shackhub_core::qso::{NewQso, Waiting};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -58,7 +61,31 @@ struct Logged {
 struct Kept {
     #[serde(flatten)]
     now: Contest,
+    /// Whose it is.
+    call: String,
+    /// Those of the others who take turns here.
+    others: BTreeMap<String, Contest>,
     logged: Vec<Logged>,
+}
+
+impl Kept {
+    fn switch(&mut self, call: String) {
+        if self.call == call {
+            return;
+        }
+        let was = std::mem::replace(&mut self.call, call);
+        if was.is_empty() {
+            return;
+        }
+        // Someone new begins at 001 in the same contest.
+        let new = self.others.remove(&self.call).unwrap_or_else(|| Contest {
+            on: self.now.on,
+            name: self.now.name.clone(),
+            ..Default::default()
+        });
+        self.others
+            .insert(was, std::mem::replace(&mut self.now, new));
+    }
 }
 
 /// QSOs a page may ask for again.
@@ -66,6 +93,7 @@ const REMEMBERED: usize = 20;
 
 pub struct Counter {
     path: PathBuf,
+    profile: PathBuf,
     hub: Hub,
     kept: Mutex<Kept>,
     /// One QSO after the other.
@@ -96,11 +124,32 @@ impl Counter {
                 Kept::default()
             }
         };
-        Counter {
+        let new = Counter {
             path,
+            profile: profile.into(),
             hub,
             kept: Mutex::new(kept),
             logging: tokio::sync::Mutex::new(()),
+        };
+        new.operator();
+        new
+    }
+
+    /// As long as this is held no QSO is logged.
+    pub async fn logging(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.logging.lock().await
+    }
+
+    /// The callsign of the station may be another one now.
+    pub fn operator(&self) {
+        let text = std::fs::read_to_string(&self.profile).unwrap_or_default();
+        let station = Profile::from_yaml(&text).ok().and_then(|p| p.station);
+        let Some(call) = station.map(|s| s.call.to_uppercase()) else {
+            return;
+        };
+        let kept = self.change(|k| k.switch(call));
+        if let Err(e) = kept {
+            self.hub.log(&format!("The contest number: {e}"));
         }
     }
 
@@ -286,6 +335,37 @@ mod tests {
         // Something was corrected: logged, but it is the same QSO.
         c.log("wl", qso("b", "DL2ABD", "002"), ok).await.unwrap();
         assert_eq!(c.now().sent, "003");
+    }
+
+    #[test]
+    fn each_callsign_has_its_own_number() {
+        let p = profile("turns");
+        let me = |call: &str| {
+            let text = format!("name: t\nstation: {{ call: {call}, grid: JN58 }}\n");
+            std::fs::write(&p, text).unwrap();
+        };
+        let c = Counter::beside(&p, Hub::new());
+        let set = |sent: &str| {
+            c.set(Change {
+                name: Some("ARRL-RTTY".into()),
+                sent: Some(sent.into()),
+                ..Default::default()
+            })
+        };
+        set("017").unwrap();
+        me("DL1ABC"); // it was entered later
+        c.operator();
+        assert_eq!(c.now().sent, "017");
+        me("DL2XYZ");
+        c.operator();
+        assert_eq!((&*c.now().name, &*c.now().sent), ("ARRL-RTTY", "001"));
+        set("005").unwrap();
+        me("DL1ABC");
+        let c = Counter::beside(&p, Hub::new());
+        assert_eq!(c.now().sent, "017");
+        me("DL2XYZ");
+        c.operator();
+        assert_eq!(c.now().sent, "005");
     }
 
     #[tokio::test]

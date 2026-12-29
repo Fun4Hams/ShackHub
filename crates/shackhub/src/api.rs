@@ -39,6 +39,8 @@
 //! - `PUT  /api/psk_reporter`      set `{enabled, antenna}`: tell PSK Reporter what FT8 and FT4 hear
 //! - `PUT  /api/station`           set `{call, grid}` for FT8 and FT4, or remove it (empty)
 //! - `PUT  /api/qrz`               set `{username, password}` for QRZ.com, or remove it (empty)
+//! - `PUT  /api/operators`         others who take turns: `[{call, grid}, …]`
+//! - `PUT  /api/operator`          who operates now: `{call}`, one of them
 //! - `GET  /api/callbook?call=`    name, locator and country of a station, from QRZ.com
 //! - `GET  /api/ws`                 WebSocket with live events (see `hub.rs`)
 //! - `GET  /`                       the web UI
@@ -218,6 +220,8 @@ pub async fn serve(
         .route("/api/rules/{section}", get(get_rules).post(add_rule))
         .route("/api/rules/{section}/{index}", axum::routing::put(put_rule))
         .route("/api/station", axum::routing::put(put_station))
+        .route("/api/operators", axum::routing::put(put_operators))
+        .route("/api/operator", axum::routing::put(put_operator))
         .route("/api/psk_reporter", axum::routing::put(put_psk_reporter))
         .route("/api/qrz", axum::routing::put(put_qrz))
         .route("/api/callbook", get(callbook))
@@ -434,9 +438,10 @@ fn outcome(r: Result<String, String>) -> (StatusCode, Json<Outcome>) {
 
 impl Api {
     async fn reload(&self) -> Result<String, String> {
-        self.ask(ApiRequest::Reload)
-            .await
-            .map_err(|_| "the bridge is not running".to_string())?
+        let r = self.ask(ApiRequest::Reload).await;
+        // Each callsign has its own number.
+        self.contest.operator();
+        r.map_err(|_| "the bridge is not running".to_string())?
     }
 
     fn read_profile(&self) -> Result<String, String> {
@@ -846,6 +851,49 @@ async fn put_station(State(api): State<Api>, Json(s): Json<Station>) -> impl Int
         };
         let text = profile_edit::set_station(&api.read_profile()?, new.as_ref())?;
         api.save_and_reload(&text).await
+    };
+    outcome(r.await)
+}
+
+/// Others who take turns with the station's callsign.
+async fn put_operators(State(api): State<Api>, Json(all): Json<Vec<Station>>) -> impl IntoResponse {
+    let r = async {
+        not_transmitting(&api).await?;
+        let text = api.read_profile()?;
+        let me = Profile::from_yaml(&text).ok().and_then(|p| p.station);
+        let me = me.ok_or("Enter your callsign and locator first")?;
+        let mut new: Vec<Station> = Vec::new();
+        for s in &all {
+            let s = s.checked()?;
+            if s.call == me.call || new.iter().any(|o| o.call == s.call) {
+                return Err(format!("{} is there already", s.call));
+            }
+            new.push(s);
+        }
+        let text = profile_edit::set_operators(&text, &new)?;
+        api.save_and_reload(&text).await
+    };
+    outcome(r.await)
+}
+
+#[derive(serde::Deserialize)]
+struct WhoOperates {
+    call: String,
+}
+
+/// Another operator takes over: callsign, logbook and contest number.
+async fn put_operator(State(api): State<Api>, Json(new): Json<WhoOperates>) -> impl IntoResponse {
+    let r = async {
+        not_transmitting(&api).await?;
+        api.ft8_tx.open(&api.path.with_extension("ft8.json"))?;
+        // A QSO on its way counts for the one who made it.
+        let _none = api.contest.logging().await;
+        let text = profile_edit::switch_operator(&api.read_profile()?, &new.call)?;
+        api.save_and_reload(&text).await?;
+        api.ft8_tx.forget();
+        let me = station(&api)?.call;
+        api.hub.log(&format!("{me} operates now"));
+        Ok(format!("{me} operates now"))
     };
     outcome(r.await)
 }

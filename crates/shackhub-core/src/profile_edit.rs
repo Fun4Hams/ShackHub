@@ -473,6 +473,34 @@ pub fn set_station(text: &str, station: Option<&Station>) -> Result<String, Stri
     set_top_line(text, "station", line)
 }
 
+/// Set or remove `operators: [{…}, …]`, those who take turns with `station`.
+pub fn set_operators(text: &str, all: &[Station]) -> Result<String, String> {
+    let one = |s: &Station| format!("{{ call: \"{}\", grid: \"{}\" }}", s.call, s.grid);
+    let line = (!all.is_empty()).then(|| {
+        let all: Vec<String> = all.iter().map(one).collect();
+        format!("operators: [{}]", all.join(", "))
+    });
+    set_top_line(text, "operators", line)
+}
+
+/// Swap `station` and the one of the `operators` with this callsign.
+pub fn switch_operator(text: &str, call: &str) -> Result<String, String> {
+    let p = Profile::from_yaml(text).map_err(|e| e.to_string())?;
+    let mut others = p.operators;
+    let same = |s: &Station| s.call.eq_ignore_ascii_case(call.trim());
+    if p.station.as_ref().is_some_and(same) {
+        return Ok(text.into());
+    }
+    let i = others.iter().position(same);
+    let i = i.ok_or_else(|| format!("{call} is not one of the operators under Settings"))?;
+    let new = others[i].checked()?;
+    match p.station {
+        Some(old) => others[i] = old,
+        None => drop(others.remove(i)),
+    }
+    set_operators(&set_station(text, Some(&new))?, &others)
+}
+
 /// Set or remove `psk_reporter: {…}`.
 pub fn set_psk_reporter(text: &str, p: Option<&PskReporter>) -> Result<String, String> {
     let line = p.map(|p| {
@@ -1016,6 +1044,24 @@ feedback: []
         assert!(!s.contains("rx1.mute\" }"));
         assert!(s.contains("  # Jog") && s.contains("# Feedback below"));
         assert!(replace_mapping(BASE, "nope", &m).is_err());
+    }
+
+    #[test]
+    fn operators_take_turns() {
+        let s = |call: &str| Station {
+            call: call.into(),
+            grid: "JN58".into(),
+        };
+        let t = set_station(BASE, Some(&s("DL1ABC"))).unwrap();
+        let t = set_operators(&t, &[s("DL2XYZ"), s("DL3AAA")]).unwrap();
+        let t = switch_operator(&t, "dl2xyz").unwrap();
+        let p = Profile::from_yaml(&t).unwrap();
+        assert_eq!(p.station, Some(s("DL2XYZ")));
+        assert_eq!(p.operators, [s("DL1ABC"), s("DL3AAA")]);
+        assert_eq!(switch_operator(&t, "DL2XYZ").unwrap(), t);
+        assert!(switch_operator(&t, "DL9NOT").is_err());
+        let t = set_operators(&t, &[]).unwrap();
+        assert!(!t.contains("operators"));
     }
 
     #[test]

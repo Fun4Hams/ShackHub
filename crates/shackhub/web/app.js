@@ -193,7 +193,7 @@ function onEvent(ev) {
 
 async function refreshProfile() {
   const r = await api("GET", "/api/profile");
-  if (r.ok) { app.profile = r.data; renderMappings(); rules.changed(); updateKeyList(); fillEndpoints(); renderRadio(); }
+  if (r.ok) { app.profile = r.data; drawOperators(); renderMappings(); rules.changed(); updateKeyList(); fillEndpoints(); renderRadio(); }
   const s = await api("GET", "/api/status");
   if (s.ok) { app.status = s.data; renderStatus(); }
   renderDevices();
@@ -2281,7 +2281,36 @@ function fromProfile() {
     t.interlock.checked = !!limits.interlock;
   }
   drawPorts();
+  drawOperators();
 }
+// Who takes turns here. The list in the header is that of the panels.
+function drawOperators() {
+  const box = $("#operator"), pick = panels.operator();
+  box.classList.toggle("hidden", !pick);
+  box.replaceChildren(...(pick ? [pick] : []));
+  const all = app.profile?.operators || [];
+  $("#operators").replaceChildren(...all.map((s) => {
+    const li = document.createElement("li"), b = document.createElement("button"), t = document.createElement("span");
+    t.textContent = `${s.call} · ${s.grid}`;
+    b.className = "small";
+    b.textContent = "Remove";
+    b.addEventListener("click", () => saveOperators(all.filter((o) => o !== s)));
+    li.append(t, b);
+    return li;
+  }));
+}
+async function saveOperators(all) {
+  const r = await api("PUT", "/api/operators", all).catch(() => null), ok = !!r?.ok && r.data.ok;
+  setMsg($("#operators-msg"), ok, ok ? "Saved" : r?.data?.message || "No answer from ShackHub");
+  if (ok) await refreshProfile();
+  return ok;
+}
+$("#operators-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const s = { call: f.call.value.trim(), grid: f.grid.value.trim() || app.profile?.station?.grid || "" };
+  if (await saveOperators([...(app.profile?.operators || []), s])) f.reset();
+});
 const SAFETY = ["max_drive", "ptt_timeout_s", "antenna_settle_ms"];
 $("#safety-form").addEventListener("submit", async (e) => {
   e.preventDefault();
