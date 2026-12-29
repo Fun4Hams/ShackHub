@@ -74,6 +74,9 @@ pub struct Reading {
     /// RTTY with the tones the wrong way round.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reverse: Option<bool>,
+    /// It sends like RTTY, but no text, see `Station`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
     /// Which signal `text` is of, if it can change between several.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<Origin>,
@@ -109,6 +112,9 @@ pub struct Station {
     pub age: u32,
     /// What it sent last.
     pub text: String,
+    /// It sends like RTTY, but no text: encrypted, or with another speed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
 }
 
 /// Where a tone can be in a radio's receive sound, in Hz.

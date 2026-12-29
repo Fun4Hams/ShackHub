@@ -1828,7 +1828,7 @@ const panels = (() => {
       try {
         // It is answered the way it sends.
         const now = rttySetup(r[1]);
-        if (rtty) for (const k of ["baud", "shift", "reverse"]) if (s.rtty && s.rtty[k] !== now[k]) await api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rtty.${k}`), s.rtty[k]);
+        if (rtty && !s.unreadable) for (const k of ["baud", "shift", "reverse"]) if (s.rtty && s.rtty[k] !== now[k]) await api("PUT", "/api/state/" + encodeURIComponent(`radio.${r[1]}.rtty.${k}`), s.rtty[k]);
         // First the frequency: a radio may bring a mode of its own along.
         const a = await set("vfo.a.freq", place(s, !own()));
         if (!a.ok) return problem(a.data?.message || "The radio could not be tuned");
@@ -1841,10 +1841,10 @@ const panels = (() => {
       list.replaceChildren(...rows.map((s) => {
         const d = el("div", "cw-row" + (s.cq ? " cq" : "") + (Math.abs(place(s, lsb()) - hz) < 100 ? " on" : ""));
         d.style.opacity = 1 - Math.min(0.55, s.age / 180);
-        const how = [mine(s) && "you", rtty && rttyName(s.rtty)].filter(Boolean).join(", ");
-        d.title = `${s.call || "No callsign heard yet"}${how && `, ${how}`}, last heard ${s.age} s ago: ${s.text.trim()}`;
+        const how = [mine(s) && "you", rtty && !s.unreadable && rttyName(s.rtty)].filter(Boolean).join(", ");
+        d.title = `${s.call || "No callsign heard yet"}${how && `, ${how}`}, last heard ${s.age} s ago: ${s.unreadable ? noText : s.text.trim()}`;
         // The end of what was sent is the news.
-        const text = el("i"), last = el("bdo", "", s.text.trim());
+        const text = el("i"), last = el("bdo", "", s.unreadable ? "not readable" : s.text.trim());
         last.dir = "ltr";
         text.append(last);
         d.append(el("span", "", (s.hz / 1000).toFixed(2)), el("b", s.call ? "" : "none", s.call || "no call"), ...(rtty ? [] : [el("span", "", `${s.wpm}`)]), el("span", "", `${s.snr}`), text);
@@ -1870,7 +1870,7 @@ const panels = (() => {
       seen.unnamed = p.unnamed;
       for (const s of p.unnamed) {
         const old = seen.oldUnnamed?.find((o) => Math.abs(o.hz - s.hz) < 60), text = newPart(old?.text, s.text) ?? s.text;
-        if (text.trim()) seen.rows.push({ ...s, text });
+        if (s.unreadable || text.trim()) seen.rows.push({ ...s, text });
       }
       seen.signals = p.signals;
       seen.reading = rtty ? p.reading ?? tunedTo(p) : own() ? p.reading : null;
@@ -1886,8 +1886,8 @@ const panels = (() => {
       const mode = state("mode") ?? "", [from, to] = own() ? [-300, 300] : lsb() ? [-3300, 0] : /^USB|DIGU|DATA-U/i.test(mode) ? [0, 3300] : [-1500, 1500];
       const all = [...p.stations.filter((s) => s.age < 20), ...p.unnamed].filter((s) => s.hz >= hz + from && s.hz <= hz + to);
       const exact = (s) => Math.abs(place(s, lsb()) - hz) < 100;
-      const s = all.sort((a, b) => exact(b) - exact(a) || b.snr - a.snr)[0];
-      return { text: s?.text ?? "", snr: s?.snr };
+      const s = all.sort((a, b) => exact(b) - exact(a) || !!a.unreadable - !!b.unreadable || b.snr - a.snr)[0];
+      return { text: s?.text ?? "", snr: s?.snr, unreadable: s?.unreadable };
     }
     function draw() {
       const d = decoders.get(id), hz = state("vfo.a.freq");
@@ -1904,7 +1904,7 @@ const panels = (() => {
       const now = d && !d.says ? seen.reading : null, text = now ? heardSince(seen, now).trimEnd() : "";
       along.classList.toggle("hidden", !now);
       if (now) {
-        alongText.textContent = text || "Nothing readable on the tuned frequency yet";
+        alongText.textContent = text || (now.unreadable ? noText + (kept.others ? "" : ". Try Other speeds") : "Nothing readable on the tuned frequency yet");
         along.classList.toggle("empty", !text);
         alongInfo.textContent = text ? [now.wpm && `${now.wpm} WPM`, `${now.snr} dB`].filter(Boolean).join(" · ") : "";
         along.scrollTop = along.scrollHeight;
@@ -1950,6 +1950,7 @@ const panels = (() => {
 
   // A station was clicked: its callsign goes into the other controls.
   // How RTTY is sent and read with a radio, and what is unusual about it.
+  const noText = "Sounds like RTTY, but it is no readable text: encrypted, or sent in another way";
   const rttyUsual = { baud: 45.45, shift: 170, tone: 2125, reverse: false };
   const rttySetup = (radio) => Object.fromEntries(Object.entries(rttyUsual).map(([k, v]) => [k, app.state.get(`radio.${radio}.rtty.${k}`) ?? v]));
   const rttyName = (s) => (s ? [s.baud !== rttyUsual.baud && `${s.baud} baud`, s.shift !== rttyUsual.shift && `${s.shift} Hz`, s.reverse && "reversed"].filter(Boolean).join(", ") : "");
@@ -2083,7 +2084,7 @@ const panels = (() => {
       });
       let shown = null;
       function show() {
-        const x = decoders.get(id), now = d.heard && { ...d.heard, text: heardSince(d, d.heard) }, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || (rtty ? `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz` : "What the tuned station sends appears here");
+        const x = decoders.get(id), now = d.heard && { ...d.heard, text: heardSince(d, d.heard) }, levels = d.levels, text = x?.says ? "" : now?.text.trimEnd() ?? "", how = rttySetup(radio()), says = x?.says || (now?.unreadable ? noText : rtty ? `Received text appears here. Tune a station so that its tones are at ${how.tone} and ${how.tone + how.shift} Hz` : "What the tuned station sends appears here");
         const low = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
         // The last word may still be going on: half a callsign is no callsign.
         const whole = /\s$/.test(now?.text ?? ""), look = text ? text + (whole ? " " : "") : says;

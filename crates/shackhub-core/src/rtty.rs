@@ -9,6 +9,8 @@
 use crate::cw::ln_i0;
 use crate::state::Value;
 use serde::Serialize;
+use std::collections::VecDeque;
+use std::sync::LazyLock;
 
 /// Rows in one bit.
 pub const BIT: usize = 6;
@@ -234,6 +236,88 @@ pub fn decode(mark: &[f32], space: &[f32]) -> (Vec<Code>, f32) {
     }
     out.reverse();
     (out, end.0)
+}
+
+/// Tells text from a signal with other bits, such as an encrypted one: there a
+/// way to read characters is found too, but any character comes as often as
+/// any other, and they do not follow one another evenly.
+#[derive(Default)]
+pub struct Sense {
+    /// The last codes that were sure, each with the rows since the one before.
+    codes: VecDeque<(u8, Option<usize>)>,
+}
+
+/// What is usually sent.
+const USUAL: &str = "CQ CQ CQ DE DL1ABC DL1ABC K TEST K1XYZ 599 001 599 123 TU QRZ \
+    THE NAME IS PETER AND MY QTH IS NEAR BERLIN, THANKS FOR THE REPORT, HW CPY? \
+    WEATHER REPORT: NORTH SEA, SOUTHWEST 5 TO 6, LATER WEST 7, SHOWERS, SEA 3 METER. \
+    DAS WETTER IST HEUTE GUT, WIND AUS NORDOST UM 4, ZEITWEISE REGEN 73 ES GL SK ";
+
+impl Sense {
+    /// So many codes tell enough.
+    const LAST: usize = 100;
+    const FEW: usize = 15;
+    const ENOUGH: usize = 50;
+
+    pub fn add(&mut self, code: &Code, before: Option<&Code>) {
+        let since = before.map(|b| code.start.saturating_sub(b.start));
+        self.codes.push_back((code.bits, since));
+        if self.codes.len() > Self::LAST {
+            self.codes.pop_front();
+        }
+    }
+
+    /// How much more likely as text than by chance, for each code.
+    fn likely(&self) -> f32 {
+        static OFTEN: LazyLock<[f32; 32]> = LazyLock::new(|| {
+            let codes = codes(USUAL, 0);
+            let mut n = [0.5f32; 32];
+            for c in &codes {
+                n[*c as usize] += 1.0;
+            }
+            n.map(|n| (32.0 * n / (codes.len() as f32 + 16.0)).ln())
+        });
+        let sum: f32 = self
+            .codes
+            .iter()
+            .map(|(c, _)| OFTEN[*c as usize & 31])
+            .sum();
+        sum / self.codes.len().max(1) as f32
+    }
+
+    /// How many follow the one before in the usual time of this station.
+    fn even(&self) -> f32 {
+        let all: Vec<usize> = self.codes.iter().filter_map(|(_, s)| *s).collect();
+        let near = |x: usize| all.iter().filter(|y| y.abs_diff(x) <= 1).count();
+        let most = (42..=48).map(near).max().unwrap_or(0);
+        most as f32 / all.len().max(1) as f32
+    }
+
+    /// Whether it is text. None if that is not known yet.
+    pub fn text(&self) -> Option<bool> {
+        let n = self.codes.len();
+        if n < Self::FEW {
+            return None;
+        }
+        // The fewer there are, the more can be chance.
+        let least = if n < Self::ENOUGH { 0.25 } else { 0.0 };
+        if self.likely() > least || self.even() > 0.8 {
+            return Some(true);
+        }
+        (n >= Self::ENOUGH).then_some(false)
+    }
+}
+
+impl std::fmt::Debug for Sense {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let n = self.codes.len();
+        write!(
+            f,
+            "{n} codes, likely {:.2}, even {:.2}",
+            self.likely(),
+            self.even()
+        )
+    }
 }
 
 /// Turns codes into characters.

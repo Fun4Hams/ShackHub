@@ -151,6 +151,7 @@ impl CwSkimmer {
                 text: t.talk.text.clone(),
                 wpm: t.speed(),
                 reverse: None,
+                unreadable: false,
                 from: Some(Origin {
                     signal: t.id,
                     start: t.talk.dropped,
@@ -183,6 +184,7 @@ impl CwSkimmer {
                         cq,
                         age: 0,
                         text: end(&t.talk.text, SHOWN).to_string(),
+                        unreadable: false,
                     };
                     self.heard.add(s, now);
                 }
