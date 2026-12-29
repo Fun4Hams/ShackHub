@@ -141,6 +141,10 @@ impl CwSkimmer {
         }
     }
 
+    fn hz(&self, t: &Track) -> f64 {
+        self.place.map_or(t.hz, |p| p.hz(t.hz))
+    }
+
     /// Where the tuned station is: in the sound its tone.
     fn tuned_to(&self) -> Option<f64> {
         self.place.map_or(self.dial, |p| p.pitch)
@@ -336,6 +340,29 @@ impl Skimmer for CwSkimmer {
         self.heard.list(self.band.now())
     }
 
+    fn unnamed(&self) -> Vec<Station> {
+        let named = self.stations();
+        let known = |t: &Track| named.iter().any(|s| (s.hz - self.hz(t)).abs() < 40.0);
+        let mut all: Vec<Station> = self
+            .tracks
+            .iter()
+            .filter(|t| t.is_text() && !known(t))
+            .map(|t| Station {
+                call: String::new(),
+                hz: self.hz(t),
+                wpm: t.speed(),
+                rtty: None,
+                snr: t.db(),
+                cq: false,
+                age: t.gone,
+                text: end(&t.talk.text, SHOWN).to_string(),
+                unreadable: false,
+            })
+            .collect();
+        all.sort_by(|a, b| a.hz.total_cmp(&b.hz));
+        all
+    }
+
     fn push_sound(&mut self, samples: &mut dyn Iterator<Item = f32>, place: Place) -> bool {
         if self.place != Some(place) {
             self.place = Some(place);
@@ -390,6 +417,15 @@ impl Track {
     /// Above the noise in 500 Hz.
     fn db(&self) -> i32 {
         (10.0 * (self.snr * NOISE_WIDTH / 500.0).max(1e-3).log10()).round() as i32
+    }
+
+    /// Whether it has sent something that looks like text.
+    fn is_text(&self) -> bool {
+        let words = self.talk.text.split_whitespace();
+        let good = |w: &&str| {
+            w.len() > 1 && !w.contains('*') && !w.trim_matches(['E', 'T', 'I']).is_empty()
+        };
+        self.dit.is_some() && words.filter(good).count() >= 2
     }
 
     fn drop_rows(&mut self, n: usize) {

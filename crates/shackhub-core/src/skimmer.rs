@@ -461,6 +461,9 @@ pub(crate) struct Talk {
     pub dropped: usize,
     /// Words came since `news` was asked.
     fresh: bool,
+    /// Who sends, if it takes more than whole words to tell, and whether it
+    /// is a CQ.
+    glued: Option<(String, bool)>,
 }
 
 /// Longer than this it is no word that is still going on, but something that
@@ -484,6 +487,7 @@ impl Talk {
             .iter()
             .filter(move |(call, c)| c.sends && c.points >= 3 && recent.contains(call))
             .map(|(call, c)| (call, c.cq))
+            .chain(self.glued.as_ref().map(|(call, cq)| (call, *cq)))
     }
 
     /// Only the end is shown.
@@ -585,11 +589,83 @@ impl Talk {
                 }
             }
             self.words.push_back(w);
-            if self.words.len() > 12 {
+            if self.words.len() > 16 {
                 self.words.pop_front();
             }
         }
+        self.glued = None;
+        if self.senders().next().is_none() {
+            self.glued = self.glued();
+        }
     }
+
+    /// Finds `DEI1G IS I1 GIS` and `EIZ0ABC IZ0ABC`: a callsign that comes at
+    /// least twice in the last words, wherever the gaps are, first after DE,
+    /// CQ and the like.
+    fn glued(&self) -> Option<(String, bool)> {
+        // Of each callsign: how often, the fewest gaps in it, whether it
+        // sends, how many characters ago it came last, and how often a word
+        // ended with it.
+        let mut all: BTreeMap<&str, (usize, usize, bool, usize, usize)> = BTreeMap::new();
+        // No callsign goes on after a pause.
+        let words: Vec<&str> = self.words.iter().map(|w| w.as_str()).collect();
+        let parts: Vec<(String, Vec<usize>)> = words
+            .split(|w| w.is_empty())
+            .map(|part| {
+                let mut at = 0;
+                let ends = part.iter().map(|w| {
+                    at += w.len();
+                    at
+                });
+                (part.concat(), ends.collect())
+            })
+            .collect();
+        let mut after: usize = parts.iter().map(|p| p.0.len()).sum();
+        for (text, ends) in &parts {
+            let mut from = 0;
+            while from < text.len() {
+                for to in from + 4..=(from + 6).min(text.len()) {
+                    let call = &text[from..to];
+                    if !usual(call) {
+                        continue;
+                    }
+                    let gaps = ends.iter().filter(|e| (from + 1..to).contains(*e)).count();
+                    let sends = (0..=1).any(|stray| {
+                        let before = from.checked_sub(stray).map(|i| &text[..i]);
+                        before.is_some_and(|b| BEFORE[..4].iter().any(|w| b.ends_with(w)))
+                    });
+                    let asked = ["5NN", "599"].iter().any(|r| text[to..].starts_with(r));
+                    let c = all.entry(call).or_insert((0, gaps, false, 0, 0));
+                    c.0 += !asked as usize;
+                    c.1 = c.1.min(gaps);
+                    c.2 |= sends;
+                    c.3 = after - to;
+                    c.4 += ends.contains(&to) as usize;
+                }
+                from += 1;
+            }
+            after -= text.len();
+        }
+        let (call, _) = all
+            .into_iter()
+            .filter(|(_, (count, _, sends, ago, whole))| {
+                *count >= 2 && *sends && *ago < 24 && whole * 2 >= *count
+            })
+            // A part of a callsign comes at least as often as all of it.
+            .max_by_key(|(call, (count, gaps, ..))| 10 * count + 11 * call.len() - 12 * gaps)?;
+        let cq = ["CQ", "TEST", "QRZ"];
+        let cq = parts.iter().any(|(t, _)| cq.iter().any(|w| t.contains(w)));
+        Some((call.to_string(), cq))
+    }
+}
+
+/// Whether it looks like most callsigns: up to three letters at the end.
+fn usual(call: &str) -> bool {
+    let last = call.rfind(|c: char| c.is_ascii_digit());
+    let letters = |s: &str| s.bytes().all(|b| b.is_ascii_uppercase());
+    last.is_some_and(|i| (1..=3).contains(&(call.len() - i - 1)) && letters(&call[i + 1..]))
+        && call.is_ascii()
+        && plausible(call)
 }
 
 /// Words before the callsign of the one who sends.
@@ -741,6 +817,18 @@ mod tests {
         assert_eq!(who("K1ABC 5NN 001 TU W2TME CQ"), "W2TME");
         assert_eq!(who("TU W2TME CQ | K1ABC K1ABC |"), "W2TME");
         assert_eq!(who("W2TME | K1ABC |"), "");
+        // As real stations were read.
+        for (text, call) in [
+            ("CQ DEI1G IS I1 GIS CQ CQ CQ DEI1 GIS I1 GIS +", "I1GIS"),
+            ("CQ CQ DE EIZ0LKW IIZ0L KW IZ0LKW PSE K |", "IZ0LKW"),
+            ("CQCQADEEA3FM EA3FM TEA3FME EEUTK", "EA3FM"),
+            ("CQ EQDE HB9GCE B9GCE HB9GCE PSE K |", "HB9GCE"),
+            ("D*QDE DH2UAI DH2UAI K |", "DH2UAI"),
+            ("OK1ZEP OEK1ZEP | UR 5NN 5NN", ""),
+            ("DR DE HANS UR RST 599 5NN NAME HANS", ""),
+        ] {
+            assert_eq!(who(text), call, "{text}");
+        }
     }
 
     #[test]
