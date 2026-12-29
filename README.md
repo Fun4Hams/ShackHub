@@ -22,10 +22,11 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
 > bridge's default topic is now `shackhub` (set `topic: midi2cat` to keep
 > the old one).
 
-> **Status:** 1.3, with [FT8 and FT4](#ft8-and-ft4), a [CW skimmer](#cw-skimmer)
-> and [CW sending](#cw-sending) in web panels. ShackHub is tested with
-> Thetis, an FTX-1 and the Behringer X-Touch One and Universal; rotators,
-> antenna switches and RTTY so far with simulated devices only.
+> **Status:** 1.4, with [FT8 and FT4](#ft8-and-ft4), a [CW skimmer](#cw-skimmer),
+> [CW sending](#cw-sending) and [RTTY](#rtty-sending) in web panels. ShackHub is tested with
+> Thetis, an FTX-1 and the Behringer X-Touch One and Universal; antenna switches
+> so far with simulated devices only. RTTY sending is tested with an FTX-1 into a
+> dummy load.
 > The profile format is
 > stable (`version: 1`); later releases update older profiles by themselves.
 > New here? Start with [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md).
