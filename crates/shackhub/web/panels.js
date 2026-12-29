@@ -1354,7 +1354,7 @@ const panels = (() => {
       const url = new URL(path, document.baseURI);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(url);
-      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else if (m.psk) { d.psk = m.psk; news(); } else if (m.level) { d.level = m.level; d.loud?.(m.level); } else if (m.qso) { d.qso = m.qso; news(); sent(m.qso); } else got(m); };
+      ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.says !== undefined) tell(m.says); else if (m.psk) { d.psk = m.psk; news(); } else if (m.level) { d.level = m.level; d.loud?.(m.level); } else if (m.qso) { d.qso = m.qso; d.ends = m.qso.left ? Date.now() + m.qso.left : 0; news(); sent(m.qso); } else got(m); };
       ws.onopen = () => news(true);
       // Keep the reason if there was one.
       ws.onclose = () => { tell(d.says || "No connection to ShackHub"); timer = setTimeout(connect, 1500); };
@@ -1386,6 +1386,15 @@ const panels = (() => {
     alone.title = "Auto CQ and Auto call stop so long after you last did something here. Your licence may ask you to stay at the radio";
     const halt = btn("Halt TX", "Stops at once, and switches PTT off in any case", () => tell({ t: "halt" }));
     halt.classList.add("danger");
+    const left = btn("", "Then Auto CQ and Auto call stop. Click to start the time again", () => settings());
+    left.classList.add("ft8-left");
+    function drawLeft() {
+      const ends = decoders.get(id)?.ends, s = Math.max(0, Math.ceil((ends - Date.now()) / 1000));
+      left.classList.toggle("hidden", !ends || !target());
+      left.classList.toggle("bad", s < 300);
+      const two = (n) => String(n).padStart(2, "0"), h = Math.floor(s / 3600);
+      left.textContent = `Stops in ${h ? h + ":" + two(Math.floor(s / 60) % 60) : Math.floor(s / 60)}:${two(s % 60)} ↻`;
+    }
     // The automatic ones are never kept: they are off when the page opens.
     const auto = { auto_cq: false, auto_call: false };
     for (const [k, text, title] of [
@@ -1403,7 +1412,7 @@ const panels = (() => {
         settings();
       });
     }
-    send.append(own, free, cq, most, ...Object.values(boxes).map((b) => b.parentElement), alone, halt);
+    send.append(own, free, cq, most, ...Object.values(boxes).map((b) => b.parentElement), alone, left, halt);
     // ------------------------------------------------ levels
     // What comes from the radio, on the scale of WSJT-X, and how loud the
     // sound for it is. The radio's own meters say whether that is right.
@@ -1481,6 +1490,7 @@ const panels = (() => {
         boxes[k].checked = auto[k];
       }
       e.classList.toggle("sending", !!q?.sending.length);
+      drawLeft();
       // Red as long as anything may go out.
       send.classList.toggle("on", !!q?.active || onAir());
       now.replaceChildren(...(q?.qsos || []).map((x) => {
@@ -1785,6 +1795,7 @@ const panels = (() => {
       if (e.isConnected) e.drawn = true; else if (e.drawn) return clearInterval(timer);
       const long = kept.mode === "ft4" ? 7500 : 15000;
       done.style.width = decoders.has(id) ? (Date.now() % long) / long * 100 + "%" : 0;
+      drawLeft();
     }, 250);
     if (kept.on && !editor && !decoders.has(id)) start();
     fill(true);

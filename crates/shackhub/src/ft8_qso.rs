@@ -148,6 +148,8 @@ pub struct Status {
     pub start: i64,
     pub auto_cq: bool,
     pub auto_call: bool,
+    /// When the automatic ones stop, Unix time in ms; 0: none is on.
+    pub until: i64,
     pub qsos: Vec<Shown>,
     /// Why it ended, or what is wrong.
     pub says: String,
@@ -673,8 +675,14 @@ impl Run {
             .collect::<Vec<_>>()
             .join(", ");
         let (cq, call, mode) = (self.set.auto_cq, self.set.auto_call, self.mode);
+        let until = if cq || call {
+            (self.touched + self.alone() as f64 * 60_000.0) as i64
+        } else {
+            0
+        };
         self.op.change(|s| {
             s.active = active;
+            s.until = until;
             s.mode = mode;
             s.auto_cq = cq;
             s.auto_call = call;
@@ -812,6 +820,14 @@ impl Run {
         if self.playing.take().is_some() {
             let radio = self.op.radio.clone();
             let _ = self.op.env.events.send(Event::StopPlay(radio));
+        }
+    }
+
+    /// Minutes until the automatic ones stop, after the last action.
+    fn alone(&self) -> u32 {
+        match self.set.alone {
+            0 => ALONE,
+            n => n.min(ALONE_MOST),
         }
     }
 
@@ -1091,10 +1107,7 @@ impl Run {
             return Err("Stopped: the panel is not connected any more".into());
         }
         let auto = self.set.auto_cq || self.set.auto_call;
-        let alone = match self.set.alone {
-            0 => ALONE,
-            n => n.min(ALONE_MOST),
-        };
+        let alone = self.alone();
         if auto && (self.now)() - self.touched > alone as f64 * 60_000.0 {
             let long = match alone {
                 60 => "an hour".to_string(),
@@ -1660,7 +1673,10 @@ mod tests {
         let mut set = set;
         (set.alone, set.auto_call) = (60, false);
         w.command(Command::Set { set: set.clone() }, set).await;
-        for i in (126..364).step_by(2) {
+        let begins = T0 + 125 * 15_000;
+        w.period(126, &[]).await;
+        assert_eq!(w.op.status.borrow().until, begins + 60 * 60_000);
+        for i in (128..364).step_by(2) {
             w.period(i, &[]).await;
         }
         assert!(w.op.status.borrow().active);
@@ -1669,6 +1685,7 @@ mod tests {
         }
         w.at(369 * 15_000).await;
         assert!(w.says().contains("an hour"), "{}", w.says());
+        assert_eq!(w.op.status.borrow().until, 0);
     }
 
     #[tokio::test(start_paused = true)]
