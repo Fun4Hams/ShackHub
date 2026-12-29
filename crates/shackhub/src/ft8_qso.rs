@@ -40,7 +40,7 @@ const PRESENT: Duration = Duration::from_secs(7);
 const ALONE: u32 = 30;
 /// The most it may ask for.
 const ALONE_MOST: u32 = 240;
-/// The most calls to a station that does not answer.
+/// The most a message is sent without an answer.
 const CALLS_MOST: u32 = 20;
 /// A station that did not answer is left alone for so long.
 const REST_MS: f64 = 10.0 * 60_000.0;
@@ -80,8 +80,8 @@ pub struct Settings {
     pub most: usize,
     pub auto_cq: bool,
     pub auto_call: bool,
-    /// Give up a station after so many calls without an answer; 0: the usual
-    /// number.
+    /// Give up after sending a message so often without an answer; 0: the
+    /// usual number.
     pub calls: u32,
     /// The automatic ones stop so many minutes after the last action; 0: the
     /// usual time.
@@ -743,7 +743,7 @@ impl Run {
                 self.set = set;
                 let calls = self.calls();
                 for a in &mut self.qsos {
-                    a.qso.call_at_most(calls);
+                    a.qso.send_at_most(calls);
                 }
                 let last = self.last.take();
                 let old = (self.now)() - 2.5 * self.mode.period_ms() as f64;
@@ -863,7 +863,7 @@ impl Run {
     }
 
     fn add(&mut self, mut qso: Qso) {
-        qso.call_at_most(self.calls());
+        qso.send_at_most(self.calls());
         let step = limits(self.mode).1;
         let base = self.set.hz.clamp(200.0, 2_900.0);
         // Upwards if there is room for all of them.

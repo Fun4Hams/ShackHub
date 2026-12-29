@@ -1384,9 +1384,9 @@ const panels = (() => {
     for (const [n, t] of [[30, "30 min"], [60, "1 hour"], [120, "2 hours"], [240, "4 hours"]]) alone.append(new Option(`Stop after ${t}`, n));
     alone.value = kept.alone ?? 30;
     alone.title = "Auto CQ and Auto call stop so long after you last did something here. Your licence may ask you to stay at the radio";
-    for (const n of [1, 2, 3, 4, 6, 10, 15]) calls.append(new Option(`Give up after ${n} ${n > 1 ? "calls" : "call"}`, n));
+    for (const n of [1, 2, 3, 4, 6, 10, 15]) calls.append(new Option(`Give up after ${n} ${n > 1 ? "tries" : "try"}`, n));
     calls.value = kept.calls ?? 6;
-    calls.title = "So often a station is called that does not answer. Once it has answered, each message is still repeated up to 6 times";
+    calls.title = "So often each message is sent when no answer comes: calls, reports and RR73. A CQ is sent up to 10 times";
     const halt = btn("Halt TX", "Stops at once, and switches PTT off in any case", () => tell({ t: "halt" }));
     halt.classList.add("danger");
     const left = btn("", "Then Auto CQ and Auto call stop. Click to start the time again", () => settings());
