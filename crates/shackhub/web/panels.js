@@ -2070,7 +2070,9 @@ const panels = (() => {
       const sendLevel = () => { clearTimeout(waiting); waiting = 0; decoders.get(id)?.send({ band: band(), db: +loud.value }); };
       loud.addEventListener("input", () => { held = Date.now(); say(); if (!waiting) waiting = setTimeout(sendLevel, 150); });
       loud.addEventListener("change", () => { held = Date.now(); say(); sendLevel(); });
-      const source = () => (radio() ? `api/${rtty ? "rtty" : "cw"}/${encodeURIComponent(radio())}/1?sound=true` : "");
+      const source = () => (radio() ? `api/${rtty ? "rtty" : "cw"}/${encodeURIComponent(radio())}/1?sound=true${swapped() ? "&mirror=true" : ""}` : "");
+      // A skimmer or spectrum of the same radio knows if left and right are swapped.
+      const swapped = () => !rtty && Object.values(all()[name]?.surface.controls || {}).some((x) => x.mirror);
       function got(m) {
         if (m.levels) d.levels = m.levels; else d.heard = m.reading;
         views.get(id)?.changed?.();

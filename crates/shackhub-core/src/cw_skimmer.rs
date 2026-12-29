@@ -52,6 +52,10 @@ const BESIDE: usize = 4;
 const MARGIN: f32 = 0.05;
 /// Seconds of silence between two stations.
 const PAUSE: f32 = 0.6;
+/// Slices beside a station that tell the noise now, and over how many rows
+/// before and after.
+const SIDE: std::ops::RangeInclusive<usize> = 4..=7;
+const AROUND: usize = 16;
 /// Seconds that tell the speed of what follows.
 const KEEP: f32 = 2.5;
 
@@ -64,6 +68,9 @@ struct Track {
     hz: f64,
     /// Not read yet, in multiples of the noise.
     power: Vec<f32>,
+    /// In receive sound: the noise beside it in each row of `power`, in the
+    /// same unit. The AGC of a radio turns it up in every pause.
+    beside: Vec<f32>,
     /// The last of what was read, since the last pause.
     before: Vec<f32>,
     /// Seconds without it.
@@ -91,6 +98,15 @@ impl CwSkimmer {
     /// `mirror`: the radio sends the frequencies the wrong way round.
     pub fn new(rate: u32, mirror: bool) -> Self {
         Self::of(Band::new(Self::cut(), rate, mirror))
+    }
+
+    /// Reads only where the radio is tuned to.
+    pub fn along(rate: u32, mirror: bool) -> Self {
+        let cut = Cut {
+            parts: &[],
+            ..Self::cut()
+        };
+        Self::of(Band::new(cut, rate, mirror))
     }
 
     /// For the receive sound of a radio, see `push_sound`.
@@ -242,6 +258,12 @@ impl CwSkimmer {
                 slice: p,
                 hz: self.band.exact(&mean, p),
                 power: self.band.rows.iter().map(|r| r[p] / noise[p]).collect(),
+                beside: if self.place.is_some() {
+                    let rows = self.band.rows.iter();
+                    rows.map(|r| beside(r, p) / noise[p]).collect()
+                } else {
+                    Vec::new()
+                },
                 before: Vec::new(),
                 gone: 0,
                 dit: None,
@@ -274,6 +296,10 @@ impl Skimmer for CwSkimmer {
                         0.0
                     };
                     let power = (row[t.slice] - clicks).max(0.0);
+                    if self.place.is_some() {
+                        let side = beside(row, t.slice) / self.band.noise[t.slice];
+                        t.beside.push(side);
+                    }
                     t.power.push(power / self.band.noise[t.slice]);
                 }
             }
@@ -325,7 +351,38 @@ impl Skimmer for CwSkimmer {
     }
 }
 
+/// The noise around a slice in one row: what most slices there have.
+fn beside(row: &[f32], slice: usize) -> f32 {
+    let below = SIDE.filter_map(|k| slice.checked_sub(k));
+    let mut part: Vec<f32> = below
+        .chain(SIDE.map(|k| slice + k))
+        .filter_map(|i| row.get(i).copied())
+        .collect();
+    let k = part.len() / 2;
+    // The median of noise is below its mean.
+    *part.select_nth_unstable_by(k, f32::total_cmp).1 / 0.7
+}
+
 impl Track {
+    /// Not read yet, in multiples of the noise at that moment.
+    fn quieted(&self) -> Vec<f32> {
+        if self.beside.is_empty() {
+            return self.power.clone();
+        }
+        let n = self.beside.len();
+        let mut sums = vec![0.0f32; n + 1];
+        for (i, b) in self.beside.iter().enumerate() {
+            sums[i + 1] = sums[i] + b;
+        }
+        let power = self.power.iter().enumerate();
+        power
+            .map(|(i, p)| {
+                let (from, to) = (i.saturating_sub(AROUND), (i + AROUND + 1).min(n));
+                p / ((sums[to] - sums[from]) / (to - from) as f32).max(1.0)
+            })
+            .collect()
+    }
+
     fn speed(&self) -> Option<u32> {
         self.dit.map(|d| cw::wpm(d).round() as u32)
     }
@@ -335,6 +392,11 @@ impl Track {
         (10.0 * (self.snr * NOISE_WIDTH / 500.0).max(1e-3).log10()).round() as i32
     }
 
+    fn drop_rows(&mut self, n: usize) {
+        self.power.drain(..n);
+        self.beside.drain(..n.min(self.beside.len()));
+    }
+
     /// Read on. True if there are new words. `careful`: look for another speed
     /// not only after pauses.
     fn read(&mut self, careful: bool) -> bool {
@@ -342,8 +404,9 @@ impl Track {
         if self.power.len() < 2 * late {
             return false;
         }
+        let power = self.quieted();
         let quiet = self.snr * 0.03;
-        let e = cw::evidence(&self.power, quiet);
+        let e = cw::evidence(&power, quiet);
         // After a pause it may be someone else.
         let begins = e.windows(3).position(|w| w.iter().all(|x| *x > 1.0));
         if begins.is_none_or(|i| i > (FRAMES * PAUSE) as usize) {
@@ -355,7 +418,7 @@ impl Track {
         };
         // The speed is found with what came just before. Dits of a slow station
         // can be the dahs of a fast one: that fits, but not as well.
-        let more = [&self.before[..], &self.power[..]].concat();
+        let more = [&self.before[..], &power[..]].concat();
         let more = cw::evidence(&more, quiet);
         let near = |dit: f32| [dit * 0.93, dit, dit * 1.075];
         let last = self.dit.map(|dit| cw::decode(&more, &near(dit)));
@@ -415,13 +478,13 @@ impl Track {
         let Some(last) = done.checked_sub(1) else {
             // Nothing for long, or something that is no code.
             if self.power.len() > (FRAMES * 9.0) as usize {
-                self.power.drain(..self.power.len() - 2 * late);
+                self.drop_rows(self.power.len() - 2 * late);
                 self.talk.space();
             }
             return false;
         };
         // Without the silence after it.
-        let mut loud = self.power[..(d.chars[last].end + 1).min(self.power.len())].to_vec();
+        let mut loud = power[..(d.chars[last].end + 1).min(power.len())].to_vec();
         let k = loud.len() * 4 / 5;
         self.snr = *loud.select_nth_unstable_by(k, f32::total_cmp).1;
         for c in &d.chars[..done] {
@@ -431,7 +494,8 @@ impl Track {
             }
         }
         let end = d.chars[last].end + d.dit as usize;
-        self.before.extend(self.power.drain(..end));
+        self.before.extend(&power[..end]);
+        self.drop_rows(end);
         let old = self.before.len().saturating_sub((FRAMES * KEEP) as usize);
         self.before.drain(..old);
         true
@@ -859,6 +923,59 @@ mod tests {
         // Tuned away.
         k.tuned(14_201_000.0);
         assert_eq!(k.reading().unwrap().text, "");
+    }
+
+    /// A radio turns its sound up as soon as the station pauses, and the noise
+    /// with it.
+    #[test]
+    fn noise_in_pauses_is_no_code() {
+        let rate = 24_000;
+        let cw = Place {
+            dial: 7e6,
+            pitch: Some(600.0),
+            lower: false,
+        };
+        for (low, high) in [(350.0, 850.0), (200.0, 3000.0)] {
+            for decay_s in [0.1, 0.25, 0.5] {
+                for snr in [6.0, 12.0, 20.0, 33.0] {
+                    let mut s = band(
+                        rate,
+                        0.0,
+                        14,
+                        &[sender("CQ DE SP9XYZ SP9XYZ", 600.0, 28.0, snr)],
+                    );
+                    s.extend(band(rate, 0.0, 8, &[]));
+                    s.extend(band(rate, 0.0, 9, &[sender("UP 5NN TU", 600.0, 24.0, snr)]));
+                    s.extend(band(rate, 0.0, 12, &[]));
+                    let raw = crate::skimmer::passed(low, high, rate, s);
+                    let loud = raw.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+                    let (up, fall) = (1.0 / (0.002 * rate as f32), 1.0 / (decay_s * rate as f32));
+                    let mut level = loud * 1e-3;
+                    let sound = raw.iter().map(|x| {
+                        let to = x.abs().max(loud * 1e-3);
+                        level += (to - level) * if to > level { up } else { fall };
+                        (x / level * 0.15).clamp(-1.0, 1.0)
+                    });
+                    let mut k = CwSkimmer::sound(rate);
+                    let sound: Vec<f32> = sound.collect();
+                    let mut text = String::new();
+                    for c in sound.chunks(600) {
+                        k.push_sound(&mut c.iter().copied(), cw);
+                        if let Some(r) = k.reading() {
+                            text = r.text.clone();
+                        }
+                    }
+                    println!("{low}-{high} Hz, {decay_s} s, {snr} dB: {text}");
+                    assert!(text.contains("SP9XYZ"));
+                    assert!(text.trim_end().ends_with("UP 5NN TU"), "noise at the end");
+                    // The beginning is cut off, and so is what comes before
+                    // the pause.
+                    let words = "NQ CQ DE SP9XYZ SA UP 5NN TU";
+                    let new = |w: &&str| !words.split(' ').any(|x| x == *w);
+                    assert!(text.split_whitespace().filter(new).count() <= 2);
+                }
+            }
+        }
     }
 
     #[test]
