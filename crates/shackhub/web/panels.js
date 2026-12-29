@@ -2037,7 +2037,7 @@ const panels = (() => {
     send.disabled = stop.disabled = log.disabled = !ctx.enabled;
     nr.title = "The exchange you send in a contest, {nr} in a message. A number goes up with each logged QSO";
     nr.value = contest.sent;
-    nr.addEventListener("change", () => contestSet({ sent: nr.value.trim().toUpperCase() }));
+    nr.addEventListener("change", async () => { const no = await contestSet({ sent: nr.value.trim().toUpperCase() }); if (no) tell(no, true); });
     row.append(callBox, rstBox, nrBox, ...(rtty ? [] : [wpmBox]), log, stop);
     line.append(textBox, send);
     const past = el("div", "cw-past");
@@ -2279,7 +2279,7 @@ const panels = (() => {
       logDialog(radio(), { call: his(), rst_sent: r, ...(rtty && { mode: "RTTY" }) }, d.began, () => {
         call.value = d.call = "";
         d.began = undefined;
-        if (!contest.on) contestCount(); // else the form has counted
+        if (!contest.on) contestCount(); // else ShackHub has counted
       });
     });
     let noted = "";
@@ -2318,8 +2318,9 @@ const panels = (() => {
     close.addEventListener("click", () => box.close());
     foot.append(close);
     box.append(el("h2", "", "Log QSO"), form.el, foot);
-    box.addEventListener("close", () => { clearInterval(timer); drafts.delete(key); box.remove(); if (d.last) done(); });
+    box.addEventListener("close", () => { clearInterval(timer); windows.delete(form); drafts.delete(key); box.remove(); if (d.last) done(); });
     document.body.append(box);
+    windows.add(form);
     box.showModal();
     form.el.querySelector(".q-call input").dispatchEvent(new Event("change")); // name and locator
     if (contest.on) form.el.querySelector(".q-exch_rcvd input").focus();
@@ -2748,13 +2749,26 @@ const panels = (() => {
   }
   // GERMANY, from Wavelog, as it is written.
   const country = (t) => t.toLowerCase().replace(/(^|[\s(\-.])(?!(?:of|and|the)\b)\p{L}/gu, (m) => m.toUpperCase());
-  // The contest, one for the page: every form logs it and counts its numbers.
+  // The contest and its number. ShackHub keeps them, the same for every page,
+  // and counts when it logs a QSO.
   const CONTESTS = ["ARRL-RTTY", "ARRL-DX-CW", "ARRL-DX-SSB", "BARTG-RTTY", "CQ-WPX-CW", "CQ-WPX-RTTY", "CQ-WPX-SSB", "CQ-WW-CW", "CQ-WW-RTTY", "CQ-WW-SSB", "DARC-WAEDC-CW", "DARC-WAEDC-RTTY", "DARC-WAEDC-SSB", "IARU-HF"];
-  const contest = { on: false, name: "", sent: "001", count: true, ...keep.get("contest") };
+  const contest = { on: false, name: "", sent: "001", count: true };
+  const windows = new Set(); // Log QSO in a window is none of the views
+  function contestShow(now) {
+    for (const k of Object.keys(contest)) if (k in now) contest[k] = now[k];
+    for (const v of [...views.values(), ...windows]) v.contest?.();
+  }
+  // Says why it did not work.
+  let contestSaved = Promise.resolve();
   function contestSet(what) {
-    Object.assign(contest, what);
-    keep.set("contest", contest);
-    for (const v of views.values()) v.contest?.();
+    const old = { ...contest };
+    contestShow(what);
+    return contestSaved = contestSaved.then(async () => {
+      const r = await api("PUT", "/api/contest", what).catch(() => null);
+      if (r?.ok) return "";
+      contestShow(Object.fromEntries(Object.keys(what).map((k) => [k, old[k]])));
+      return "Not changed: " + (r?.data?.message || "ShackHub does not answer");
+    });
   }
   const contestCount = () => { if (contest.count && /^\d+$/.test(contest.sent)) contestSet({ sent: String(+contest.sent + 1).padStart(contest.sent.length, "0") }); };
   function logQso(id, c, ctx) {
@@ -2783,9 +2797,12 @@ const panels = (() => {
       input.addEventListener("input", () => {
         d.own[k] = input.value !== "";
         d.typed[k] = input.value;
+        if (k === "call") anew();
       });
       return l;
     };
+    // The same QSO, as long as it is not logged everywhere: it keeps its number.
+    const anew = () => { if (d.id) { d.id = ""; d.has = []; showContest(); } };
     const mode = el("select"), place = el("select");
     const rows = el("div", "q-rows");
     rows.append(
@@ -2837,14 +2854,13 @@ const panels = (() => {
     const compete = el("button", "", "Contest");
     Object.assign(compete, { type: "button", disabled: !ctx.enabled, title: "Fields for a contest: its name and the exchange" });
     compete.addEventListener("click", () => { if (!editor) contestHere({ on: !contest.on }); });
-    // The form in a window is none of the views.
-    const contestHere = (what) => { contestSet(what); showContest(); };
+    const contestHere = async (what) => { const no = await contestSet(what); if (no) tell(no, true); };
     function showContest() {
       race.classList.toggle("hidden", !contest.on);
       compete.setAttribute("aria-pressed", contest.on);
       compete.classList.toggle("on", contest.on);
       counts.checked = contest.count;
-      for (const [k, v] of [["contest", contest.name], ["exch_sent", contest.sent]]) if (document.activeElement !== fields[k]) fields[k].value = v;
+      for (const [k, v] of [["contest", contest.name], ["exch_sent", contest.sent]]) if (document.activeElement !== fields[k] && !(d.id && k === "exch_sent")) fields[k].value = v;
     }
     foot.append(send, clear, spot, compete, open, late);
     head.append(el("span", "pc-label", c.label ?? id), now);
@@ -3000,6 +3016,7 @@ const panels = (() => {
       d.own = {};
       d.began = undefined;
       d.has = [];
+      d.id = "";
       asked++;
       clearTimeout(timer);
       for (const [k, f] of Object.entries(fields)) if (f.tagName === "INPUT") f.value = d.typed[k] ?? "";
@@ -3020,6 +3037,7 @@ const panels = (() => {
       if (!t && !to.length) return tell("Tick where the QSO goes", true);
       if (!mode.value && !ofRadio()) { tell("Choose the mode: the radio does not say which one it is", true); return mode.focus(); }
       send.disabled = true;
+      await contestSaved; // Enter right after typing the number
       clearTimeout(timer);
       asked++; // a late answer must not hide what is said here
       const v = (k) => fields[k].value.trim();
@@ -3027,8 +3045,18 @@ const panels = (() => {
         rst_sent: v("rst_sent"), rst_rcvd: v("rst_rcvd"), name: v("name"), grid: v("grid"), comment: v("comment"),
         ...(contest.on && { contest: v("contest"), exch_sent: v("exch_sent"), exch_rcvd: v("exch_rcvd"), serial: contest.count }) };
       if (contest.on && !qso.exch_rcvd) { send.disabled = false; tell("Type the exchange you received, or switch Contest off", true); return fields.exch_rcvd.focus(); }
-      const post = (endpoint, more) => api("POST", `/api/qsos/${encodeURIComponent(endpoint)}`,
-        { ...qso, ...more, age_s: (performance.now() - (d.began ?? performance.now())) / 1000 }).catch(() => null);
+      d.id ||= `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      qso.id = d.id;
+      // Asked again if no answer came: ShackHub knows whether it has this one.
+      const post = async (endpoint, more) => {
+        for (let i = 0; ; i++) {
+          const r = await api("POST", `/api/qsos/${encodeURIComponent(endpoint)}`,
+            { ...qso, ...more, age_s: (performance.now() - (d.began ?? performance.now())) / 1000 }).catch(() => null);
+          if (r || i === 4) return r;
+          tell("ShackHub does not answer, trying again…", true);
+          await new Promise((done) => setTimeout(done, 2000));
+        }
+      };
       const why = (r) => r?.data?.message || "ShackHub does not answer";
       // The other programs first: they can't take a QSO later, Wavelog can.
       // One that has it does not get it again after another one failed.
@@ -3047,7 +3075,6 @@ const panels = (() => {
       send.disabled = false;
       if (t && !r?.ok) return tell("Not logged in Wavelog: " + why(r), true);
       d.last = qso.call;
-      if (contest.on) contestCount();
       const sent = d.has, what = r ? `${r.data.call} on ${r.data.band} in ${r.data.mode}` : qso.call;
       empty();
       if (t) {
@@ -3056,6 +3083,7 @@ const panels = (() => {
         follow();
       } else tell(`${what}: sent to ${sent.join(", ")}`);
       fields.call.focus();
+      showContest(); // not while the number has the focus
     });
     // How the last QSO fares.
     async function follow() {
@@ -3717,6 +3745,7 @@ const panels = (() => {
   }
 
   return {
+    contest: contestShow,
     hello(p) { shows = p; online = true; $("#panel").classList.remove("offline"); note(); draw(); },
     update() { dxNews++; if (online) draw(); },
     show(panel, control, s) {

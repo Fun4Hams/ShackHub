@@ -128,6 +128,7 @@ function onEvent(ev) {
       (ev.logs || []).forEach((l) => (typeof l === "string" ? miniLog(l) : miniLog(l.text, l.at)));
       renderStatus(); renderRadio(); renderMappings(); renderState(); updateKeyList(); fillEndpoints(); renderDevices(); fromProfile();
       renderSelector();
+      panels.contest(ev.contest || {});
       panels.spots(ev.spots || [], true);
       panels.hello(ev.panels || {});
       break;
@@ -136,6 +137,9 @@ function onEvent(ev) {
       break;
     case "spots":
       panels.spots(ev.spots);
+      break;
+    case "contest":
+      panels.contest(ev);
       break;
     case "mic":
       panels.mic(ev);

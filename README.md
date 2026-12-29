@@ -510,9 +510,13 @@ data only to accounts with an XML subscription. For a call such as
 
 **Contest** opens the fields for a contest: its name as in ADIF, such as `ARRL-RTTY`, and the exchange
 sent and received. With **Counts up** the one sent is a number that goes up with each logged QSO;
-without it, it stays, such as an age or a zone. Name and sent exchange are kept in this browser,
-and are the same in [CW sending](#cw-sending) and [RTTY sending](#rtty-sending), where `{nr}` in a
-message sends it. If a received number has the short N and T from CW, they are logged as 9 and
+without it, it stays, such as an age or a zone. ShackHub keeps the contest and the number in a
+file next to the profile (`profile.contest.json`), so they are the same in every window and on every
+computer that uses this ShackHub, and also after a restart. The number goes up when the QSO is
+logged, once, even if the connection is lost just then. To correct it, type another one. For the ARRL
+RTTY Roundup, for example, choose `ARRL-RTTY`, type `001` and leave **Counts up** on; two stations
+that need numbers of their own each use their own ShackHub. The number is the same in
+[CW sending](#cw-sending) and [RTTY sending](#rtty-sending), where `{nr}` in a message sends it. If a received number has the short N and T from CW, they are logged as 9 and
 0: `2T` becomes 20. ShackHub checks no duplicates and writes no Cabrillo file; Wavelog
 does that. So far it has only been tested with a simulated Wavelog.
 
