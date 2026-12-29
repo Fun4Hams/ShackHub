@@ -27,6 +27,7 @@
     <button data-tab="settings" class="admin-only">Settings</button>
     <button data-tab="commands">Commands</button>
   </nav>
+  <div id="operator" class="who hidden"></div>
   <div id="who" class="who hidden"><span id="who-name"></span> <button id="logout" class="link">Log out</button></div>
   <div id="conn" class="pill down">offline</div>
 </header>
@@ -124,7 +125,7 @@
       </div>
       <div class="card wide admin-only" id="station-card">
         <h2>Your station</h2>
-        <p class="muted small">ShackHub sends these in FT8 and FT4.</p>
+        <p class="muted small">ShackHub sends these in FT8 and FT4, and the callsign in CW and RTTY messages.</p>
         <form id="station-form" class="form-grid" autocomplete="off">
           <label>Callsign
             <input name="call" autocomplete="off" spellcheck="false" maxlength="20" placeholder="DL1ABC"></label>
@@ -133,6 +134,17 @@
           <div class="btns"><button class="primary">Save</button></div>
         </form>
         <span id="station-msg" class="msg"></span>
+        <h3>Taking turns</h3>
+        <p class="muted small">Others who operate this station with their own callsign. A list at the top of the page and of the panels then switches who operates: callsign, Wavelog station location and contest number.</p>
+        <ul id="operators" class="operators"></ul>
+        <form id="operators-form" class="form-grid" autocomplete="off">
+          <label>Callsign
+            <input name="call" autocomplete="off" spellcheck="false" maxlength="20" placeholder="DL2XYZ" required></label>
+          <label>Locator
+            <input name="grid" autocomplete="off" spellcheck="false" maxlength="8" placeholder="JN58"></label>
+          <div class="btns"><button>Add</button></div>
+        </form>
+        <span id="operators-msg" class="msg"></span>
       </div>
       <div class="card wide admin-only" id="psk-card">
         <h2>PSK Reporter</h2>

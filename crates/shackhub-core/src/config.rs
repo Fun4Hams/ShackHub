@@ -72,6 +72,9 @@ pub struct Profile {
     /// Who transmits here, for FT8 and FT4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub station: Option<Station>,
+    /// Others who take turns with `station` here. Switching swaps them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operators: Vec<Station>,
     /// Whether PSK Reporter is told which stations were heard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psk_reporter: Option<PskReporter>,

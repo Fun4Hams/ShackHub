@@ -514,8 +514,8 @@ without it, it stays, such as an age or a zone. ShackHub keeps the contest and t
 file next to the profile (`profile.contest.json`), so they are the same in every window and on every
 computer that uses this ShackHub, and also after a restart. The number goes up when the QSO is
 logged, once, even if the connection is lost just then. To correct it, type another one. For the ARRL
-RTTY Roundup, for example, choose `ARRL-RTTY`, type `001` and leave **Counts up** on; two stations
-that need numbers of their own each use their own ShackHub. The number is the same in
+RTTY Roundup, for example, choose `ARRL-RTTY`, type `001` and leave **Counts up** on. Each callsign
+that [takes turns](#several-operators) here has its own number. The number is the same in
 [CW sending](#cw-sending) and [RTTY sending](#rtty-sending), where `{nr}` in a message sends it. If a received number has the short N and T from CW, they are logged as 9 and
 0: `2T` becomes 20. ShackHub checks no duplicates and writes no Cabrillo file; Wavelog
 does that. So far it has only been tested with a simulated Wavelog.
@@ -524,6 +524,22 @@ Other logging programs, such as N1MM Logger+ and Log4OM, can get the QSO too,
 see [Send QSOs to a logging program](#send-qsos-to-a-logging-program).
 
 Logging needs the role operator or admin.
+
+### Several operators
+
+If several people with their own callsigns take turns at one ShackHub, enter the others under
+**Settings → Your station → Taking turns**. Then the list **Operator** at the top of the page, and
+of each panel opened alone, says who operates now, and switches it for every window:
+
+- the callsign and locator, in FT8 and FT4, in `{mycall}` of CW and RTTY messages, and for PSK
+  Reporter if that is on;
+- the Wavelog station location in **Log QSO** and for FT8: the one chosen last for this operator,
+  else one with their callsign;
+- the contest and its number: each continues where they stopped.
+
+Everyone with the role operator or admin can switch. It is refused while the radio transmits, while
+FT8 is running, and as long as an FT8 QSO is not logged yet. QSOs that wait for Wavelog still go to
+the station location they were logged for.
 
 ### Switching something over HTTP
 

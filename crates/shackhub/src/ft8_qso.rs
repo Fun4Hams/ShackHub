@@ -305,6 +305,31 @@ impl Operators {
         };
         all.entry(radio.to_string()).or_insert_with(new).clone()
     }
+
+    /// What is still to be done under the callsign that is in use. `file` is
+    /// that of `Env`: some may wait since before a restart.
+    pub fn open(&self, file: &Path) -> Result<(), String> {
+        let all = self.0.lock().unwrap();
+        let busy = |o: &Arc<Operator>| {
+            let s = o.status.borrow();
+            s.active || s.auto_cq || s.auto_call || !s.qsos.is_empty()
+        };
+        if all.values().any(busy) {
+            return Err("FT8 is running: click Halt TX first".into());
+        }
+        if let Some(d) = kept(file)?.into_values().flatten().next() {
+            let call = d.contact.call;
+            return Err(format!("Log or remove the FT8 QSO with {call} first"));
+        }
+        Ok(())
+    }
+
+    /// Someone else operates: what this one worked says nothing about them.
+    pub fn forget(&self) {
+        for o in self.0.lock().unwrap().values() {
+            o.worked.lock().unwrap().clear();
+        }
+    }
 }
 
 /// What a page knows when it starts something.

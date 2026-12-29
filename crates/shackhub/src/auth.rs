@@ -167,7 +167,7 @@ pub fn needed_role(method: &Method, path: &str) -> Role {
         // Storing a frequency or a direction is part of operating a radio.
         (false, "memories" | "directions") => Role::Operator,
         // Logging QSOs too, and it uses the callbook accounts.
-        (_, "qsos" | "contest") | (true, "callbook") => Role::Operator,
+        (_, "qsos" | "contest" | "operator") | (true, "callbook") => Role::Operator,
         (_, "spots") => Role::Operator,
         // POST /api/mappings/{name} presses a mapped button.
         (false, "mappings") if *method == Method::POST && rest.contains('/') => Role::Operator,

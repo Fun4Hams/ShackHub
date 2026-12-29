@@ -2725,6 +2725,12 @@ const panels = (() => {
     get(k) { try { return JSON.parse(localStorage.getItem("shackhub.qso." + k)); } catch { return null; } },
     set(k, v) { try { localStorage.setItem("shackhub.qso." + k, JSON.stringify(v)); } catch { /* private mode */ } },
   };
+  // Each operator has their own station location for a radio: the one chosen
+  // last, else one with their callsign.
+  const myCall = () => app.profile?.station?.call?.toUpperCase() ?? "";
+  const isMine = (s) => !!myCall() && s.call?.toUpperCase() === myCall();
+  const placeKept = (radio) => keep.get(`place.${radio}.${myCall()}`);
+  const keepPlace = (radio, v) => keep.set(`place.${radio}.${myCall()}`, v);
   // Where the QSOs of a radio go: as chosen in a Log QSO form, else the active
   // station location.
   const logbooks = (radio) => Object.entries(app.profile?.endpoints || {})
@@ -2732,10 +2738,10 @@ const panels = (() => {
   function logTargets(radio) {
     const eps = Object.entries(app.profile?.endpoints || {}).filter(([n]) => !(app.profile.disabled || []).includes(n));
     const all = eps.filter(([, x]) => x.kind === "wavelog" && x.radios?.[radio])
-      .flatMap(([n]) => (keep.get("places." + n) || []).flatMap((p) => p.stations.map((s) => ({ endpoint: n, account: p.account, station: s.id, active: s.active }))));
-    const last = keep.get("place." + radio);
-    const mine = all.filter((x) => String(app.state.get(`radio.${x.endpoint}.assign.${radio}`) ?? "").split(",").includes(x.account));
-    const pick = all.find((x) => JSON.stringify([x.endpoint, x.account, x.station]) === last) ?? mine.find((x) => x.active) ?? mine[0] ?? all.find((x) => x.active) ?? all[0];
+      .flatMap(([n]) => (keep.get("places." + n) || []).flatMap((p) => p.stations.map((s) => ({ endpoint: n, account: p.account, station: s.id, active: s.active, me: isMine(s) }))));
+    const last = placeKept(radio), own = all.filter((x) => x.me);
+    const mine = (own.length ? own : all).filter((x) => String(app.state.get(`radio.${x.endpoint}.assign.${radio}`) ?? "").split(",").includes(x.account));
+    const pick = all.find((x) => JSON.stringify([x.endpoint, x.account, x.station]) === last) ?? mine.find((x) => x.active) ?? mine[0] ?? own.find((x) => x.active) ?? own[0] ?? all.find((x) => x.active) ?? all[0];
     const others = eps.filter(([n, x]) => x.kind === "logger" && x.send_to && (keep.get("send." + n) ?? true)).map(([endpoint]) => ({ endpoint }));
     return [...others, ...(pick ? [{ endpoint: pick.endpoint, account: pick.account, station: pick.station }] : [])];
   }
@@ -2907,11 +2913,11 @@ const panels = (() => {
           to.append(o);
         }
       }
-      // The one chosen last for this radio, else the active one of an
-      // account the radio reports to.
-      const last = keep.get("place." + radio());
-      const mine = all.filter(({ g }) => String(app.state.get(`radio.${g.n}.assign.${radio()}`) ?? "").split(",").includes(g.account));
-      const pick = all.find((x) => x.v === last) ?? mine.find((x) => x.s.active) ?? mine[0] ?? all.find((x) => x.s.active) ?? all[0];
+      // The one chosen last for this radio, else one with the operator's
+      // callsign, best the active one of an account the radio reports to.
+      const last = placeKept(radio()), own = all.filter((x) => isMine(x.s));
+      const mine = (own.length ? own : all).filter(({ g }) => String(app.state.get(`radio.${g.n}.assign.${radio()}`) ?? "").split(",").includes(g.account));
+      const pick = all.find((x) => x.v === last) ?? mine.find((x) => x.s.active) ?? mine[0] ?? own.find((x) => x.s.active) ?? own[0] ?? all.find((x) => x.s.active) ?? all[0];
       if (pick) place.value = pick.v; else place.append(el("option", "", "None yet"));
       link();
     }
@@ -2951,7 +2957,7 @@ const panels = (() => {
       }
       places();
     }
-    place.addEventListener("input", () => { keep.set("place." + radio(), place.value); link(); look(false); });
+    place.addEventListener("input", () => { keepPlace(radio(), place.value); link(); look(false); });
     const target = () => { try { const [endpoint, account, station] = JSON.parse(place.value); return { endpoint, account, station }; } catch { return null; } };
 
     // ------------------------------------------------ the other station
@@ -3625,12 +3631,31 @@ const panels = (() => {
     if (color) v.el.style.setProperty("--c", color); else v.el.style.removeProperty("--c");
     v.show(s);
   }
+  // Who operates, if several take turns.
+  function operator() {
+    const me = app.profile?.station?.call, others = (app.profile?.operators || []).map((s) => s.call);
+    if (!others.length) return null;
+    const l = el("label", "operator", "Operator"), s = el("select");
+    s.append(...[me, ...others].filter(Boolean).sort().map((c) => new Option(c, c, c === me, c === me)));
+    if (!me) s.prepend(new Option("–", "", true, true));
+    s.disabled = app.me?.role === "viewer";
+    s.addEventListener("change", async () => {
+      const r = await api("PUT", "/api/operator", { call: s.value }).catch(() => null);
+      if (r?.ok) return; // the new profile draws everything
+      s.value = me ?? "";
+      toast("down", "The operator was not switched", r?.data?.message || "ShackHub does not answer");
+    });
+    l.append(s);
+    return l;
+  }
   // The thin line above a panel that stands alone.
   function aloneBar(list) {
     const b = $("#panel-bar"), title = list[name]?.surface.title || name || "ShackHub";
     document.title = title;
     b.textContent = "";
     b.append(el("span", "", title));
+    const who = operator();
+    if (who) b.append(who);
     if (canFull) {
       const f = el("button", "small", "Full screen");
       f.addEventListener("click", fullScreen);
@@ -3640,13 +3665,15 @@ const panels = (() => {
     a.href = "./#panels";
     b.append(a);
   }
+  let drawnFor = null;
   function draw() {
     if (editor) return;
     const list = all();
     const names = Object.keys(list);
     if (!list[name] && !(only && names.length)) { letGo(); silence(); name = names[0] ?? null; }
     const me = app.me || {}, kind = screenKind();
-    const key = JSON.stringify([name, kind, list[name]?.surface, list[name]?.mappings, list[name]?.feedback, app.profile?.memories, app.profile?.directions, app.profile?.iaru_region, names, me.auth, me.role, me.tx]);
+    const key = JSON.stringify([name, kind, list[name]?.surface, list[name]?.mappings, list[name]?.feedback, app.profile?.station, app.profile?.operators, app.profile?.memories, app.profile?.directions, app.profile?.iaru_region, names, me.auth, me.role, me.tx]);
+    if (drawnFor !== myCall()) { ft8Worked.clear(); drawnFor = myCall(); } // someone else operates
     if (key === drawn) { for (const id of views.keys()) apply(id); return; }
     letGo();
     drawn = key;
@@ -3746,6 +3773,7 @@ const panels = (() => {
 
   return {
     contest: contestShow,
+    operator,
     hello(p) { shows = p; online = true; $("#panel").classList.remove("offline"); note(); draw(); },
     update() { dxNews++; if (online) draw(); },
     show(panel, control, s) {
