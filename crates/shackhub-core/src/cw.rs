@@ -402,7 +402,7 @@ pub fn word_gap(gaps: impl Iterator<Item = f32>) -> Option<f32> {
     };
     let best = (n / 2..n).map(at).max_by(|x, y| x.0.total_cmp(&y.0))?;
     let (_, a, b) = best;
-    (b - a > 0.45).then(|| ((a + b) / 2.0).exp().clamp(3.8, 9.0))
+    (b - a > 0.45).then(|| ((a + b) / 2.0).exp().clamp(4.2, 9.0))
 }
 
 /// When the key is down: from and to, in dits. `loose` moves the edges as a

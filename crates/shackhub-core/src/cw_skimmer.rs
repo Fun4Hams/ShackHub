@@ -571,9 +571,15 @@ impl Track {
             self.gaps.pop_front();
         }
         let word = cw::word_gap(self.gaps.iter().copied());
-        for c in &d.chars[..done] {
+        let splits = |c: &cw::Char| word.map_or(c.space, |w| c.gap as f32 > w * d.dit);
+        for (i, c) in d.chars[..done].iter().enumerate() {
             self.talk.text.push(if c.sure < SURE { '*' } else { c.c });
-            if word.map_or(c.space, |w| c.gap as f32 > w * d.dit) {
+            // A single dit or dah after a gap that is only a little too long
+            // belongs to the word before it.
+            let next = d.chars.get(i + 1);
+            let alone = next.is_some_and(|n| matches!(n.c, 'E' | 'T') && splits(n));
+            let short = (c.gap as f32) < 6.0 * d.dit;
+            if splits(c) && !(alone && short) {
                 self.talk.space();
             }
         }

@@ -422,7 +422,18 @@ pub(crate) fn end(text: &str, count: usize) -> &str {
 pub(crate) struct Heard(HashMap<String, (Station, f64)>);
 
 impl Heard {
+    /// Of a callsign that was also read in part, such as EA4A for EA4AOC,
+    /// only all of it is kept.
     pub fn add(&mut self, s: Station, now: f64) {
+        let near = |o: &Station| (o.hz - s.hz).abs() < 40.0;
+        let longer = |o: &(Station, f64)| {
+            near(&o.0) && o.0.call.len() > s.call.len() && o.0.call.contains(&s.call)
+        };
+        if self.0.values().any(longer) {
+            return;
+        }
+        self.0
+            .retain(|call, o| *call == s.call || !near(&o.0) || !s.call.contains(call.as_str()));
         self.0.insert(s.call.clone(), (s, now));
     }
 
@@ -594,8 +605,13 @@ impl Talk {
             }
         }
         self.glued = None;
-        if self.senders().next().is_none() {
-            self.glued = self.glued();
+        if let Some((call, cq)) = self.glued() {
+            // `EA4A OC`: whole words tell only a part of it.
+            let part = |c: &String| *c != call && call.contains(c.as_str());
+            if self.senders().all(|(c, _)| part(c)) {
+                self.calls.retain(|c, _| !part(c));
+                self.glued = Some((call, cq));
+            }
         }
     }
 
@@ -630,10 +646,25 @@ impl Talk {
                         continue;
                     }
                     let gaps = ends.iter().filter(|e| (from + 1..to).contains(*e)).count();
-                    let sends = (0..=1).any(|stray| {
-                        let before = from.checked_sub(stray).map(|i| &text[..i]);
-                        before.is_some_and(|b| BEFORE[..4].iter().any(|w| b.ends_with(w)))
+                    // `DE I1GIS` is not EI1GIS.
+                    let before = &text[..from];
+                    if call.starts_with('E') && before.ends_with('D') {
+                        continue;
+                    }
+                    // `EA4A OC` goes on, unlike `DL1AB K`.
+                    let next = ends.iter().position(|e| *e == to).and_then(|i| {
+                        let end = *ends.get(i + 1)?;
+                        Some(&text[to..end])
                     });
+                    if next.is_some_and(|w| {
+                        w.len() < 3 && !AFTER.contains(&w) && usual(&[call, w].concat())
+                    }) {
+                        continue;
+                    }
+                    // One wrong character before it, if that is not its first.
+                    let stray = from.checked_sub(1).filter(|i| !usual(&text[*i..to]));
+                    let sends = BEFORE[..4].iter().any(|w| before.ends_with(w))
+                        || stray.is_some_and(|i| text[..i].ends_with("DE"));
                     let asked = ["5NN", "599"].iter().any(|r| text[to..].starts_with(r));
                     let c = all.entry(call).or_insert((0, gaps, false, 0, 0));
                     c.0 += !asked as usize;
@@ -665,11 +696,17 @@ fn usual(call: &str) -> bool {
     let letters = |s: &str| s.bytes().all(|b| b.is_ascii_uppercase());
     last.is_some_and(|i| (1..=3).contains(&(call.len() - i - 1)) && letters(&call[i + 1..]))
         && call.is_ascii()
+        && !call.ends_with("5NN")
         && plausible(call)
 }
 
 /// Words before the callsign of the one who sends.
 const BEFORE: [&str; 5] = ["DE", "CQ", "TEST", "QRZ", "TU"];
+
+/// Short words after the callsign of the one who sends.
+const AFTER: [&str; 14] = [
+    "K", "KN", "BK", "R", "UP", "TU", "AR", "SK", "DE", "CQ", "CL", "ES", "GM", "GE",
+];
 
 /// A report or a serial number.
 fn is_report(word: &str) -> bool {
@@ -824,6 +861,11 @@ mod tests {
             ("CQCQADEEA3FM EA3FM TEA3FME EEUTK", "EA3FM"),
             ("CQ EQDE HB9GCE B9GCE HB9GCE PSE K |", "HB9GCE"),
             ("D*QDE DH2UAI DH2UAI K |", "DH2UAI"),
+            ("CQ DE I1 GIS I1 GIS CQ", "I1GIS"),
+            ("CQ DE EA4A OC EA4A OC K |", "EA4AOC"),
+            ("CQ DE DL1 AB DL1 AB K |", "DL1AB"),
+            ("CQ OK2PSC DE OK2 PSC K2PSC K |", "OK2PSC"),
+            ("TEST SM5X 5NN |", ""),
             ("OK1ZEP OEK1ZEP | UR 5NN 5NN", ""),
             ("DR DE HANS UR RST 599 5NN NAME HANS", ""),
         ] {
