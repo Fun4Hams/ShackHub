@@ -651,14 +651,18 @@ impl Talk {
                     if call.starts_with('E') && before.ends_with('D') {
                         continue;
                     }
-                    // `EA4A OC` goes on, unlike `DL1AB K`.
+                    // `EA4A OC` may be a longer one, and `LY7T L` that one and a
+                    // scrap: only if it was also read in one piece it counts.
+                    let whole = |w: &str| self.words.iter().any(|x| x.contains(w));
+                    let mut inside = ends.iter().filter(|e| (from + 1..to).contains(*e));
+                    if inside.any(|e| usual(&text[from..*e])) && !whole(call) {
+                        continue;
+                    }
                     let next = ends.iter().position(|e| *e == to).and_then(|i| {
                         let end = *ends.get(i + 1)?;
-                        Some(&text[to..end])
+                        Some(&text[from..end])
                     });
-                    if next.is_some_and(|w| {
-                        w.len() < 3 && !AFTER.contains(&w) && usual(&[call, w].concat())
-                    }) {
+                    if next.is_some_and(|all| usual(all) && whole(all)) {
                         continue;
                     }
                     // One wrong character before it, if that is not its first.
@@ -702,11 +706,6 @@ fn usual(call: &str) -> bool {
 
 /// Words before the callsign of the one who sends.
 const BEFORE: [&str; 5] = ["DE", "CQ", "TEST", "QRZ", "TU"];
-
-/// Short words after the callsign of the one who sends.
-const AFTER: [&str; 14] = [
-    "K", "KN", "BK", "R", "UP", "TU", "AR", "SK", "DE", "CQ", "CL", "ES", "GM", "GE",
-];
 
 /// A report or a serial number.
 fn is_report(word: &str) -> bool {
@@ -862,7 +861,9 @@ mod tests {
             ("CQ EQDE HB9GCE B9GCE HB9GCE PSE K |", "HB9GCE"),
             ("D*QDE DH2UAI DH2UAI K |", "DH2UAI"),
             ("CQ DE I1 GIS I1 GIS CQ", "I1GIS"),
-            ("CQ DE EA4A OC EA4A OC K |", "EA4AOC"),
+            ("CQ DE EA4A OC EA4AOC EA4A OC K |", "EA4AOC"),
+            ("TEST LY7T LY7T L TEST LY7T LD |", "LY7T"),
+            ("CQ DE HA7I HA7I H K |", "HA7I"),
             ("CQ DE DL1 AB DL1 AB K |", "DL1AB"),
             ("CQ OK2PSC DE OK2 PSC K2PSC K |", "OK2PSC"),
             ("TEST SM5X 5NN |", ""),
