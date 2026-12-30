@@ -1121,8 +1121,28 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
   sends: check what your licence says about automatic operation, and stay at the
   radio.
 
+#### Contests in FT8 and FT4
+
+In the ARRL International Digital Contest and the WW Digi Contest, stations exchange locators
+instead of reports. Choose the contest in the list next to **Call CQ**, which says **No contest**
+at first, and everything else goes as usual:
+
+| Who called CQ sends | Who answers sends |
+|---|---|
+| `CQ TEST DL1ABC JN58` | `DL1ABC K1XYZ FN42` |
+| `K1XYZ DL1ABC R JN58` | `DL1ABC K1XYZ RR73` |
+
+In WW Digi it is `CQ WW`. If a station sends a report all the same, it gets one. The QSO is logged with the
+name of the contest and both locators as the exchange. In a contest **Auto CQ** and **Auto call** are off and there is one
+signal at a time: the rules want an operator who starts each QSO. ShackHub does not tell you yet if you worked a
+station before on another mode of the same band, which the ARRL contest counts only once. Contest
+stations use frequencies of their own; look them up in the rules and store them as
+memories with `FT8` or `FT4` in the name.
+
+You can answer a `CQ TEST` also without choosing a contest. It is then logged without one.
+
 To try all this without a radio, start the simulated one with
-`cargo run --example ft8_radio` and add a TCI radio with the address
+`cargo run --example ft8_radio` (or `… ft8_radio -- contest`) and add a TCI radio with the address
 `ws://127.0.0.1:50991`. Its stations answer.
 
 - **The frequencies** are those of WSJT-X 3.0.2 for your IARU region (under
