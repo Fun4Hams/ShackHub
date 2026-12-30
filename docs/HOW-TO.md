@@ -19,6 +19,8 @@ Every setting is explained in [PROFILE.md](PROFILE.md).
 - [Turn the antenna with a button](#turn-the-antenna-with-a-button)
 - [Make a light blink when the SWR is high](#make-a-light-blink-when-the-swr-is-high)
 - [Work a panel with the keyboard](#work-a-panel-with-the-keyboard)
+- [Switch one panel between several radios](#switch-one-panel-between-several-radios)
+- [Let two operators take turns](#let-two-operators-take-turns)
 - [Lay out a panel for the phone](#lay-out-a-panel-for-the-phone)
 
 ## Show a value from MQTT
@@ -262,6 +264,28 @@ down. In the file these are `hotkey: space`, `key_up: arrowup` and
 
 If a choice does nothing, look at the *Monitor* tab: it says which radio is
 missing in the selector.
+
+## Let two operators take turns
+
+For two people with their own callsigns and one ShackHub:
+
+1. **Settings → Your station**: enter the callsign and locator of the first one.
+2. Below it, under **Taking turns**, enter the callsign of the second one and press
+   *Add*.
+3. For Wavelog, each callsign needs a station location. If they are in different
+   Wavelog accounts, enter both accounts under **Devices**.
+
+The list **Operator** at the top of the page, and of a panel opened alone, now says
+who operates, and switches the callsign, the station location and the contest
+number. In the file, `station` is the one who operates now:
+
+```yaml
+station: { call: DL1ABC, grid: JN58 }
+operators: [{ call: DL2XYZ, grid: JN58 }]
+```
+
+What else changes with the operator, and when it can't be switched, is in the
+[README](../README.md#several-operators).
 
 ## Lay out a panel for the phone
 
