@@ -7,6 +7,13 @@
 //! | `CQ DL1ABC JN58`    | `DL1ABC K1XYZ FN42` |
 //! | `K1XYZ DL1ABC -07`  | `DL1ABC K1XYZ R-12` |
 //! | `K1XYZ DL1ABC RR73` | `DL1ABC K1XYZ 73`   |
+//!
+//! In a contest with the locator as the exchange there are no reports:
+//!
+//! | who called CQ sends     | who answers sends    |
+//! |-------------------------|----------------------|
+//! | `CQ TEST DL1ABC JN58`   | `DL1ABC K1XYZ FN42`  |
+//! | `K1XYZ DL1ABC R JN58`   | `DL1ABC K1XYZ RR73`  |
 
 use crate::config::Station;
 use crate::ft8::{is_grid, plausible, Heard};
@@ -22,6 +29,10 @@ pub const CALLS: u32 = 6;
 const SILENT: u32 = 3;
 /// So often a QSO is taken up again after it was given up.
 const AGAIN: u32 = 3;
+
+/// Contests with the locator as the exchange: ADIF's name, and what is
+/// called after CQ. WSJT-X uses the same words.
+pub const CONTESTS: [(&str, &str); 2] = [("ARRL-DIGI", "TEST"), ("WW-DIGI", "WW")];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
@@ -39,6 +50,7 @@ enum Said {
     Call,
     Report(i32),
     Roger(i32),
+    RogerGrid,
     RogerBye,
     Bye,
     Other,
@@ -49,8 +61,13 @@ fn said(text: &str) -> Said {
     let Some(w) = words.next() else {
         return Said::Call;
     };
-    if words.next().is_some() {
-        return Said::Other;
+    if let Some(g) = words.next() {
+        let contest = w == "R" && is_grid(g) && words.next().is_none();
+        return if contest {
+            Said::RogerGrid
+        } else {
+            Said::Other
+        };
     }
     let number = |s: &str| {
         let signed = s.starts_with(['+', '-']) && s.len() == 3;
@@ -80,6 +97,9 @@ pub struct Contact {
     pub grid: String,
     pub sent: i32,
     pub rcvd: i32,
+    /// Locators were exchanged instead of reports: nothing is in `rcvd`.
+    #[serde(default)]
+    pub locators: bool,
     /// Unix time in ms.
     pub began: i64,
     pub ended: i64,
@@ -87,6 +107,8 @@ pub struct Contact {
 
 pub struct Qso {
     me: Station,
+    /// What is called after CQ in a contest; empty without one.
+    contest: &'static str,
     his: String,
     grid: String,
     sent: Option<i32>,
@@ -114,6 +136,7 @@ impl Qso {
     fn new(me: &Station, step: Step) -> Self {
         Qso {
             me: me.clone(),
+            contest: "",
             his: String::new(),
             grid: String::new(),
             sent: None,
@@ -135,8 +158,26 @@ impl Qso {
         Self::new(me, Step::Cq)
     }
 
+    /// `CQ TEST` and the like, with the locator as the exchange.
+    pub fn cq_contest(me: &Station, contest: &'static str) -> Self {
+        let mut q = Self::cq(me);
+        q.contest = contest;
+        q
+    }
+
     /// Call the station that sent `text`, or answer it if it called us.
     pub fn answer(me: &Station, text: &str, snr: i32, at: i64) -> Result<Self, String> {
+        Self::answer_contest(me, "", text, snr, at)
+    }
+
+    /// The same in a contest.
+    pub fn answer_contest(
+        me: &Station,
+        contest: &'static str,
+        text: &str,
+        snr: i32,
+        at: i64,
+    ) -> Result<Self, String> {
         let h = Heard::parse(text);
         let his = h.call.ok_or("This message does not say who sent it")?;
         if same(&his, &me.call) {
@@ -147,11 +188,13 @@ impl Qso {
         }
         let mut q = Self::new(me, Step::Grid);
         q.his = his;
+        q.contest = contest;
         q.sent = Some(report(snr));
         q.grid = h.grid.unwrap_or_default();
         if h.to.is_some_and(|to| same(&to, &me.call)) {
             match said(text) {
-                Said::Call => q.go(Step::Report, at),
+                Said::Call => q.go(q.reply(), at),
+                Said::RogerGrid => q.go(Step::RogerBye, at),
                 Said::Report(n) => {
                     q.rcvd = Some(n);
                     q.go(Step::RogerReport, at);
@@ -184,7 +227,9 @@ impl Qso {
     pub fn resume(&mut self, text: &str, snr: i32, at: i64) -> bool {
         use Step::*;
         let fits = match said(text) {
-            Said::Call => matches!(self.step, Grid | Report),
+            Said::Call if self.contest.is_empty() => matches!(self.step, Grid | Report),
+            Said::Call => self.step == Grid || self.step == RogerReport && self.rcvd.is_none(),
+            Said::RogerGrid => matches!(self.step, Grid | RogerBye),
             Said::Report(_) => matches!(self.step, Grid | Report | RogerReport),
             // Also when it did not hear our RR73.
             Said::Roger(_) => matches!(self.step, Report | RogerBye),
@@ -210,6 +255,14 @@ impl Qso {
         (self.tries, self.limit())
     }
 
+    /// What a station gets that calls us.
+    fn reply(&self) -> Step {
+        match self.contest {
+            "" => Step::Report,
+            _ => Step::RogerReport,
+        }
+    }
+
     fn limit(&self) -> u32 {
         match self.step {
             Step::Cq => CQ_CALLS,
@@ -228,12 +281,15 @@ impl Qso {
     }
 
     fn complete(&mut self, at: i64) {
-        if let (None, Some(sent), Some(rcvd)) = (&self.contact, self.sent, self.rcvd) {
+        // Without a report it was the locator that was confirmed.
+        let locators = self.rcvd.is_none();
+        if let (None, Some(sent)) = (&self.contact, self.sent) {
             self.contact = Some(Contact {
                 call: self.his.clone(),
                 grid: self.grid.clone(),
                 sent,
-                rcvd,
+                rcvd: self.rcvd.unwrap_or(0),
+                locators,
                 began: self.began.unwrap_or(at),
                 ended: at,
             });
@@ -311,7 +367,12 @@ impl Qso {
         match said(text) {
             Said::Call if matches!(self.step, Step::Cq | Step::Grid | Step::Report) => {
                 self.sent = Some(snr);
-                self.go(Step::Report, at);
+                self.go(self.reply(), at);
+            }
+            // Whoever calls CQ in a contest expects no report.
+            Said::RogerGrid if matches!(self.step, Step::Grid | Step::RogerBye) => {
+                self.sent = Some(snr);
+                self.go(Step::RogerBye, at);
             }
             Said::Report(n) => {
                 if self.step != Step::RogerReport {
@@ -327,6 +388,10 @@ impl Qso {
             Said::RogerBye if self.step == Step::RogerReport => {
                 self.go(Step::Bye, at);
                 self.complete(at);
+                // No 73 in a contest: the next one waits.
+                if self.rcvd.is_none() {
+                    self.over = Some(String::new());
+                }
             }
             Said::Bye if matches!(self.step, Step::RogerReport | Step::RogerBye) => {
                 self.complete(at);
@@ -358,7 +423,10 @@ impl Qso {
         let g = &g[..g.len().min(4)];
         let n = self.sent.unwrap_or(0);
         let last = match self.step {
-            Step::Cq => return Ok(vec![format!("CQ {m} {g}"), format!("CQ {m}")]),
+            Step::Cq if self.contest.is_empty() => {
+                return Ok(vec![format!("CQ {m} {g}"), format!("CQ {m}")])
+            }
+            Step::Cq => return Ok(vec![format!("CQ {} {m} {g}", self.contest)]),
             Step::Grid => {
                 return Ok(vec![
                     format!("{h} {m} {g}"),
@@ -367,6 +435,7 @@ impl Qso {
                 ])
             }
             Step::Report => format!("{n:+03}"),
+            Step::RogerReport if self.rcvd.is_none() => format!("R {g}"),
             Step::RogerReport => format!("R{n:+03}"),
             Step::RogerBye => "RR73".into(),
             Step::Bye => "73".into(),
@@ -449,6 +518,51 @@ mod tests {
             }
             Err(why) => format!("over: {why}"),
         }
+    }
+
+    #[test]
+    fn a_contest_with_locators() {
+        // Calling CQ.
+        let mut q = Qso::cq_contest(&me(), "TEST");
+        assert_eq!(step(&mut q, &[], 0), "CQ TEST DL1ABC JN58");
+        let call = [("DL1ABC K1XYZ FN42", -9)];
+        assert_eq!(step(&mut q, &call, 15_000), "K1XYZ DL1ABC R JN58");
+        // It did not hear that.
+        assert_eq!(step(&mut q, &call, 45_000), "K1XYZ DL1ABC R JN58");
+        let bye = [("DL1ABC K1XYZ RR73", -9)];
+        assert_eq!(step(&mut q, &bye, 75_000), "over: ");
+        let c = q.take_contact().unwrap();
+        assert_eq!((&*c.call, &*c.grid, c.locators), ("K1XYZ", "FN42", true));
+        assert_eq!((c.sent, c.began, c.ended), (-9, 15_000, 75_000));
+
+        // Answering one, also without a contest of our own.
+        for contest in ["TEST", ""] {
+            let cq = "CQ TEST K1XYZ FN42";
+            let mut q = Qso::answer_contest(&me(), contest, cq, -5, 0).unwrap();
+            assert_eq!(step(&mut q, &[], 0), "K1XYZ DL1ABC JN58");
+            let roger = [("DL1ABC K1XYZ R FN42", -7)];
+            assert_eq!(step(&mut q, &roger, 30_000), "K1XYZ DL1ABC RR73");
+            assert!(q.take_contact().unwrap().locators);
+            // It did not hear that: once more, but it is logged once.
+            assert_eq!(step(&mut q, &roger, 60_000), "K1XYZ DL1ABC RR73");
+            assert!(q.take_contact().is_none());
+            assert_eq!(step(&mut q, &[], 90_000), "over: ");
+        }
+    }
+
+    #[test]
+    fn a_station_that_is_not_in_the_contest() {
+        // It sends reports, and gets them.
+        let mut q = Qso::cq_contest(&me(), "WW");
+        assert_eq!(step(&mut q, &[], 0), "CQ WW DL1ABC JN58");
+        let call = [("DL1ABC K1XYZ FN42", -9)];
+        assert_eq!(step(&mut q, &call, 15_000), "K1XYZ DL1ABC R JN58");
+        let report = [("DL1ABC K1XYZ -11", -9)];
+        assert_eq!(step(&mut q, &report, 45_000), "K1XYZ DL1ABC R-09");
+        let bye = [("DL1ABC K1XYZ RR73", -9)];
+        assert_eq!(step(&mut q, &bye, 75_000), "K1XYZ DL1ABC 73");
+        let c = q.take_contact().unwrap();
+        assert_eq!((c.rcvd, c.locators), (-11, false));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use shackhub_core::config::Station;
 use shackhub_core::engine::band_of;
 use shackhub_core::ft8::Mode;
-use shackhub_core::ft8_qso::{callers, is_call, is_report, Contact, Qso, CALLS};
+use shackhub_core::ft8_qso::{callers, is_call, is_report, Contact, Qso, CALLS, CONTESTS};
 use shackhub_core::qso::NewQso;
 use shackhub_core::state::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -176,6 +176,7 @@ pub struct Logged {
     pub freq: u64,
     pub sent: i32,
     pub rcvd: i32,
+    pub locators: bool,
     /// Such as "logged in Wavelog".
     pub says: String,
     /// Not if Wavelog refused it or does not have it yet.
@@ -200,6 +201,12 @@ pub struct Done {
     pub contact: Contact,
     pub mode: Mode,
     pub freq: u64,
+    /// The contest it counts for.
+    #[serde(default)]
+    pub contest: String,
+    /// Our locator, as it was sent for it.
+    #[serde(default)]
+    pub exch: String,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -263,6 +270,8 @@ pub struct Env {
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
     pub log: Arc<dyn Fn(Target, NewQso) -> Outcome + Send + Sync>,
     /// Whether the logbook has a station on this band in this mode.
+    /// The name of the contest, empty without one.
+    pub contest: Arc<dyn Fn() -> String + Send + Sync>,
     pub worked: Arc<dyn Fn(Target, String, Mode) -> BoxFuture<'static, bool> + Send + Sync>,
 }
 
@@ -509,7 +518,18 @@ impl Operator {
                 station: t.station,
                 call: c.call.clone(),
                 rst_sent: format!("{:+03}", c.sent),
-                rst_rcvd: format!("{:+03}", c.rcvd),
+                rst_rcvd: if c.locators {
+                    String::new()
+                } else {
+                    format!("{:+03}", c.rcvd)
+                },
+                exch_sent: d.exch.clone(),
+                exch_rcvd: if d.contest.is_empty() {
+                    String::new()
+                } else {
+                    c.grid.chars().take(4).collect()
+                },
+                contest: d.contest.clone(),
                 grid: c.grid.clone(),
                 name: d.name.clone(),
                 comment: d.comment.clone(),
@@ -548,6 +568,7 @@ impl Operator {
                 freq: d.freq,
                 sent: c.sent,
                 rcvd: c.rcvd,
+                locators: c.locators,
                 says,
                 ok: all_ok,
             });
@@ -766,6 +787,7 @@ impl Run {
                     }
                 }
                 self.set = set;
+                self.obey();
                 let calls = self.calls();
                 for a in &mut self.qsos {
                     a.qso.send_at_most(calls);
@@ -797,12 +819,13 @@ impl Run {
                     self.odd = Some(self.soonest());
                     self.first = true;
                 }
-                self.add(Qso::cq(&self.me));
+                self.add(self.cq());
             }
             Command::Answer { text, snr, start } => {
                 let long = self.mode.period_ms();
                 let odd = (start.div_euclid(long) + 1).rem_euclid(2);
-                let q = match Qso::answer(&self.me, &text, snr, start) {
+                let contest = self.contest();
+                let q = match Qso::answer_contest(&self.me, contest, &text, snr, start) {
                     Ok(q) => q,
                     Err(why) => {
                         self.op.says(why);
@@ -866,7 +889,35 @@ impl Run {
     }
 
     fn most(&self) -> usize {
+        // One signal only: the rules of the contests say so.
+        if !self.contest().is_empty() {
+            return 1;
+        }
         self.set.most.clamp(1, MOST)
+    }
+
+    /// What to call after CQ, in a contest with the locator as the exchange.
+    fn contest(&self) -> &'static str {
+        let name = (self.op.env.contest)();
+        let known = CONTESTS.iter().find(|c| c.0 == name);
+        known.map_or("", |c| c.1)
+    }
+
+    /// Contests want an operator who starts each QSO.
+    fn obey(&mut self) {
+        if (self.set.auto_cq || self.set.auto_call) && !self.contest().is_empty() {
+            self.set.auto_cq = false;
+            self.set.auto_call = false;
+            self.op
+                .says("Auto CQ and Auto call are off: the contest wants you to start each QSO");
+        }
+    }
+
+    fn cq(&self) -> Qso {
+        match self.contest() {
+            "" => Qso::cq(&self.me),
+            word => Qso::cq_contest(&self.me, word),
+        }
     }
 
     fn room(&self) -> bool {
@@ -915,6 +966,7 @@ impl Run {
         }
         self.heard = index;
         self.missing = 0;
+        self.obey();
         let taken: Vec<String> = self.qsos.iter().map(|a| a.qso.his().into()).collect();
         let open = taken.iter().any(|c| c.is_empty()) || self.set.auto_cq || self.set.auto_call;
         for a in &mut self.qsos {
@@ -975,13 +1027,15 @@ impl Run {
         let dial = self.dial.unwrap_or(0.0);
         let key = (c.call.clone(), band_of(dial).to_string(), self.mode);
         self.op.worked.lock().unwrap().insert(key);
+        let what = if c.locators {
+            "locators exchanged".into()
+        } else {
+            format!("sent {:+03}, received {:+03}", c.sent, c.rcvd)
+        };
+        let (call, grid) = (&c.call, &c.grid);
         let text = format!(
-            "{}: QSO with {} {} complete, sent {:+03}, received {:+03}",
-            name(self.mode),
-            c.call,
-            c.grid,
-            c.sent,
-            c.rcvd
+            "{}: QSO with {call} {grid} complete, {what}",
+            name(self.mode)
         );
         let _ = self.op.env.events.send(Event::Log(text));
         let id = {
@@ -989,8 +1043,16 @@ impl Run {
             *last += 1;
             *last
         };
+        // Without a locator it counts for nothing.
+        let (mut contest, mut exch) = (String::new(), String::new());
+        if !c.grid.is_empty() && !self.contest().is_empty() {
+            contest = (self.op.env.contest)();
+            exch = self.me.grid.chars().take(4).collect();
+        }
         let done = Done {
             id,
+            contest,
+            exch,
             contact: c,
             mode: self.mode,
             freq: (dial + hz as f64).round() as u64,
@@ -1025,6 +1087,7 @@ impl Run {
                 calls.push((x, i));
             }
         }
+        let contest = self.contest();
         for (x, i) in calls {
             let Some(his) = x.heard.call.clone() else {
                 continue;
@@ -1054,7 +1117,7 @@ impl Run {
             });
             let new = || {
                 first
-                    .then(|| Qso::answer(&self.me, &x.text, x.snr, at).ok())
+                    .then(|| Qso::answer_contest(&self.me, contest, &x.text, x.snr, at).ok())
                     .flatten()
             };
             let Some(q) = old.or_else(new) else { continue };
@@ -1120,7 +1183,7 @@ impl Run {
             if self.qsos.is_empty() {
                 self.odd = Some(odd);
             }
-            self.add(Qso::cq(&self.me));
+            self.add(self.cq());
         }
     }
 
@@ -1345,6 +1408,7 @@ mod tests {
         band: broadcast::Sender<Arc<Decodes>>,
         halts: broadcast::Sender<String>,
         worked: Arc<Mutex<Vec<String>>>,
+        contest: Arc<Mutex<String>>,
     }
 
     const T0: i64 = 1_800_000_000_000;
@@ -1356,6 +1420,7 @@ mod tests {
         let (halts, _) = broadcast::channel(4);
         let log = Arc::<Mutex<Vec<NewQso>>>::default();
         let worked = Arc::<Mutex<Vec<String>>>::default();
+        let contest = Arc::<Mutex<String>>::default();
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let file = format!("shackhub-ft8-{}-{n}.json", std::process::id());
@@ -1374,6 +1439,10 @@ mod tests {
                         Ok(("logged".into(), true))
                     })
                 })
+            },
+            contest: {
+                let contest = contest.clone();
+                Arc::new(move || contest.lock().unwrap().clone())
             },
             worked: {
                 let worked = worked.clone();
@@ -1429,6 +1498,7 @@ mod tests {
             band: broadcast::channel(8).0,
             halts,
             worked,
+            contest,
         }
     }
 
@@ -1537,6 +1607,59 @@ mod tests {
         for (p, ms) in sent.iter() {
             assert_eq!(p.rem_euclid(2), 1);
             assert!((13_100.0..13_500.0).contains(ms), "{ms}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_contest_with_locators() {
+        let w = world();
+        *w.contest.lock().unwrap() = "ARRL-DIGI".into();
+        let set = Settings {
+            auto_log: true,
+            auto_cq: true,
+            most: 3,
+            to: vec![Target {
+                endpoint: "log".into(),
+                account: "".into(),
+                station: 0,
+            }],
+            ..settings()
+        };
+        // Nothing runs by itself.
+        w.at(100).await;
+        w.command(Command::Set { set: set.clone() }, set.clone())
+            .await;
+        w.at(1_000).await;
+        assert!(w.says().contains("the contest wants you"), "{}", w.says());
+        assert!(!w.op.status.borrow().active);
+
+        let set = Settings {
+            auto_cq: false,
+            ..set
+        };
+        w.at(14_700).await;
+        w.command(Command::Cq, set.clone()).await;
+        assert_eq!(w.on_air(1).await, ["CQ TEST DL1ABC JN58"]);
+        // Two call: one gets an answer, the operator chooses when the other does.
+        w.period(2, &["DL1ABC F5BB JN18", "DL1ABC K1XYZ FN42"])
+            .await;
+        let first = w.on_air(3).await;
+        assert_eq!(first, ["K1XYZ DL1ABC R JN58"]);
+        w.period(4, &["DL1ABC K1XYZ RR73"]).await;
+        assert!(w.on_air(5).await.is_empty());
+        w.period(6, &[]).await;
+        w.at(7 * 15_000 - 300).await;
+        w.command(answer("CQ TEST F5BB JN18", 6), set).await;
+        assert_eq!(w.on_air(7).await, ["F5BB DL1ABC JN58"]);
+        w.period(8, &["DL1ABC F5BB R JN18"]).await;
+        assert_eq!(w.on_air(9).await, ["F5BB DL1ABC RR73"]);
+        w.at(10 * 15_000).await;
+        let log = w.log.lock().unwrap();
+        assert_eq!(log.len(), 2);
+        for (q, call, grid) in [(&log[0], "K1XYZ", "FN42"), (&log[1], "F5BB", "JN18")] {
+            assert_eq!((&*q.call, &*q.contest), (call, "ARRL-DIGI"));
+            assert_eq!((&*q.exch_sent, &*q.exch_rcvd), ("JN58", grid));
+            assert_eq!((&*q.rst_sent, &*q.rst_rcvd, q.serial), ("-08", "", false));
         }
     }
 

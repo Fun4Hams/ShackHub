@@ -2118,6 +2118,17 @@ fn ft8_env(api: &Api, radio: &str) -> Env {
                 Ok(what_wavelog_did(&api, &w.id).await)
             })
         }),
+        contest: {
+            let counter = api.contest.clone();
+            std::sync::Arc::new(move || {
+                let c = counter.now();
+                if c.on {
+                    c.name
+                } else {
+                    String::new()
+                }
+            })
+        },
         worked: std::sync::Arc::new(move |t, call, mode| {
             let (api, radio) = (worked.clone(), radio.clone());
             Box::pin(async move {

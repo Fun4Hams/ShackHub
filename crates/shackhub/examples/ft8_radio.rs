@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! cargo run --example ft8_radio            # or: … ft8_radio -- ft4 50001
+//! cargo run --example ft8_radio -- contest # they exchange locators
 //! ```
 //!
 //! Then add a TCI radio with the address `ws://127.0.0.1:50991` to ShackHub.
@@ -36,6 +37,8 @@ struct Other {
 
 struct Band {
     mode: Mode,
+    /// What they call after CQ in a contest, or nothing.
+    contest: &'static str,
     others: Vec<Other>,
     period: i64,
     sound: Vec<f32>,
@@ -56,7 +59,7 @@ fn kind(mode: Mode) -> Kind {
 }
 
 impl Band {
-    fn new(mode: Mode) -> Self {
+    fn new(mode: Mode, contest: &'static str) -> Self {
         let other = |call: &str, grid: &str, hz, snr, odd, calls_cq| Other {
             me: Station {
                 call: call.into(),
@@ -70,6 +73,7 @@ impl Band {
         };
         Band {
             mode,
+            contest,
             others: vec![
                 other("K1ABC", "FN42", 620.0, -9, 0, true),
                 other("G4XYZ", "IO91", 1130.0, 3, 0, true),
@@ -107,7 +111,10 @@ impl Band {
                 o.qso = None;
             }
             if o.calls_cq && o.qso.is_none() {
-                o.qso = Some(Qso::cq(&o.me));
+                o.qso = Some(match self.contest {
+                    "" => Qso::cq(&o.me),
+                    word => Qso::cq_contest(&o.me, word),
+                });
             }
             let Some(q) = &mut o.qso else { continue };
             let bare = |t: &str| t.replace(['<', '>'], "");
@@ -163,7 +170,7 @@ impl Band {
                 q.hear(list.iter().map(|(t, n)| (t.as_str(), *n)), start);
             } else if let Some((t, n)) = list.iter().find(|(t, _)| Heard::parse(t).cq) {
                 o.odd = (period + 1).rem_euclid(2);
-                o.qso = Qso::answer(&o.me, t, *n, start).ok();
+                o.qso = Qso::answer_contest(&o.me, self.contest, t, *n, start).ok();
             }
         }
     }
@@ -311,8 +318,13 @@ async fn main() {
     } else {
         Mode::Ft8
     };
+    let contest = if args.iter().any(|a| a == "contest") {
+        "TEST"
+    } else {
+        ""
+    };
     let port: u16 = args.iter().find_map(|a| a.parse().ok()).unwrap_or(50_991);
-    let band = Arc::new(Mutex::new(Band::new(mode)));
+    let band = Arc::new(Mutex::new(Band::new(mode, contest)));
     let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     println!("simulated {mode:?} radio at ws://127.0.0.1:{port}");
     while let Ok((socket, _)) = listener.accept().await {

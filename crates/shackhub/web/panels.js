@@ -1387,6 +1387,21 @@ const panels = (() => {
     for (const n of [1, 2, 3, 4, 6, 10, 15]) calls.append(new Option(`Give up after ${n} ${n > 1 ? "tries" : "try"}`, n));
     calls.value = kept.calls ?? 6;
     calls.title = "So often each message is sent when no answer comes: calls, reports and RR73. A CQ is sent up to 10 times";
+    // Contest messages. The rules allow one signal, and nothing automatic.
+    const race = el("select");
+    race.append(new Option("No contest", ""), ...Object.entries(FT8_CONTESTS).map(([k, t]) => new Option(t, k)));
+    race.title = "Sends CQ TEST or CQ WW, and the locator instead of a report. Auto CQ and Auto call are off then: the rules want an operator who starts each QSO";
+    const inContest = () => contest.on && contest.name in FT8_CONTESTS;
+    race.addEventListener("change", async () => {
+      if (race.value) { auto.auto_cq = auto.auto_call = false; settings(); }
+      const no = await contestSet(race.value ? { on: true, name: race.value } : { on: false });
+      if (no) toast("down", "The contest was not switched", no);
+    });
+    function drawContest() {
+      race.value = inContest() ? contest.name : "";
+      for (const k of ["auto_cq", "auto_call"]) boxes[k].disabled = inContest();
+      most.disabled = inContest();
+    }
     const halt = btn("Halt TX", "Stops at once, and switches PTT off in any case", () => tell({ t: "halt" }));
     halt.classList.add("danger");
     const left = btn("", "Then Auto CQ and Auto call stop. Click to start the time again", () => settings());
@@ -1415,7 +1430,8 @@ const panels = (() => {
         settings();
       });
     }
-    send.append(own, free, cq, most, calls, ...Object.values(boxes).map((b) => b.parentElement), alone, left, halt);
+    send.append(own, free, cq, race, most, calls, ...Object.values(boxes).map((b) => b.parentElement), alone, left, halt);
+    drawContest();
     // ------------------------------------------------ levels
     // What comes from the radio, on the scale of WSJT-X, and how loud the
     // sound for it is. The radio's own meters say whether that is right.
@@ -1510,7 +1526,7 @@ const panels = (() => {
       }
       logs.replaceChildren(...(q?.done || []).map((x) => {
         const row = el("div"), n = (v) => (v < 0 ? "−" : "+") + String(Math.abs(v)).padStart(2, "0");
-        row.append(el("b", "", x.call), el("span", x.why ? "bad" : "", [x.grid, `sent ${n(x.sent)}, received ${n(x.rcvd)}`, x.busy ? "logging…" : x.why ? `not logged: ${x.why}` : "not logged yet"].filter(Boolean).join(" · ")));
+        row.append(el("b", "", x.call), el("span", x.why ? "bad" : "", [x.grid, x.locators ? "locators exchanged" : `sent ${n(x.sent)}, received ${n(x.rcvd)}`, x.busy ? "logging…" : x.why ? `not logged: ${x.why}` : "not logged yet"].filter(Boolean).join(" · ")));
         if (can && !x.busy) row.append(
           btn("Log", "Log this QSO", () => tell({ t: "log", id: x.id, to: logTargets(rx()?.[1] ?? "") })),
           btn("×", "Do not log it", () => tell({ t: "forget", id: x.id })));
@@ -1535,7 +1551,7 @@ const panels = (() => {
       const old = !heard.told;
       heard.told = true;
       const r = rx()?.[1] ?? "", n = (v) => (v < 0 ? "−" : "+") + String(Math.abs(v)).padStart(2, "0");
-      const about = (x) => `${(x.freq / 1e6).toFixed(3)} MHz · ${x.mode.toUpperCase()} · sent ${n(x.sent)}, received ${n(x.rcvd)}`;
+      const about = (x) => `${(x.freq / 1e6).toFixed(3)} MHz · ${x.mode.toUpperCase()} · ${x.locators ? "locators exchanged" : `sent ${n(x.sent)}, received ${n(x.rcvd)}`}`;
       const show = (x, stage, cls, title, detail, ms) => {
         const k = `${r} ${x.id} ${x.began}`, was = ft8Told.get(k);
         if (was?.stage === stage) return false;
@@ -1577,7 +1593,7 @@ const panels = (() => {
         const l = el("label", "", label), i = f[k] = el("input");
         Object.assign(i, { type, value: x[k] ?? "", maxLength: k === "comment" ? 200 : 60, autocomplete: "off", spellcheck: false });
         l.append(i);
-        form.append(l);
+        if (!(k === "rcvd" && x.locators)) form.append(l);
       }
       const log = btn("Log QSO", "", () => form.requestSubmit()), later = btn("Later", "It stays below the message list", () => ft8Ask.close());
       log.className = "primary";
@@ -1806,6 +1822,7 @@ const panels = (() => {
     draw();
     return {
       el: e,
+      contest: drawContest,
       fresh() { fill(); draw(); },
       opened() {
         // A new connection knows no settings. What runs keeps its own: this
@@ -2757,7 +2774,8 @@ const panels = (() => {
   const country = (t) => t.toLowerCase().replace(/(^|[\s(\-.])(?!(?:of|and|the)\b)\p{L}/gu, (m) => m.toUpperCase());
   // The contest and its number. ShackHub keeps them, the same for every page,
   // and counts when it logs a QSO.
-  const CONTESTS = ["ARRL-RTTY", "ARRL-DX-CW", "ARRL-DX-SSB", "BARTG-RTTY", "CQ-WPX-CW", "CQ-WPX-RTTY", "CQ-WPX-SSB", "CQ-WW-CW", "CQ-WW-RTTY", "CQ-WW-SSB", "DARC-WAEDC-CW", "DARC-WAEDC-RTTY", "DARC-WAEDC-SSB", "IARU-HF"];
+  const FT8_CONTESTS = { "ARRL-DIGI": "ARRL Digital Contest", "WW-DIGI": "WW Digi Contest" }; // with the locator as the exchange
+  const CONTESTS = [...Object.keys(FT8_CONTESTS), "ARRL-RTTY", "ARRL-DX-CW", "ARRL-DX-SSB", "BARTG-RTTY", "CQ-WPX-CW", "CQ-WPX-RTTY", "CQ-WPX-SSB", "CQ-WW-CW", "CQ-WW-RTTY", "CQ-WW-SSB", "DARC-WAEDC-CW", "DARC-WAEDC-RTTY", "DARC-WAEDC-SSB", "IARU-HF"];
   const contest = { on: false, name: "", sent: "001", count: true };
   const windows = new Set(); // Log QSO in a window is none of the views
   function contestShow(now) {
