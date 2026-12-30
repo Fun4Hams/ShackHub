@@ -1749,7 +1749,7 @@ function wavelogRadioRows(self, c) {
     .filter(([n, e]) => n !== self && RADIO_KINDS.includes(e.kind))
     .map(([n]) => n);
   if (!radios.length) return '<p class="muted">Add a radio first; it can then report to Wavelog.</p>';
-  return `<div class="muted" style="margin-bottom:4px">Radios: the accounts each one reports to (comma separated, empty = not reported)</div>` +
+  return `<div class="muted" style="margin-bottom:4px">Radios: the names of the accounts above that each one reports to, separated by commas. Empty: not reported, and no QSOs logged</div>` +
     radios.map((r) => {
       const rc = (c.radios || {})[r] || {};
       return `<div class="form-grid" data-wl-row="${esc(r)}" style="grid-template-columns: 8em 1fr 1fr 1fr; align-items:end">
