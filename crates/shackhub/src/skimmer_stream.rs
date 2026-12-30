@@ -7,13 +7,14 @@ use crate::api::ApiRequest;
 use crate::audio_stream::{self, Packet, Source};
 use crate::live_stream::{self, Feed, Watching};
 use crate::runtime::Event;
-use crate::spectrum_stream::{iq, IqUse, Tuned};
+use crate::spectrum_stream::{self, iq, IqUse, Tuned};
 use serde::Serialize;
 use shackhub_core::cw_skimmer::CwSkimmer;
+use shackhub_core::piece::{self, Cutter};
 use shackhub_core::rtty;
 use shackhub_core::rtty_skimmer::RttySkimmer;
 use shackhub_core::skimmer::{Place, Reading, Skimmer, Station};
-use shackhub_core::spectrum::{Complex32, IqFrame};
+use shackhub_core::spectrum::Complex32;
 use shackhub_core::state::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,7 +37,7 @@ pub enum Kind {
 }
 
 /// The address, the receiver, what to read, and whether left and right are swapped.
-type Wanted = (String, u32, Kind, bool);
+type Wanted = (spectrum_stream::Source, u32, Kind, bool);
 pub type Streams = live_stream::Streams<Wanted, Arc<Heard>>;
 
 /// Sent about once a second.
@@ -65,6 +66,15 @@ impl Kind {
         }
     }
 
+    /// Where the bands have this mode, in kHz.
+    fn parts(self) -> &'static [(f64, f64)] {
+        match self {
+            Self::Cw => shackhub_core::cw_skimmer::PARTS,
+            Self::CwAlong => &[],
+            Self::Rtty { .. } => shackhub_core::rtty_skimmer::PARTS,
+        }
+    }
+
     fn sound(self, rate: u32) -> Box<dyn Skimmer> {
         match self {
             Self::Cw | Self::CwAlong => Box::new(CwSkimmer::sound(rate)),
@@ -83,15 +93,16 @@ impl Kind {
 
 pub fn watch(
     streams: &Streams,
-    url: &str,
+    source: &spectrum_stream::Source,
     receiver: u32,
     kind: Kind,
     mirror: bool,
     tuned: Tuned,
 ) -> Watching<Arc<Heard>> {
-    let source = (url.to_string(), receiver);
-    streams.watch((url.to_string(), receiver, kind, mirror), 2, |feed| {
-        tokio::spawn(iq(feed, source, tuned, move || Reader::new(kind, mirror)));
+    streams.watch((source.clone(), receiver, kind, mirror), 2, |feed| {
+        tokio::spawn(iq(feed, source.clone(), tuned, move || {
+            Reader::new(kind, mirror)
+        }));
     })
 }
 
@@ -99,18 +110,19 @@ pub fn watch(
 /// the noise reduction of the radio do no harm.
 pub fn watch_along(
     streams: &Streams,
-    url: &str,
+    source: &spectrum_stream::Source,
     radio: &str,
     receiver: u32,
     mirror: bool,
     tuned: Tuned,
     events: UnboundedSender<Event>,
 ) -> Watching<Arc<Heard>> {
-    let source = (url.to_string(), receiver);
+    let source = source.clone();
     let kind = Kind::CwAlong;
+    let wanted = (source.clone(), receiver, kind, mirror);
     let receiver = format!("radio.{radio}.rx{}", receiver + 1);
     let radio = format!("radio.{radio}");
-    streams.watch((source.0.clone(), source.1, kind, mirror), 2, |feed| {
+    streams.watch(wanted, 2, |feed| {
         let now = Arc::new(Mutex::new(Err(NO_DIAL)));
         let reads = now.clone();
         // Ends with the reading.
@@ -149,6 +161,44 @@ struct Block {
     samples: Vec<Complex32>,
 }
 
+/// A signal much wider than a band.
+struct Wide {
+    kind: Kind,
+    mirror: bool,
+    cutter: Option<Cutter>,
+    middle: Option<f64>,
+}
+
+impl Wide {
+    fn new(kind: Kind, mirror: bool) -> Self {
+        Wide {
+            kind,
+            mirror,
+            cutter: None,
+            middle: None,
+        }
+    }
+
+    /// The piece of it that is read.
+    fn cut(&mut self, b: Block) -> Block {
+        let cutter = match &mut self.cutter {
+            Some(c) if c.rate() == b.rate => c,
+            c => c.insert(Cutter::new(b.rate)),
+        };
+        let half = b.rate as f64 / 2.0;
+        let all = (b.center - half, b.center + half);
+        let middle = piece::middle(all, self.kind.parts(), b.dial, self.middle);
+        self.middle = Some(middle);
+        let up = middle - b.center;
+        Block {
+            rate: cutter.narrow(),
+            center: middle,
+            dial: b.dial,
+            samples: cutter.cut(&b.samples, if self.mirror { -up } else { up }),
+        }
+    }
+}
+
 /// Hands the signal to a thread of its own, so that it never takes more than
 /// one processor core, and nothing else has to wait for it.
 struct Reader {
@@ -174,8 +224,12 @@ impl Reader {
         std::thread::spawn(move || {
             let mut s: Option<Box<dyn Skimmer>> = None;
             // Ends with the reader.
-            for b in from {
+            let mut wide = Wide::new(kind, mirror);
+            for mut b in from {
                 taken.fetch_sub(b.samples.len(), Ordering::Relaxed);
+                if piece::is_wide(b.rate) {
+                    b = wide.cut(b);
+                }
                 let k = match &mut s {
                     Some(k) if k.rate() == b.rate => k,
                     _ => s.insert(kind.skimmer(b.rate, mirror)),
@@ -215,8 +269,14 @@ impl IqUse<Arc<Heard>> for Reader {
         self.rate
     }
 
-    fn push(&mut self, f: &IqFrame, center: f64, dial: Option<f64>) -> Option<Arc<Heard>> {
-        self.rate = Some(f.rate);
+    fn push(
+        &mut self,
+        rate: u32,
+        samples: &[Complex32],
+        center: f64,
+        dial: Option<f64>,
+    ) -> Option<Arc<Heard>> {
+        self.rate = Some(rate);
         let listens = self.listens.as_ref().map(|l| *l.lock().unwrap());
         match listens {
             Some(Ok(false)) => return None,
@@ -231,14 +291,14 @@ impl IqUse<Arc<Heard>> for Reader {
             _ => {}
         }
         let b = Block {
-            rate: f.rate,
+            rate,
             center,
             dial,
-            samples: f.samples().collect(),
+            samples: samples.to_vec(),
         };
         // Reading comes in bursts, once a second. How long a block is depends
         // on the radio.
-        self.slow = if self.waiting.load(Ordering::Relaxed) > 2 * f.rate as usize {
+        self.slow = if self.waiting.load(Ordering::Relaxed) > 2 * rate as usize {
             1000
         } else {
             self.waiting.fetch_add(b.samples.len(), Ordering::Relaxed);
@@ -275,7 +335,8 @@ pub fn watch_sound(
     kind: Kind,
     events: UnboundedSender<Event>,
 ) -> Watching<Arc<Heard>> {
-    let wanted = (format!("sound of {radio}"), receiver, kind, false);
+    let name = spectrum_stream::Source::Tci((format!("sound of {radio}"), receiver));
+    let wanted = (name, receiver, kind, false);
     streams.watch(wanted, 2, |feed| {
         let receiver = format!("radio.{radio}.rx{}", receiver + 1);
         let radio = format!("radio.{radio}");
@@ -478,20 +539,17 @@ mod tests {
     }
 
     /// A second of noise.
-    fn listen(kind: Kind, center: f64, dial: Option<f64>) -> (usize, &'static str) {
+    fn listen(kind: Kind, rate: u32, center: f64, dial: Option<f64>) -> (usize, &'static str) {
         let mut r = Reader::new(kind, false);
-        let mut f = Vec::new();
-        for w in [0u32, 48_000, 3, 0, 0, 2 * 1024, 0, 2] {
-            f.extend(w.to_le_bytes());
-        }
-        f.resize(64, 0);
-        f.extend((0..2048u32).flat_map(|i| {
+        let noise = |i: u32| {
             let x = (i.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 - 0.5;
-            (x * 0.001).to_le_bytes()
-        }));
+            x * 0.001
+        };
+        let block: Vec<Complex32> = (0..1024 * rate / 48_000)
+            .map(|i| Complex32::new(noise(2 * i), noise(2 * i + 1)))
+            .collect();
         for _ in 0..500 {
-            let f = IqFrame::parse(&f).unwrap();
-            if let Some(h) = r.push(&f, center, dial) {
+            if let Some(h) = r.push(rate, &block, center, dial) {
                 return (h.stations.len(), r.says());
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -505,31 +563,28 @@ mod tests {
             (Kind::Cw, 7_005_000.0, 7_150_000.0),
             (Kind::Rtty { others: false }, 7_080_000.0, 7_000_000.0),
         ] {
-            assert_eq!(listen(kind, there, None), (0, ""));
-            assert_eq!(listen(kind, not, None), (0, kind.no_band()));
+            assert_eq!(listen(kind, 48_000, there, None), (0, ""));
+            assert_eq!(listen(kind, 48_000, not, None), (0, kind.no_band()));
         }
         // Where the radio is tuned is always read, wherever that is.
         let dial = Some(7_646_000.0);
         for kind in [Kind::Cw, Kind::Rtty { others: false }] {
-            assert_eq!(listen(kind, 7_650_000.0, dial), (0, ""));
+            assert_eq!(listen(kind, 48_000, 7_650_000.0, dial), (0, ""));
+            // A stick has the band somewhere in its signal.
+            assert_eq!(listen(kind, 2_400_000, 8e6, Some(7.2e6)), (0, ""));
         }
     }
 
     /// Reading along waits while the radio transmits, and says why it can't.
     #[test]
     fn reads_along_only_in_cw() {
-        let mut f = Vec::new();
-        for w in [0u32, 48_000, 3, 0, 0, 2 * 1024, 0, 2] {
-            f.extend(w.to_le_bytes());
-        }
-        f.resize(64 + 2 * 1024 * 4, 0);
-        let f = IqFrame::parse(&f).unwrap();
+        let block = [Complex32::default(); 1024];
         let now = Arc::new(Mutex::new(Ok(false)));
         let mut r = Reader {
             listens: Some(now.clone()),
             ..Reader::new(Kind::CwAlong, false)
         };
-        let push = |r: &mut Reader| r.push(&f, 7e6, Some(7e6));
+        let push = |r: &mut Reader| r.push(48_000, &block, 7e6, Some(7e6));
         assert!(push(&mut r).is_none());
         *now.lock().unwrap() = Err(ONLY_CW);
         assert!(push(&mut r).is_some_and(|h| h.reading.is_none()));

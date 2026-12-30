@@ -70,6 +70,15 @@ endpoints:
     civ_address: "94"                        # of the radio, in hex
     controller: "E0"                         # ShackHub's own address (default)
     max_power_w: 100                         # to show the power in watts
+  stick:
+    kind: rtl_tcp                            # an RTL-SDR stick as a receiver
+    address: "192.168.1.50:1234"
+    follow: yaesu                            # goes along with this radio (default: on its own)
+    sample_rate: 2400000                     # default; or 1920000, 1200000, 960000, 240000
+    gain_db: 30                              # default: automatic
+    ppm: 0.5                                 # how far its clock is off
+    hf: direct                               # below 25 MHz: direct sampling (default), or tuner
+    converter_hz: 125000000                  # only with a converter in front of it
   rotor:   { kind: rotctld, address: "127.0.0.1:4533", min_az: 0, max_az: 450, min_el: 0, max_el: 90 }
   genius:  { kind: antenna_genius, address: "192.168.1.40:9007" }
   proxy:

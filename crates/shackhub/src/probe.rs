@@ -45,6 +45,13 @@ async fn run(ep: &Endpoint) -> Result<ProbeResult, String> {
         Endpoint::Rigctld { address, .. } => rigctld(address).await,
         Endpoint::Rotctld { address, .. } => rotctld(address).await,
         Endpoint::AntennaGenius { address, .. } => antenna_genius(address).await,
+        Endpoint::RtlTcp { address, .. } => {
+            let (_, tuner) = crate::rtl_tcp_client::open(address).await?;
+            Ok(ok(
+                format!("rtl_tcp answers, the stick has a {tuner}"),
+                None,
+            ))
+        }
         Endpoint::DxCluster { address, .. } => dx_cluster(address).await,
         Endpoint::Logger {
             listen, send_to, ..

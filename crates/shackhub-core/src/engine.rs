@@ -10,7 +10,7 @@ use crate::antenna_lock::{Lock, Verdict};
 use crate::config::mode_family;
 use crate::config::{
     Action, ButtonMode, Control, Endpoint, Feedback, Input, KenwoodDialect, Mapping, MqttBridge,
-    PanelControlType, PressType, Profile, Surface, Surfaces,
+    PanelControlType, PressType, Profile, Surface, Surfaces, SyncRule,
 };
 use crate::curve::{Takeover, TakeoverState};
 use crate::cw_keyer;
@@ -135,6 +135,8 @@ pub struct Engine {
     feedback: Vec<FeedbackRt>,
     local_set_ms: HashMap<String, f64>,
     /// Per sync rule: was its `when` condition true at the last change.
+    /// Those of the profile, and of receivers that go along with a radio.
+    syncs: Vec<SyncRule>,
     sync_on: Vec<bool>,
     /// Guards against sync rules feeding each other without end.
     sync_depth: u8,
@@ -238,32 +240,39 @@ fn band_start(band: &str) -> Option<(&'static str, f64)> {
     START.iter().find(|(b, _)| *b == want).copied()
 }
 
-/// The amateur band of a frequency in Hz, "" outside them. The edges cover
-/// all three IARU regions.
+/// The edges cover all three IARU regions.
+const BANDS: &[(f64, f64, &str)] = &[
+    (135_700.0, 137_800.0, "2200m"),
+    (472_000.0, 479_000.0, "630m"),
+    (1_800_000.0, 2_000_000.0, "160m"),
+    (3_500_000.0, 4_000_000.0, "80m"),
+    (5_250_000.0, 5_450_000.0, "60m"),
+    (7_000_000.0, 7_300_000.0, "40m"),
+    (10_100_000.0, 10_150_000.0, "30m"),
+    (14_000_000.0, 14_350_000.0, "20m"),
+    (18_068_000.0, 18_168_000.0, "17m"),
+    (21_000_000.0, 21_450_000.0, "15m"),
+    (24_890_000.0, 24_990_000.0, "12m"),
+    (28_000_000.0, 29_700_000.0, "10m"),
+    (50_000_000.0, 54_000_000.0, "6m"),
+    (70_000_000.0, 71_000_000.0, "4m"),
+    (144_000_000.0, 148_000_000.0, "2m"),
+    (420_000_000.0, 450_000_000.0, "70cm"),
+    (1_240_000_000.0, 1_300_000_000.0, "23cm"),
+];
+
+fn band(hz: f64) -> Option<&'static (f64, f64, &'static str)> {
+    BANDS.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&hz))
+}
+
+/// The amateur band of a frequency in Hz, "" outside them.
 pub fn band_of(hz: f64) -> &'static str {
-    const BANDS: &[(f64, f64, &str)] = &[
-        (135_700.0, 137_800.0, "2200m"),
-        (472_000.0, 479_000.0, "630m"),
-        (1_800_000.0, 2_000_000.0, "160m"),
-        (3_500_000.0, 4_000_000.0, "80m"),
-        (5_250_000.0, 5_450_000.0, "60m"),
-        (7_000_000.0, 7_300_000.0, "40m"),
-        (10_100_000.0, 10_150_000.0, "30m"),
-        (14_000_000.0, 14_350_000.0, "20m"),
-        (18_068_000.0, 18_168_000.0, "17m"),
-        (21_000_000.0, 21_450_000.0, "15m"),
-        (24_890_000.0, 24_990_000.0, "12m"),
-        (28_000_000.0, 29_700_000.0, "10m"),
-        (50_000_000.0, 54_000_000.0, "6m"),
-        (70_000_000.0, 71_000_000.0, "4m"),
-        (144_000_000.0, 148_000_000.0, "2m"),
-        (420_000_000.0, 450_000_000.0, "70cm"),
-        (1_240_000_000.0, 1_300_000_000.0, "23cm"),
-    ];
-    BANDS
-        .iter()
-        .find(|(lo, hi, _)| (*lo..=*hi).contains(&hz))
-        .map_or("", |b| b.2)
+    band(hz).map_or("", |b| b.2)
+}
+
+/// From where to where that band goes, in Hz.
+pub fn band_edges(hz: f64) -> Option<(f64, f64)> {
+    band(hz).map(|b| (b.0, b.1))
 }
 
 /// A key that keys the transmitter (PTT or tune).
@@ -391,7 +400,16 @@ impl Engine {
                 _ => None,
             })
             .collect();
-        let n_sync = profile.sync.len();
+        let mut syncs = profile.sync.clone();
+        for (name, e) in &profile.endpoints {
+            if let Endpoint::RtlTcp {
+                follow: Some(radio),
+                ..
+            } = e
+            {
+                syncs.extend(SyncRule::following(name, radio));
+            }
+        }
         // Every selector starts at its first choice.
         let mut state = StateStore::default();
         for (name, choices) in &profile.selectors {
@@ -426,7 +444,8 @@ impl Engine {
             rt,
             feedback,
             local_set_ms: HashMap::new(),
-            sync_on: vec![false; n_sync],
+            sync_on: vec![false; syncs.len()],
+            syncs,
             sync_depth: 0,
             local_src: HashMap::new(),
             current_surface: None,
@@ -837,27 +856,36 @@ impl Engine {
     /// that the target already has is skipped, so two radios do not echo
     /// each other; numbers from a radio that lag behind are held back by
     /// the usual echo hold of `handle_state`.
+    /// Whether a key belongs to something without a transmitter.
+    fn only_receives(&self, key: &str) -> bool {
+        let name = key.split('.').nth(1).unwrap_or_default();
+        matches!(
+            self.profile.endpoints.get(name),
+            Some(Endpoint::RtlTcp { .. })
+        )
+    }
+
     fn run_sync(&mut self, key: &str, now: f64, fx: &mut Vec<Effect>) {
-        if self.profile.sync.is_empty() || self.sync_depth > 3 {
+        if self.syncs.is_empty() || self.sync_depth > 3 {
             return;
         }
         self.sync_depth += 1;
-        for i in 0..self.profile.sync.len() {
-            let rule = self.profile.sync[i].clone();
-            let active = rule
-                .when
-                .as_ref()
-                .is_none_or(|c| eval_condition(c, &self.state));
-            let turned_on = active
+        // All first: copying a value comes back here, and must not take the
+        // switching on away from the rules after it.
+        let mut turned_on = vec![false; self.syncs.len()];
+        for (i, rule) in self.syncs.iter().enumerate() {
+            let when = rule.when.as_ref();
+            let active = when.is_none_or(|c| eval_condition(c, &self.state));
+            turned_on[i] = active
                 && !self.sync_on[i]
-                && rule
-                    .when
-                    .as_ref()
-                    .is_some_and(|c| condition_keys(c).iter().any(|k| k == key));
+                && when.is_some_and(|c| condition_keys(c).iter().any(|k| k == key));
             self.sync_on[i] = active;
-            if !active {
+        }
+        for (i, turned_on) in turned_on.into_iter().enumerate() {
+            if !self.sync_on[i] {
                 continue;
             }
+            let rule = self.syncs[i].clone();
             let routes = rule.routes();
             for (n, (src, targets)) in routes.iter().enumerate() {
                 // When switched on, the first key leads.
@@ -1694,6 +1722,10 @@ impl Engine {
             return;
         }
         if self.tx_untouched && is_tx_key(key) {
+            return;
+        }
+        if is_tx_key(key) && value.as_bool() && self.only_receives(key) {
+            self.refusal = Some("this is only a receiver".into());
             return;
         }
         if !self.tx_allowed && is_tx_key(key) && value.as_bool() {
@@ -3774,6 +3806,46 @@ feedback:
         // Switching on copies the current value.
         let fx = e.set_external("var.sync", Value::Bool(true), 10.0);
         assert_eq!(synced(&fx).last().unwrap().0, "radio.b.rx1.vfo.a.freq");
+    }
+
+    #[test]
+    fn a_receiver_goes_along_with_a_radio() {
+        let text = "name: t
+endpoints:
+  a: { kind: rigctld, address: \"h:1\" }
+  s: { kind: rtl_tcp, address: \"h:2\", follow: a }
+";
+        let profile = Profile::from_yaml(text).unwrap();
+        assert!(profile.sync.is_empty(), "not in the file");
+        let mut e = Engine::new(profile);
+        e.handle_state("radio.a.rx1.vfo.a.freq", Value::Number(7e6), 0.0);
+        e.handle_state("radio.a.rx1.mode", Value::Text("CWU".into()), 0.0);
+        let fx = e.handle_state("radio.s.follow", Value::Bool(true), 1.0);
+        let to = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(
+            synced(&fx),
+            [
+                to("radio.s.rx1.vfo.a.freq", "7000000"),
+                to("radio.s.rx1.mode", "CWU")
+            ]
+        );
+        // A click in its spectrum tunes the radio.
+        let fx = e.set_external("radio.s.rx1.vfo.a.freq", Value::Number(7.1e6), 1000.0);
+        assert!(synced(&fx).contains(&to("radio.a.rx1.vfo.a.freq", "7100000")));
+        let fx = e.handle_state("radio.a.tx.ptt", Value::Bool(true), 2000.0);
+        assert_eq!(synced(&fx), [to("radio.s.rx1.hold", "ON")]);
+        // On its own.
+        e.set_external("radio.s.follow", Value::Bool(false), 3000.0);
+        let fx = e.set_external("radio.s.rx1.vfo.a.freq", Value::Number(3.6e6), 9000.0);
+        assert_eq!(synced(&fx).len(), 1);
+        // It can't transmit.
+        let fx = e.set_external("radio.s.tx.ptt", Value::Bool(true), 9100.0);
+        assert!(synced(&fx).is_empty());
+        assert!(e.take_refusal().is_some());
+        let bad = text.replace("follow: a", "follow: s");
+        assert!(Profile::from_yaml(&bad).is_err());
+        let bad = text.replace("follow: a", "sample_rate: 500000");
+        assert!(Profile::from_yaml(&bad).is_err());
     }
 
     #[test]

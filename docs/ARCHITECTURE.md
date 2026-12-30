@@ -87,6 +87,7 @@ An *endpoint* is anything that receives commands and/or provides state.
 | `tci`        | WebSocket              | pushed by the server    | ExpertSDR, Thetis and other TCI servers |
 | `rigctld`    | TCP                    | polled (adaptive rate)  | Hamlib covers most real transceivers |
 | `kenwood`    | TCP or serial          | polled, plus AI mode where available | Thetis `ZZ` CAT, Kenwood-style rigs |
+| `rtl_tcp`    | TCP                    | its own                 | RTL-SDR stick, receives only |
 | `serial_raw` | serial                 | polled                  | template-based, also for binary protocols (Icom CI-V) |
 | `mqtt`       | MQTT 3.1.1/5           | subscriptions           | antenna switch, rotator, amp, power |
 | `antenna_switch` | MQTT or HTTP(S)    | topic or polled path    | any antenna switch, by templates for topic, path and payload |
@@ -358,9 +359,9 @@ A `rotator` is a compass for a rotctld endpoint: its feedback key is
 `radio.<name>.rot.target.heading`. `{value}` is a heading, 0..360, or `stop`.
 The endpoint picks the azimuth within the rotator's limits.
 
-A `spectrum` shows a TCI radio's spectrum and waterfall around the value of
-its feedback key, `radio.<name>.rx<n>.vfo.a.freq`; its `choice` mapping tunes
-like a band map. While a page shows one, the bridge opens a second TCI
+A `spectrum` shows the spectrum and waterfall of a TCI radio or an `rtl_tcp`
+receiver around the value of its feedback key, `radio.<name>.rx<n>.vfo.a.freq`;
+its `choice` mapping tunes like a band map. While a page shows one of a TCI radio, the bridge opens a second TCI
 connection to the radio, asks for the IQ stream (`iq_start`) at the sample
 rate the radio is set to, and computes 12 rows per second
 (`shackhub-core/src/spectrum.rs`). The page gets them as binary messages from
@@ -370,6 +371,17 @@ right for a radio that sends I and Q the other way round.
 Where the signal data belongs (`dds`) comes from the connection for the
 controls too, as Thetis sends signal data ahead of messages. If there is no
 `dds` after a change of frequency, the radio is asked for it.
+
+An `rtl_tcp` endpoint is a receiver of its own. The server takes one client, so
+one task (`rtl_tcp_client.rs`) holds the connection for the spectrum and the
+skimmers, and only while one of them is in use. It moves the middle of the signal
+only when the frequency gets near the edge or the band changes, and drops 250 ms
+after that. `shackhub-core/src/rtl_tcp.rs` has the commands, direct sampling,
+the converter and the correction of the clock. With `follow`, the engine adds sync rules
+between the two (`SyncRule::following`), on while `radio.<stick>.follow` is. The
+skimmers get a piece of 240 kHz around the part of the band they need
+(`piece.rs`), as reading 2.4 MHz would take ten times the work.
+`examples/rtl_stick.rs` is a stick to test with.
 
 Spots from `dx_cluster` endpoints are not state: the hub keeps the latest one
 per cluster, call and band (at most 2000) and sends them to pages as `spots`

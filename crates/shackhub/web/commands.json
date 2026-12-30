@@ -8,7 +8,8 @@
 "tci",
 "kenwood",
 "rigctld",
-"icom"
+"icom",
+"rtl_tcp"
 ]
 },
 {
@@ -45,7 +46,8 @@
 "tci",
 "kenwood",
 "rigctld",
-"icom"
+"icom",
+"rtl_tcp"
 ]
 },
 {
@@ -1201,6 +1203,54 @@
 "values": "text",
 "kinds": [
 "wavelog"
+]
+},
+{
+"key": "rx1.dds",
+"desc": "RTL-SDR stick: the middle of the signal it sends (read only)",
+"values": "Hz",
+"kinds": [
+"rtl_tcp"
+]
+},
+{
+"key": "rx1.gain_db",
+"desc": "RTL-SDR stick: gain of the tuner; no effect with direct sampling",
+"values": "0..50 dB, or auto",
+"kinds": [
+"rtl_tcp"
+]
+},
+{
+"key": "rx1.level",
+"desc": "RTL-SDR stick: the strongest signal lately, below what it can take; while it is used (read only)",
+"values": "dB, 0 = full",
+"kinds": [
+"rtl_tcp"
+]
+},
+{
+"key": "rx1.overload",
+"desc": "RTL-SDR stick: the signals are too strong for it (read only)",
+"values": "true/false",
+"kinds": [
+"rtl_tcp"
+]
+},
+{
+"key": "follow",
+"desc": "RTL-SDR stick: it goes along with the radio chosen for it, in frequency and mode",
+"values": "true/false",
+"kinds": [
+"rtl_tcp"
+]
+},
+{
+"key": "rx1.hold",
+"desc": "RTL-SDR stick: paused, while that radio transmits",
+"values": "true/false",
+"kinds": [
+"rtl_tcp"
 ]
 }
 ],

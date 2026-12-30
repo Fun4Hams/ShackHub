@@ -44,7 +44,7 @@ const NOTICED: [f64; 3] = [SHIFT, 425.0, 850.0];
 /// Where RTTY is sent, in kHz: where contests take place, and up from there
 /// to the end of the band, where all modes are allowed. All IARU regions
 /// together.
-const PARTS: &[(f64, f64)] = &[
+pub const PARTS: &[(f64, f64)] = &[
     (1800.0, 2000.0),
     (3520.0, 4000.0),
     (7025.0, 7300.0),

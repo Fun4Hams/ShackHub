@@ -41,6 +41,7 @@ mod qso_store;
 mod rigctld_client;
 mod rigctld_server;
 mod rotctld_client;
+mod rtl_tcp_client;
 mod runtime;
 mod service;
 mod skimmer_stream;
