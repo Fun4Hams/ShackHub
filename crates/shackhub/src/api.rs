@@ -1073,7 +1073,7 @@ async fn test_endpoint(Json(body): Json<serde_json::Value>) -> Json<crate::probe
         Err(e) => crate::probe::ProbeResult {
             ok: false,
             detail: format!("endpoint: {e}"),
-            freq: None,
+            ..Default::default()
         },
     };
     Json(r)

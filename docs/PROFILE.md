@@ -168,6 +168,7 @@ endpoints:
     password: "secret"
     antennas: [Beam, Dipole, Vertical, Loop]
     ports: [sdr, ftx1]                       # the radio on each port, "" for none
+    port_names: [SDR, FTX-1]                 # the switch's own names, optional
     set: "shack/antenna/{port}/set"
     payload: "{antenna}"
     state: "shack/antenna/{port}/state"      # where the switch reports

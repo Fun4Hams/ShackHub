@@ -1189,6 +1189,9 @@ pub struct AntennaSwitch {
     /// The radio on each port, in the order of the ports; empty = none of
     /// ShackHub's radios.
     pub ports: Vec<String>,
+    /// The switch's own names for its ports, shown where no radio is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub port_names: Vec<String>,
     /// Topic or path of a command, with `{port}`, `{antenna}`, `{name}`.
     pub set: String,
     /// MQTT: the antenna's number if not given. HTTP: sent as a POST, without

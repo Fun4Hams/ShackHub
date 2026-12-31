@@ -253,6 +253,7 @@ the [antenna matrix](https://github.com/Fun4Hams/antenna-matrix), goes on with
 | `port.a.ant` | `port set 1 rxant=<n> txant=<n>` | both at once |
 | `port.a.auto` | `port set 1 auto=1` | the band comes from the radio's band data again |
 | `port.a.tx_on`, `port.a.inhibit` | `port get 1` | read only |
+| `port.a.name` | `port get 1` | the switch's name for the port, read only; an antenna matrix sends it |
 | `antenna.<n>` | `antenna list` | the antenna's name, read only |
 
 Band names come from `band list`. The ports are read every `poll_ms` (500 ms)
@@ -313,6 +314,7 @@ antennas:
   payload: "{antenna}"                   # MQTT default; HTTP: POST body, without it a GET
   state: "shack/antenna/{port}/state"    # optional: where the switch reports
   # json: "/ports/{port}"                # pointer into a JSON report
+  # port_names: [IC-7300, FTX-1]         # the switch's own names, shown where no radio is set
   # poll_ms: 1000                        # HTTP: how often to read `state`
   # shared: true                         # several radios may use one antenna
 ```

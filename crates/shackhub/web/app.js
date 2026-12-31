@@ -244,7 +244,7 @@ function renderRadio() {
           const tags = [`<span class="tag">RX ${esc(ant(g(`port.${p}.rx`)))}</span>`, `<span class="tag">TX ${esc(ant(g(`port.${p}.tx`)))}</span>`];
           if (isOn(g(`port.${p}.tx_on`))) tags.push('<span class="tag tx">TX</span>');
           if (isOn(g(`port.${p}.inhibit`))) tags.push('<span class="tag tx">INHIBIT</span>');
-          return `<div class="rname">${esc(r)} · port ${p.toUpperCase()}</div>
+          return `<div class="rname">${esc(r)} · ${esc(g(`port.${p}.name`) || `port ${p.toUpperCase()}`)}</div>
             <div class="freq">${esc(g(`port.${p}.band`) || "no band")}</div><div class="tags">${tags.join("")}</div>`;
         });
         return `<div class="radio">${rows.join("") || `<div class="rname">${esc(r)}</div><div class="muted">waiting for values…</div>`}</div>`;
@@ -253,7 +253,7 @@ function renderRadio() {
         const ep = app.profile.endpoints[r];
         const rows = ep.ports.map((radio, i) => {
           const at = g(`port.${i + 1}.at`);
-          return `<span class="tag${at ? " on" : ""}">${esc(radio || `Port ${i + 1}`)}: ${esc(at === undefined ? "?" : ep.antennas[at - 1] || "none")}</span>`;
+          return `<span class="tag${at ? " on" : ""}">${esc(radio || ep.port_names?.[i] || `Port ${i + 1}`)}: ${esc(at === undefined ? "?" : ep.antennas[at - 1] || "none")}</span>`;
         });
         return `<div class="radio"><div class="rname">${esc(r)}</div><div class="tags">${rows.join("")}</div></div>`;
       }
@@ -1747,10 +1747,12 @@ function antennaSwitchFields(name, cfg) {
         <input name="as_url" value="${esc(c.url)}" pattern="(mqtt|https?)://.+" title="mqtt://… or http://…" spellcheck="false"></label>
       <label ${T}>User name (optional) <input name="as_user" value="${esc(c.username || "")}"></label>
       <label ${T}>Password (optional) <input name="as_password" type="password" autocomplete="new-password" value="${esc(c.password || "")}"></label>
+      <div ${T} class="switch-find"><button type="button" id="as-find">Read names and settings from the switch</button>
+        <span class="muted">for an <a href="https://github.com/Fun4Hams/antenna-matrix" target="_blank" rel="noopener">antenna matrix</a>; any other switch is entered by hand</span></div>
       <div ${T} class="switch-sides">
         <fieldset><legend>Transceivers and receivers</legend>
           <label class="count">Number of ports <input name="as_count" type="number" min="1" max="16" value="${cfg ? c.ports.length : 4}"></label>
-          <div id="as-ports" data-values="${esc(JSON.stringify(cfg ? c.ports : switchRadios(name)))}"></div></fieldset>
+          <div id="as-ports" data-names="${esc(JSON.stringify(cfg?.port_names || []))}" data-values="${esc(JSON.stringify(cfg ? c.ports : switchRadios(name)))}"></div></fieldset>
         <fieldset><legend>Antennas</legend>
           <label class="count">Number of antennas <input name="as_ants" type="number" min="1" max="32" value="${c.antennas.length}"></label>
           <div id="as-antennas" data-values="${esc(JSON.stringify(c.antennas))}"></div></fieldset>
@@ -1767,11 +1769,17 @@ function antennaSwitchFields(name, cfg) {
       <label ${T} class="check"><input type="checkbox" name="as_shared" ${c.shared ? "checked" : ""}> Several radios may use one antenna (receive splitter)</label>
       <p class="note" ${T}>In these, <code>{port}</code> becomes the number of the port (from 1), <code>{antenna}</code> the number of the antenna (from 1, 0 = none) and <code>{name}</code> its name (<code>off</code> = none). Reports may be a number or a name. Without a report ShackHub takes a switch as done once the command is out. Then add the switch to a panel: <b>Panels → Edit</b>.</p>`;
 }
+// ShackHub's radio for the name that a switch has for it: FTX-1 is ftx1.
+const radioNamed = (name, radios) => {
+  const plain = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  return plain(name) && radios.find((r) => plain(r) === plain(name));
+};
 const switchRadios = (self) => Object.entries(app.profile?.endpoints || {}).filter(([n, e]) => n !== self && RADIO_KINDS.includes(e.kind)).map(([n]) => n);
 function antennaSwitchEvents(f) {
   const box = $("#as-ports", f), radios = switchRadios(null);
   const receivers = Object.entries(app.profile?.endpoints || {}).filter(([, e]) => OWN_RECEIVERS.includes(e.kind)).map(([n]) => n);
   const choices = [...radios, ...receivers, ...Object.keys(app.profile?.selectors || {}).filter((s) => app.profile.selectors[s].every((x) => radios.includes(x))).map((s) => "$" + s)];
+  const names = () => JSON.parse(box.dataset.names);
   // One field for each port of a side. What was entered comes back when the
   // number goes down and up again.
   const side = (count, box, field) => {
@@ -1786,7 +1794,8 @@ function antennaSwitchEvents(f) {
   };
   side(f.as_count, box, (i, radio = "") => {
     const all = [...new Set([...choices, radio].filter(Boolean))].map((x) => [x, x]);
-    return `<select name="as_port" aria-label="Port ${i + 1}">${opts([["", "other, not in ShackHub"], ...all], radio)}</select>`;
+    const own = names()[i];
+    return `${own ? `<span class="own">${esc(own)}</span>` : ""}<select name="as_port" aria-label="Port ${i + 1}${own ? `, ${esc(own)}` : ""}">${opts([["", "other, not in ShackHub"], ...all], radio)}</select>`;
   });
   side(f.as_ants, $("#as-antennas", f), (i, antenna) =>
     `<input name="as_antenna" required aria-label="Antenna ${i + 1}" value="${esc(antenna ?? `Antenna ${i + 1}`)}">`);
@@ -1803,6 +1812,26 @@ function antennaSwitchEvents(f) {
   };
   f.as_url.oninput = words;
   words();
+  $("#as-find", f).onclick = async () => {
+    const found = (await testEndpoint()).switch, out = $(".test", f);
+    if (!found) {
+      if (out.classList.contains("ok")) out.textContent += ", but no antenna matrix that describes itself was found";
+      return;
+    }
+    for (const k of ["set", "payload", "state", "json"]) f["as_" + k].value = found[k];
+    // A radio with the same name is set, else what was chosen stays, but not
+    // what was only a guess of a new entry.
+    const before = $$("[name=as_port]", f).map((s) => (dev.editing.name || s.dataset.chosen ? s.value : ""));
+    box.dataset.names = JSON.stringify(found.port_names);
+    f.as_count.value = found.port_names.length;
+    f.as_ants.value = found.antennas.length;
+    f.as_count.oninput();
+    f.as_ants.oninput();
+    $$("[name=as_port]", f).forEach((s, i) => { s.value = radioNamed(found.port_names[i], [...radios, ...receivers]) || before[i] || ""; });
+    $$("[name=as_antenna]", f).forEach((el, i) => { el.value = found.antennas[i]; });
+    out.append(". Its names are filled in: check the radios, then save.");
+  };
+  box.onchange = (e) => { e.target.dataset.chosen = "1"; };
 }
 
 /// One row per radio endpoint: the accounts it reports to, its name in
@@ -1879,6 +1908,7 @@ function endpointFromForm(f) {
       const some = (n) => val(n) || undefined;
       Object.assign(c, { url: val("as_url"), username: some("as_user"), password: f.as_password.value || undefined,
         antennas: $$("[name=as_antenna]", f).map((x) => x.value.trim()), ports: $$("[name=as_port]", f).map((s) => s.value),
+        port_names: JSON.parse($("#as-ports", f).dataset.names).slice(0, $$("[name=as_port]", f).length),
         set: val("as_set"), payload: some("as_payload"), state: some("as_state"), json: some("as_json"), shared: f.as_shared.checked || undefined });
       break;
     }
@@ -1963,6 +1993,7 @@ async function testEndpoint() {
   const d = r.ok ? r.data : { ok: false, detail: "the bridge did not answer" };
   out.className = "test " + (d.ok ? "ok" : "bad");
   out.innerHTML = (d.ok ? "✓ " : "✗ ") + esc(d.detail) + (d.freq ? `<span class="freq">${esc(fmtFreq(d.freq))} Hz</span>` : "");
+  return d;
 }
 
 $("#dev-form").addEventListener("submit", async (e) => {
@@ -2419,7 +2450,7 @@ function drawPorts() {
   const receivers = Object.keys(eps).filter((n) => OWN_RECEIVERS.includes(eps[n].kind));
   const choices = [...radios, ...receivers, ...Object.keys(p.selectors || {}).filter((s) => p.selectors[s].every((x) => radios.includes(x))).map((s) => "$" + s)];
   const genius = Object.keys(eps).filter((n) => eps[n].kind === "antenna_genius")
-    .flatMap((g) => geniusPorts(g).map((x) => [`radio.${g}.port.${x}.ant`, `Antenna Genius ${g}, port ${x.toUpperCase()}`]));
+    .flatMap((g) => geniusPorts(g).map((x) => [`radio.${g}.port.${x}.ant`, `Antenna Genius ${g}, port ${x.toUpperCase()}${app.state.has(`radio.${g}.port.${x}.name`) ? ` (${app.state.get(`radio.${g}.port.${x}.name`)})` : ""}`]));
   const line = (name, r, buttons) => `<div class="dev"><span class="dot up"></span><div><b>${esc(name)}</b> <span class="muted">${esc(r.radio)} · <code>${esc(r.key)}</code>${r.shows ? ` · reports on <code>${esc(r.shows)}</code>` : ""}</span></div><div class="dev-actions">${buttons}</div></div>`;
   const switchKey = (k) => /^radio\.[^.]+\.port\.\d+\.ant$/.test(k);
   const panelRows = Object.entries(p.surfaces || {}).filter(([, s]) => s.kind === "web").flatMap(([n, s]) =>

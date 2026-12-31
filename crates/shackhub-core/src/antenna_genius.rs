@@ -11,10 +11,16 @@
 //!   sets both.
 //! - `port.a.auto`: true = the band comes from the radio's band data.
 //! - `port.a.tx_on`, `port.a.inhibit`: read only.
+//! - `port.a.name`: the switch's name for the port, if it sends one (an
+//!   antenna matrix does; read only).
 //! - `antenna.<n>`: the name of antenna n (read only).
 
 use crate::state::Value;
 use std::collections::BTreeMap;
+
+/// The error code of an antenna matrix whose relay modules do not answer. An
+/// Antenna Genius does not have it.
+pub const RELAYS_SILENT: u32 = 0x42;
 
 /// Band id → name, from `band list`.
 pub type Bands = BTreeMap<u32, String>;
@@ -69,6 +75,17 @@ pub fn answer_of(line: &str) -> Option<(u32, u32)> {
     Some((seq, code))
 }
 
+/// Why a command was refused: the text of the answer, or the code if there
+/// is none.
+pub fn refusal(line: &str) -> String {
+    let mut parts = line.trim().splitn(3, '|').skip(1);
+    let code = parts.next().unwrap_or("").trim();
+    match parts.next().map(str::trim) {
+        Some(text) if !text.is_empty() => text.to_string(),
+        _ => format!("error {code}"),
+    }
+}
+
 /// State from a message: a `port …` line, a `band …` line (stored in
 /// `bands`) or an `antenna …` line.
 pub fn decode(msg: &str, bands: &mut Bands) -> Vec<(String, Value)> {
@@ -93,6 +110,12 @@ pub fn decode(msg: &str, bands: &mut Bands) -> Vec<(String, Value)> {
                     }
                 });
                 out.push((format!("port.{p}.band"), Value::Text(name)));
+            }
+            if let Some(name) = f.get("name") {
+                out.push((
+                    format!("port.{p}.name"),
+                    Value::Text(name.replace('_', " ")),
+                ));
             }
             for (k, key) in [("rxant", "rx"), ("txant", "tx")] {
                 if let Some(n) = num(k) {
@@ -183,8 +206,14 @@ mod tests {
         assert!(s.contains(&("port.a.auto".into(), Value::Bool(true))));
         let m = message("S0|port 2 band=0 rxant=0 txant=0").unwrap();
         assert!(decode(m, &mut b).contains(&("port.b.band".into(), Value::Text(String::new()))));
+        let m = message("S0|port 2 band=0 rxant=0 name=FTX-1_left").unwrap();
+        assert!(
+            decode(m, &mut b).contains(&("port.b.name".into(), Value::Text("FTX-1 left".into())))
+        );
         assert_eq!(message("R3|31|unknown command"), None);
         assert_eq!(answer_of("R3|31|x"), Some((3, 0x31)));
+        assert_eq!(refusal("R3|31|x y\r"), "x y");
+        assert_eq!(refusal("R3|FF|"), "error FF");
     }
 
     #[test]
