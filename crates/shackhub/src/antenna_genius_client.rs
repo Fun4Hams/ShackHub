@@ -59,6 +59,14 @@ impl Sender {
         self.sent.insert(self.seq, cmd.to_string());
         self.writer.write_all(format!("{line}\r").as_bytes()).await
     }
+
+    /// Ask where these ports are.
+    async fn ports(&mut self, ports: &[usize], rep: &Reporter) -> std::io::Result<()> {
+        for p in ports {
+            self.send(&format!("port get {p}"), rep).await?;
+        }
+        Ok(())
+    }
 }
 
 async fn session(
@@ -77,15 +85,13 @@ async fn session(
     let mut bands = Bands::new();
     // Names first, then the ports; status messages keep the ports current
     // where the firmware sends them, the poll covers the rest.
-    for c in [
-        "band list",
-        "antenna list",
-        "sub port all",
-        "port get 1",
-        "port get 2",
-    ] {
+    for c in ["band list", "antenna list", "sub port all"] {
         tx.send(c, rep).await?;
     }
+    // An Antenna Genius has two ports and refuses the others. Other
+    // switches with its protocol may have more.
+    let mut ports: Vec<usize> = (1..=ag::PORTS.len()).collect();
+    tx.ports(&ports, rep).await?;
     let mut poll = tokio::time::interval(Duration::from_millis(poll_ms.max(200)));
     poll.tick().await;
     loop {
@@ -104,6 +110,11 @@ async fn session(
                 rep.traffic(format!("<- {line}"));
                 if let Some((seq, code)) = ag::answer_of(line) {
                     let cmd = tx.sent.get(&seq).cloned().unwrap_or_default();
+                    let port = cmd.strip_prefix("port get ").and_then(|p| p.parse::<usize>().ok());
+                    if let Some(port) = port.filter(|p| code != 0 && *p > 2) {
+                        ports.retain(|p| *p != port);
+                        continue;
+                    }
                     // `sub` is not known to every firmware; polling covers it.
                     if code != 0 && !cmd.starts_with("sub ") {
                         rep.log(format!("{cmd}: refused ({line})"));
@@ -117,8 +128,7 @@ async fn session(
                 }
                 // Band names arrived: read the ports again to name their bands.
                 if had_bands == 0 && !bands.is_empty() {
-                    tx.send("port get 1", rep).await?;
-                    tx.send("port get 2", rep).await?;
+                    tx.ports(&ports, rep).await?;
                 }
             }
             c = cmds.recv() => {
@@ -129,7 +139,7 @@ async fn session(
                     match ag::encode(suffix, value, &bands) {
                         Some(cmd) => {
                             tx.send(&cmd, rep).await?;
-                            let port = if suffix.starts_with("port.b.") { 2 } else { 1 };
+                            let port = ag::port_of(suffix).unwrap_or(1);
                             tx.send(&format!("port get {port}"), rep).await?;
                         }
                         None if suffix.ends_with(".band") && !value.to_string().is_empty() => rep.log(format!(
@@ -143,8 +153,7 @@ async fn session(
                 }
             }
             _ = poll.tick() => {
-                tx.send("port get 1", rep).await?;
-                tx.send("port get 2", rep).await?;
+                tx.ports(&ports, rep).await?;
             }
         }
     }
@@ -218,5 +227,69 @@ mod tests {
             Value::Text("20m".into()),
         )
         .await;
+    }
+
+    /// Answers `port get` for `count` ports, refuses the others, and tells
+    /// which commands arrived.
+    async fn switch_with(count: usize) -> (String, UnboundedReceiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (seen_tx, seen) = unbounded_channel();
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (r, mut w) = sock.into_split();
+            let mut r = BufReader::new(r);
+            loop {
+                let mut buf = Vec::new();
+                if r.read_until(b'\r', &mut buf).await.unwrap() == 0 {
+                    return;
+                }
+                let l = String::from_utf8_lossy(&buf).trim().to_string();
+                let (seq, cmd) = l[1..].split_once('|').unwrap();
+                let port = cmd
+                    .strip_prefix("port get ")
+                    .map(|p| p.parse::<usize>().unwrap());
+                let answer = match port {
+                    Some(p) if p > count => format!("R{seq}|10|\n"),
+                    Some(p) => format!("R{seq}|0|port {p} rxant={p} txant={p}\n"),
+                    None => format!("R{seq}|0|\n"),
+                };
+                w.write_all(answer.as_bytes()).await.unwrap();
+                let _ = seen_tx.send(cmd.to_string());
+            }
+        });
+        (addr, seen)
+    }
+
+    #[tokio::test]
+    async fn uses_the_ports_there_are() {
+        let (addr, mut seen) = switch_with(4).await;
+        let (cmd_tx, cmd_rx) = unbounded_channel();
+        let (ev_tx, mut ev_rx) = unbounded_channel();
+        tokio::spawn(run("ag".into(), addr, 200, cmd_rx, ev_tx));
+        wait_for(&mut ev_rx, "radio.ag.port.d.tx", Value::Number(4.0)).await;
+        let set = EndpointCmd::Set {
+            key: "radio.ag.port.c.ant".into(),
+            value: Value::Number(1.0),
+        };
+        cmd_tx.send(set).unwrap();
+        while seen.recv().await.unwrap() != "port set 3 rxant=1 txant=1" {}
+        assert_eq!(seen.recv().await.unwrap(), "port get 3");
+
+        // A real Antenna Genius: the others are asked for once, without a word.
+        let (addr, mut seen) = switch_with(2).await;
+        let (_cmd_tx, cmd_rx) = unbounded_channel();
+        let (ev_tx, mut ev_rx) = unbounded_channel();
+        tokio::spawn(run("ag".into(), addr, 200, cmd_rx, ev_tx));
+        let mut asked = Vec::new();
+        while asked.iter().filter(|c| *c == "port get 1").count() < 4 {
+            asked.push(seen.recv().await.unwrap());
+        }
+        assert_eq!(asked.iter().filter(|c| *c == "port get 3").count(), 1);
+        while let Ok(ev) = ev_rx.try_recv() {
+            if let Event::Log(text) = ev {
+                assert!(!text.contains("refused"), "{text}");
+            }
+        }
     }
 }

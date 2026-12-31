@@ -240,7 +240,7 @@ function renderRadio() {
       const g = (k) => app.state.get(`radio.${r}.${k}`);
       if (app.profile.endpoints[r].kind === "antenna_genius") {
         const ant = (n) => n ? (g(`antenna.${n}`) || `#${n}`) : "–";
-        const rows = ["a", "b"].filter((p) => g(`port.${p}.band`) !== undefined).map((p) => {
+        const rows = geniusPorts(r).filter((p) => g(`port.${p}.band`) !== undefined).map((p) => {
           const tags = [`<span class="tag">RX ${esc(ant(g(`port.${p}.rx`)))}</span>`, `<span class="tag">TX ${esc(ant(g(`port.${p}.tx`)))}</span>`];
           if (isOn(g(`port.${p}.tx_on`))) tags.push('<span class="tag tx">TX</span>');
           if (isOn(g(`port.${p}.inhibit`))) tags.push('<span class="tag tx">INHIBIT</span>');
@@ -1264,6 +1264,8 @@ function proxyRadioOptions(self, current) {
 }
 // Receivers beside the radios. They send the signal itself.
 const OWN_RECEIVERS = ["rtl_tcp", "hackrf"];
+// An Antenna Genius has two radio ports, others with its protocol may have more.
+const geniusPorts = (g) => [..."abcdefgh"].filter((p) => p < "c" || app.state.has(`radio.${g}.port.${p}.tx`));
 // The radios a receiver can go along with.
 function stickRadios(current) {
   const eps = app.profile?.endpoints || {}, all = Object.keys(eps).filter((n) => RADIO_KINDS.includes(eps[n].kind));
@@ -2417,7 +2419,7 @@ function drawPorts() {
   const receivers = Object.keys(eps).filter((n) => OWN_RECEIVERS.includes(eps[n].kind));
   const choices = [...radios, ...receivers, ...Object.keys(p.selectors || {}).filter((s) => p.selectors[s].every((x) => radios.includes(x))).map((s) => "$" + s)];
   const genius = Object.keys(eps).filter((n) => eps[n].kind === "antenna_genius")
-    .flatMap((g) => ["a", "b"].map((x) => [`radio.${g}.port.${x}.ant`, `Antenna Genius ${g}, port ${x.toUpperCase()}`]));
+    .flatMap((g) => geniusPorts(g).map((x) => [`radio.${g}.port.${x}.ant`, `Antenna Genius ${g}, port ${x.toUpperCase()}`]));
   const line = (name, r, buttons) => `<div class="dev"><span class="dot up"></span><div><b>${esc(name)}</b> <span class="muted">${esc(r.radio)} · <code>${esc(r.key)}</code>${r.shows ? ` · reports on <code>${esc(r.shows)}</code>` : ""}</span></div><div class="dev-actions">${buttons}</div></div>`;
   const switchKey = (k) => /^radio\.[^.]+\.port\.\d+\.ant$/.test(k);
   const panelRows = Object.entries(p.surfaces || {}).filter(([, s]) => s.kind === "web").flatMap(([n, s]) =>

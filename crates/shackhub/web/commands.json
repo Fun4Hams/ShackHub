@@ -959,7 +959,7 @@
 },
 {
 "key": "port.a.band",
-"desc": "Antenna Genius port A (radio 1): band by name or id; setting it selects that band by hand. port.b.* = port B",
+"desc": "Antenna Genius port A (radio 1): band by name or id; setting it selects that band by hand. port.b.* = port B; up to port.h.* on switches with more ports",
 "values": "e.g. 20m",
 "kinds": [
 "antenna_genius"

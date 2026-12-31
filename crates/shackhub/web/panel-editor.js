@@ -187,7 +187,7 @@ const panelEditor = (() => {
       const names = [...app.state].map(([k, v]) => [k.match(/^radio\.([^.]+)\.antenna\.(\d+)$/), v]).filter(([m]) => m?.[1] === g)
         .map(([m, v]) => [+m[2], String(v)]).sort(([a], [b]) => a - b);
       ready.push(matrix(endpointsOf("antenna_genius").length > 1 ? `Antenna Genius ${g}` : "Antenna Genius",
-        ["a", "b"].map((p, i) => ({ name: radios()[i] || `Port ${p.toUpperCase()}`, key: `radio.${g}.port.${p}.ant`, shows: `radio.${g}.port.${p}.tx`, ...(radios()[i] ? { radio: radios()[i] } : {}) })),
+        geniusPorts(g).map((p, i) => ({ name: radios()[i] || `Port ${p.toUpperCase()}`, key: `radio.${g}.port.${p}.ant`, shows: `radio.${g}.port.${p}.tx`, ...(radios()[i] ? { radio: radios()[i] } : {}) })),
         { off: "0", ...(names.length ? { choices: names.map(([n]) => String(n)), names: names.map(([, v]) => v) } : {}) }));
     }
     for (const n of endpointsOf("antenna_switch")) {

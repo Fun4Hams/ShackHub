@@ -121,7 +121,7 @@ impl ReceiverAntennas {
                     .map(|k| (format!("{k}.ant"), format!("{k}.at")))
                     .filter(|(k, _)| *k != port.key)
                     .collect(),
-                Some(Endpoint::AntennaGenius { .. }) => ["a", "b"]
+                Some(Endpoint::AntennaGenius { .. }) => crate::antenna_genius::PORTS
                     .map(|n| format!("radio.{switch}.port.{n}"))
                     .into_iter()
                     .map(|k| (format!("{k}.ant"), format!("{k}.tx")))

@@ -242,7 +242,9 @@ A receiver behind an `rtl_tcp` server, or a HackRF One at the USB. ShackHub does
 ## 4O3A Antenna Genius (`kind: antenna_genius`)
 
 The antenna switch's TCP API on port 9007. Port `a` is radio port 1 (A),
-`b` is port 2 (B).
+`b` is port 2 (B). A switch with the same protocol and more radio ports, such as
+the [antenna matrix](https://github.com/Fun4Hams/antenna-matrix), goes on with
+`c` up to `h`; ShackHub finds out how many there are.
 
 | Key | Command | Notes |
 |---|---|---|

@@ -423,7 +423,7 @@ ROTCTLD = [
 
 AG_KEYS = [
     ('rx1.band', 'The band of VFO A, from its frequency (read only): 160m … 10m, 6m, 4m, 2m, 70cm, 23cm; empty outside the bands. Use it in automations and sync rules', 'text', ['tci', 'kenwood', 'rigctld', 'icom']),
-    ('port.a.band', 'Antenna Genius port A (radio 1): band by name or id; setting it selects that band by hand. port.b.* = port B', 'e.g. 20m', ['antenna_genius']),
+    ('port.a.band', 'Antenna Genius port A (radio 1): band by name or id; setting it selects that band by hand. port.b.* = port B; up to port.h.* on switches with more ports', 'e.g. 20m', ['antenna_genius']),
     ('port.a.rx', 'Antenna Genius port A: receive antenna number (0 = none)', 'number', ['antenna_genius']),
     ('port.a.tx', 'Antenna Genius port A: transmit antenna number (0 = none)', 'number', ['antenna_genius']),
     ('port.a.ant', 'Antenna Genius port A: set receive and transmit antenna together', 'number', ['antenna_genius']),
