@@ -229,7 +229,7 @@ function renderRadio() {
   radioTimer = setTimeout(() => {
     radioTimer = null;
     const radios = Object.entries(app.profile?.endpoints || {})
-      .filter(([, e]) => ["tci", "rigctld", "kenwood", "icom", "rtl_tcp", "rotctld", "antenna_genius", "antenna_switch", "logger", "dx_cluster", "wavelog"].includes(e.kind))
+      .filter(([, e]) => ["tci", "rigctld", "kenwood", "icom", "rtl_tcp", "hackrf", "rotctld", "antenna_genius", "antenna_switch", "logger", "dx_cluster", "wavelog"].includes(e.kind))
       .map(([n]) => n);
     const el = $("#radio-summary");
     if (!radios.length) { el.innerHTML = '<p class="muted">No radio endpoints.</p>'; return; }
@@ -254,7 +254,7 @@ function renderRadio() {
         });
         return `<div class="radio"><div class="rname">${esc(r)}</div><div class="tags">${rows.join("")}</div></div>`;
       }
-      if (app.profile.endpoints[r].kind === "rtl_tcp") {
+      if (OWN_RECEIVERS.includes(app.profile.endpoints[r].kind)) {
         const { follow } = app.profile.endpoints[r], level = g("rx1.level"), tags = [];
         if (follow) tags.push(`<span class="tag${isOn(g("follow")) ? " on" : ""}">${isOn(g("follow")) ? "follows " + esc(follow) : "on its own"}</span>`);
         if (level !== undefined) tags.push(`<span class="tag">Level ${Math.round(level)} dB</span>`);
@@ -1226,6 +1226,7 @@ const RADIO_TYPES = {
   icom: { label: "Icom CI-V (IC-7300, IC-705, IC-9700, IC-7610, …)", kind: "icom", port: 4533, baud: 115200, serial: true },
   rigctld: { label: "Hamlib rigctld (any radio Hamlib supports)", kind: "rigctld" },
   rtl_tcp: { label: "RTL-SDR stick (receiver, over rtl_tcp)", kind: "rtl_tcp", name: "stick" },
+  hackrf: { label: "HackRF One (receiver for many bands at once)", kind: "hackrf", name: "hackrf" },
   rotctld: { label: "Hamlib rotctld (antenna rotator)", kind: "rotctld", name: "rotator" },
   antenna_switch: { label: "Antenna switch over MQTT or HTTP (4x4 and others)", kind: "antenna_switch", name: "antennas" },
   antenna_genius: { label: "4O3A Antenna Genius (antenna switch)", kind: "antenna_genius", name: "antennas" },
@@ -1258,6 +1259,8 @@ function proxyRadioOptions(self, current) {
   if (current && !all.some(([v]) => v === current)) all.unshift([current, current]);
   return all.length ? opts(all, current) : '<option value="">add a radio first</option>';
 }
+// Receivers beside the radios. They send the signal itself.
+const OWN_RECEIVERS = ["rtl_tcp", "hackrf"];
 // The radios a receiver can go along with.
 function stickRadios(current) {
   const eps = app.profile?.endpoints || {}, all = Object.keys(eps).filter((n) => RADIO_KINDS.includes(eps[n].kind));
@@ -1315,7 +1318,7 @@ function endpointSummary(c, name) {
     case "tci": return [label, c.url];
     case "rigctld": return [label, c.address];
     case "rotctld": return [label, c.address];
-    case "rtl_tcp": return [label, c.address + (c.follow ? `, follows ${c.follow}` : "")];
+    case "rtl_tcp": case "hackrf": return [label, (c.address || "USB on this computer") + (c.follow ? `, follows ${c.follow}` : "")];
     case "antenna_genius": return [label, c.address];
     case "antenna_switch": return [`Antenna switch ${(c.ports || []).length}x${(c.antennas || []).length}`, c.url];
     case "wavelog": return [label, `${c.url} · ${Object.keys(c.accounts || {}).length} account(s), ${Object.keys(c.radios || {}).length} radio(s)`];
@@ -1504,17 +1507,23 @@ function openRadioForm(name, cfg) {
         <select name="civ">${opts([["94", "94 – IC-7300"], ["A4", "A4 – IC-705"], ["A2", "A2 – IC-9700"], ["98", "98 – IC-7610"], ["AC", "AC – IC-905"], ["88", "88 – IC-7100"], ["A6", "A6 – IC-7300MK2 / other"]].concat(c.civ_address && !["94","A4","A2","98","AC","88","A6"].includes(c.civ_address.toUpperCase()) ? [[c.civ_address, c.civ_address]] : []), (c.civ_address || "94").toUpperCase())}</select></label>
       <label data-t="icom">Full power (W)
         <input name="max_power" type="number" min="1" max="2000" value="${esc(c.max_power_w || 100)}"></label>
-      <label data-t="rtl_tcp">Goes along with
+      <label data-t="hackrf">Address (empty: USB on this computer)
+        <input name="hackrf_address" value="${esc(c.address || "")}" placeholder="USB, or host:port"></label>
+      <label data-t="rtl_tcp hackrf">Goes along with
         <select name="stick_follow">${opts([["", "No radio, on its own"], ...stickRadios(c.follow)], c.follow || "")}</select></label>
       <label data-t="rtl_tcp">Width of the spectrum
         <select name="stick_rate">${opts([[2400000, "2.4 MHz"], [1920000, "1.92 MHz"], [1200000, "1.2 MHz"], [960000, "960 kHz, for a slow network"], [240000, "240 kHz"]], c.sample_rate || 2400000)}</select></label>
+      <label data-t="hackrf">Width of the spectrum
+        <select name="hackrf_rate">${opts([[19200000, "19.2 MHz, all of shortwave in two parts"], [14400000, "14.4 MHz"], [9600000, "9.6 MHz"], [4800000, "4.8 MHz"], [2400000, "2.4 MHz, for a slow computer or network"]], c.sample_rate || 19200000)}</select></label>
+      <label data-t="hackrf">Gain (dB)
+        <input name="hackrf_gain" type="number" min="0" max="102" step="1" value="${esc(c.gain_db ?? "")}" placeholder="24"></label>
       <label data-t="rtl_tcp">Shortwave (below 25 MHz)
         <select name="stick_hf">${opts([["direct", "Direct sampling: Nooelec SMArt v5, RTL-SDR Blog V3"], ["tuner", "Through the tuner: RTL-SDR Blog V4"], ["converter", "With a converter in front (Ham It Up, SpyVerter)"]], c.converter_hz != null ? "converter" : c.hf || "direct")}</select></label>
       <label data-t="rtl_tcp" class="stick-converter">The converter adds (MHz)
         <input name="stick_converter" type="number" min="0" max="1700" step="any" value="${esc((c.converter_hz ?? 125e6) / 1e6)}"></label>
       <label data-t="rtl_tcp">Gain (dB, empty: automatic)
         <input name="stick_gain" type="number" min="0" max="60" step="0.1" value="${esc(c.gain_db ?? "")}" placeholder="automatic"></label>
-      <label data-t="rtl_tcp">Frequency correction (ppm)
+      <label data-t="rtl_tcp hackrf">Frequency correction (ppm)
         <input name="stick_ppm" type="number" min="-300" max="300" step="any" value="${esc(c.ppm || "")}" placeholder="0"></label>
       <label data-t="logger">Listen on (UDP, comma separated; off: only send QSOs)
         <input name="listen" value="${esc([].concat(c.listen || ["0.0.0.0:12060", "0.0.0.0:12040"]).join(", "))}"></label>
@@ -1603,6 +1612,8 @@ function openRadioForm(name, cfg) {
       <p class="note" data-t="rigctld">Start Hamlib first, e.g. <code>rigctld -m &lt;model&gt; -r &lt;port&gt;</code>; it listens on port 4532.</p>
       <p class="note" data-t="rtl_tcp">Start <code>rtl_tcp</code> on the computer with the stick (it is part of the <b>rtl-sdr</b> package); it listens on port 1234. If that is another computer: <code>rtl_tcp -a 0.0.0.0</code>. ShackHub uses the stick only while a page shows its spectrum or a skimmer runs.</p>
       <p class="note" data-t="rtl_tcp"><b>Protect the stick:</b> never connect it to the antenna of a transmitter without a switch that takes it off while transmitting. ShackHub can pause the picture, but it can't protect the stick.</p>
+      <p class="note" data-t="hackrf">Plug the HackRF into this computer, that is all. If it is on another one, start <code>shackhub hackrf --listen 0.0.0.0:1234</code> there and enter that address. ShackHub never transmits with it, and uses it only while a page shows its spectrum or a decoder runs.</p>
+      <p class="note" data-t="hackrf"><b>Protect the HackRF:</b> more than −5 dBm (0.3 mW) at its input destroys it. Never connect it to the antenna of a transmitter without a switch that takes it off while transmitting, and keep its antenna well away from the transmitting one. ShackHub can pause the picture, but it can't protect the HackRF.</p>
       <p class="note" data-t="rotctld">Start Hamlib first, e.g. <code>rotctld -m &lt;model&gt; -r &lt;port&gt;</code>; it listens on port 4533. Map a knob or the jog wheel to <code>rot.target.az</code>, buttons to <code>rot.stop</code> or <code>rot.park</code>, and show <code>rot.az</code> on a display.</p>
       <p class="note" data-t="antenna_genius">The Antenna Genius listens on port 9007. To switch antennas with the band, add a sync rule from the radio's <code>rx1.band</code> to this switch's <code>port.a.band</code> in the profile (see Commands → keys); the Antenna Genius then picks the antennas you set up for that band.</p>
       <p class="note" data-t="logger">In N1MM+: Config → Configure Ports… → Broadcast Data: tick Radio, Contacts and Lookup and add this computer's address with port 12060; for the rotor, run N1MM Rotor with this computer on port 12040. To turn the antenna to the station being logged, add a sync rule from this endpoint's <code>rotor.az</code> (or <code>entry.bearing</code>) to the rotator's <code>rot.target.az</code>.</p>
@@ -1827,6 +1838,10 @@ function endpointFromForm(f) {
         gain_db: num("stick_gain"), ppm: num("stick_ppm") || undefined });
       break;
     }
+    case "hackrf":
+      Object.assign(c, { address: val("hackrf_address") || undefined, follow: f.stick_follow.value || undefined, sample_rate: Number(f.hackrf_rate.value),
+        gain_db: val("hackrf_gain") === "" ? undefined : Number(val("hackrf_gain")), ppm: Number(val("stick_ppm")) || undefined });
+      break;
     case "antenna_genius": c.address = val("address"); break;
     case "antenna_switch": {
       const some = (n) => val(n) || undefined;

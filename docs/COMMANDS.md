@@ -221,9 +221,9 @@ rotator turns. Keys go under the endpoint's name like a radio's, e.g.
 `radio.rotor.rot.target.az`. `examples/rotctld-xtouch-one.yaml` is a complete
 profile.
 
-## RTL-SDR stick (`kind: rtl_tcp`)
+## RTL-SDR stick (`kind: rtl_tcp`) and HackRF (`kind: hackrf`)
 
-A receiver behind an `rtl_tcp` server. It has no transmitter: PTT and TUNE are refused.
+A receiver behind an `rtl_tcp` server, or a HackRF One at the USB. ShackHub does not transmit with them: PTT and TUNE are refused.
 
 | Key | Notes |
 |---|---|
@@ -231,7 +231,7 @@ A receiver behind an `rtl_tcp` server. It has no transmitter: PTT and TUNE are r
 | `rx1.mode` | how the sound is made: `LSB`, `USB`, `CWU`, `AM`, `FM` (from 87.5 to 108 MHz wide, for broadcast) and the names other radios use. The skimmers and FT8 do not depend on it |
 | `rx1.filter.low`, `rx1.filter.high` | edges of the filter for listening, in Hz beside the frequency, up to 10 kHz; a new mode brings its own |
 | `rx1.dds` | the middle of the signal, read only |
-| `rx1.gain_db` | dB, or `auto`; no effect with direct sampling |
+| `rx1.gain_db` | dB, or `auto`; no effect with direct sampling. A HackRF takes 0 to 102; `auto` is 24 there |
 | `rx1.level`, `rx1.overload` | the strongest signal in dB below full scale, and whether it is too much; read only, while the stick is used |
 | `follow` | on: frequency and mode go along with the radio named by `follow` in the profile, both ways |
 | `rx1.hold` | on: pause. ShackHub sets it while that radio transmits |

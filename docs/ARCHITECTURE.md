@@ -88,6 +88,7 @@ An *endpoint* is anything that receives commands and/or provides state.
 | `rigctld`    | TCP                    | polled (adaptive rate)  | Hamlib covers most real transceivers |
 | `kenwood`    | TCP or serial          | polled, plus AI mode where available | Thetis `ZZ` CAT, Kenwood-style rigs |
 | `rtl_tcp`    | TCP                    | its own                 | RTL-SDR stick, receives only |
+| `hackrf`     | USB, or TCP            | `rtl_tcp`               | HackRF One, receives only |
 | `serial_raw` | serial                 | polled                  | template-based, also for binary protocols (Icom CI-V) |
 | `mqtt`       | MQTT 3.1.1/5           | subscriptions           | antenna switch, rotator, amp, power |
 | `antenna_switch` | MQTT or HTTP(S)    | topic or polled path    | any antenna switch, by templates for topic, path and payload |
@@ -384,6 +385,12 @@ skimmers get a piece of 240 kHz around the part of the band they need
 `demod.rs` makes the sound from it, one for listening and, always in USB with a steady level, one
 for FT8. `examples/rtl_stick.rs` is a stick to test with; its tuner is called Demo, which keeps
 its stations from PSK Reporter.
+
+A `hackrf` endpoint uses the same client. `hackrf.rs` reads the device over USB (`nusb`) and speaks
+`rtl_tcp` for it: through a pipe inside of ShackHub, or with `shackhub hackrf` to another computer.
+`shackhub-core/src/hackrf.rs` has the requests, none of which can transmit. Shortwave is cut into fixed parts
+(`overview` in `rtl_tcp.rs`), so that the picture mostly stays when the band changes, and the middle of
+the signal, where a HackRF adds noise, is kept out of the amateur bands.
 
 Spots from `dx_cluster` endpoints are not state: the hub keeps the latest one
 per cluster, call and band (at most 2000) and sends them to pages as `spots`

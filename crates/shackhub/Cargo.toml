@@ -31,6 +31,8 @@ image = { version = "0.25", default-features = false, optional = true }
 ab_glyph = { version = "0.2", optional = true }
 epaint_default_fonts = { version = "0.38", optional = true }
 cpal = "0.18"
+# USB, for the HackRF. No C library.
+nusb = "0.2"
 ropus = "0.14"
 # FT8 and FT4. Without its default features it uses one processor core, so an
 # SDR program on the same computer keeps the others. GPL-3.0-only.

@@ -213,7 +213,7 @@ pub fn add(profile: &mut Profile) {
     let stick = profile
         .endpoints
         .iter()
-        .find(|(n, e)| profile.is_enabled(n) && matches!(e, Endpoint::RtlTcp { .. }))
+        .find(|(n, e)| profile.is_enabled(n) && e.receiver().is_some())
         .map(|(n, _)| n);
     let (scope, scope_label) = match tci.first().copied().or(stick) {
         Some(_) if all_tci => (radio.clone(), "Spectrum".to_string()),
@@ -389,6 +389,7 @@ mod tests {
             "{ kind: rigctld, address: \"x:1\" }",
         );
         let stick = "{ kind: rtl_tcp, address: \"x:2\", follow: a }";
+        let hackrf = "{ kind: hackrf, follow: a }";
         let usb = "{ kind: rigctld, address: \"x:1\", audio: \"USB Audio CODEC\" }";
         let talk = "{ kind: rigctld, address: \"x:1\", audio_out: \"USB Audio CODEC\" }";
         for (radios, scope) in [
@@ -397,6 +398,7 @@ mod tests {
             (format!("a: {rig}, b: {tci}"), Some("radio.b.")),
             (format!("a: {rig}"), None),
             (format!("a: {rig}, s: {stick}"), Some("radio.s.")),
+            (format!("a: {rig}, s: {hackrf}"), Some("radio.s.")),
             (format!("a: {tci}, s: {stick}"), Some("radio.a.")),
             (format!("a: {rig}, b: {rig}"), None),
             (format!("a: {usb}"), None),

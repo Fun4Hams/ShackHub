@@ -2,7 +2,8 @@
 //! Receives from an `rtl_tcp` server. Such a server takes one client only, so
 //! everything that wants the signal gets it from here. It is connected only
 //! while something does: 5 MB a second would be a lot for nothing, and other
-//! programs can have the stick meanwhile. Keys are listed in
+//! programs can have the stick meanwhile. A HackRF on this computer looks like
+//! such a server too (`hackrf.rs`). Keys are listed in
 //! `shackhub_core::rtl_tcp`.
 
 use crate::endpoint_util::{drain, Batch, Reporter};
@@ -10,14 +11,14 @@ use crate::live_stream::{Feed, Says, CONNECTING};
 use crate::runtime::{EndpointCmd, Event};
 use crate::spectrum_stream::IqUse;
 use shackhub_core::demod::Listen;
-use shackhub_core::rtl_tcp::{hello, Samples, Stick, HELLO, HIGHEST, LOWEST};
+use shackhub_core::rtl_tcp::{hello, Samples, Stick, HELLO};
 use shackhub_core::spectrum::Complex32;
 use shackhub_core::state::Value;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{broadcast, watch, Notify};
@@ -121,7 +122,8 @@ where
 }
 
 pub struct Config {
-    pub address: String,
+    /// None: a HackRF at the USB of this computer.
+    pub address: Option<String>,
     pub stick: Stick,
     pub gain_db: Option<f64>,
     pub follow: bool,
@@ -147,7 +149,8 @@ struct Todo {
 
 impl Client {
     fn tune(&mut self, hz: f64) -> bool {
-        let hz = hz.clamp(LOWEST, HIGHEST).round();
+        let (from, to) = self.cfg.stick.limits();
+        let hz = hz.clamp(from, to).round();
         self.dial = Some(hz);
         *self.signal.dial.lock().unwrap() = self.dial;
         let c = self.cfg.stick.center(hz, self.center);
@@ -202,10 +205,11 @@ impl Client {
                     }
                 }
                 "rx1.gain_db" => {
-                    self.gain = match &value {
+                    let db = match &value {
                         Value::Text(t) if t.eq_ignore_ascii_case("auto") => None,
-                        v => v.as_f64().map(|db| db.clamp(0.0, 60.0)),
+                        v => v.as_f64(),
                     };
+                    self.gain = self.cfg.stick.set_gain(db);
                     self.show_gain();
                     todo.gain = true;
                 }
@@ -251,8 +255,8 @@ impl Client {
         });
     }
 
-    async fn connect(&self) -> Result<(TcpStream, &'static str), String> {
-        open(&self.cfg.address).await
+    async fn connect(&self) -> Result<(Stream, &'static str), String> {
+        open(self.cfg.address.as_deref()).await
     }
 
     async fn wait(&mut self, cmds: &mut UnboundedReceiver<EndpointCmd>, long: Duration) -> bool {
@@ -271,13 +275,13 @@ impl Client {
     /// Until nobody needs it any more.
     async fn session(
         &mut self,
-        stream: TcpStream,
+        stream: Stream,
         cmds: &mut UnboundedReceiver<EndpointCmd>,
     ) -> std::io::Result<()> {
         let stick = self.cfg.stick.clone();
-        let (mut r, mut w) = stream.into_split();
+        let (mut r, mut w) = tokio::io::split(stream);
         w.write_all(&stick.start()).await?;
-        w.write_all(&Stick::gain(self.gain)).await?;
+        w.write_all(&stick.gain(self.gain)).await?;
         if let Some(c) = self.center {
             w.write_all(&stick.tune(c)).await?;
         }
@@ -330,7 +334,7 @@ impl Client {
                         quiet_until = Instant::now() + SETTLE;
                     }
                     if todo.gain {
-                        w.write_all(&Stick::gain(self.gain)).await?;
+                        w.write_all(&stick.gain(self.gain)).await?;
                     }
                 }
                 _ = tick.tick() => {
@@ -339,7 +343,7 @@ impl Client {
                         self.rep.state("rx1.overload", Value::Bool(over));
                     }
                     if heard.elapsed() > Duration::from_secs(5) {
-                        return Err(std::io::Error::other("the stick sends nothing"));
+                        return Err(std::io::Error::other("it sends nothing"));
                     }
                     if self.wanted() {
                         needed = Instant::now();
@@ -352,9 +356,18 @@ impl Client {
     }
 }
 
+pub trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Duplex for T {}
+pub type Stream = Box<dyn Duplex>;
+
 /// Connect, and check that it is an rtl_tcp server. Also gives its tuner.
-pub async fn open(address: &str) -> Result<(TcpStream, &'static str), String> {
-    let mut s = timeout(Duration::from_secs(5), TcpStream::connect(address))
+/// Without an address: to the HackRF at this computer.
+pub async fn open(address: Option<&str>) -> Result<(Stream, &'static str), String> {
+    let Some(address) = address else {
+        let s = crate::hackrf::local().await?;
+        return greet(Box::new(s), "the HackRF").await;
+    };
+    let s = timeout(Duration::from_secs(5), TcpStream::connect(address))
         .await
         .map_err(|_| format!("cannot connect to rtl_tcp at {address}: no answer"))?
         .map_err(|e| {
@@ -362,16 +375,20 @@ pub async fn open(address: &str) -> Result<(TcpStream, &'static str), String> {
             format!("cannot connect to rtl_tcp at {address}: {e}{hint}")
         })?;
     let _ = s.set_nodelay(true);
+    greet(Box::new(s), &format!("rtl_tcp at {address}")).await
+}
+
+async fn greet(mut s: Stream, what: &str) -> Result<(Stream, &'static str), String> {
     let mut b = [0; HELLO];
     match timeout(Duration::from_secs(3), s.read_exact(&mut b)).await {
         // It lets a second client connect, and says nothing.
         Err(_) => Err(format!(
-            "cannot use rtl_tcp at {address}: it does not answer. Does another program use the stick?"
+            "cannot use {what}: it does not answer. Does another program use the receiver?"
         )),
-        Ok(Err(e)) => Err(format!("cannot use rtl_tcp at {address}: {e}")),
+        Ok(Err(e)) => Err(format!("cannot use {what}: {e}")),
         Ok(Ok(_)) => match hello(&b) {
             Some(tuner) => Ok((s, tuner)),
-            None => Err(format!("cannot use {address}: this is no rtl_tcp server")),
+            None => Err(format!("cannot use {what}: this is no rtl_tcp server")),
         },
     }
 }
@@ -387,7 +404,7 @@ pub async fn run(
     let dial = *signal.dial.lock().unwrap();
     let mut c = Client {
         rep: Reporter::new(&name, "radio", events),
-        gain: cfg.gain_db,
+        gain: cfg.stick.set_gain(cfg.gain_db),
         cfg,
         signal,
         dial: None,
@@ -447,11 +464,13 @@ pub async fn run(
             }
             Ok((stream, tuner)) => {
                 last.clear();
-                let address = &c.cfg.address;
+                let to = match &c.cfg.address {
+                    Some(a) => format!("rtl_tcp at {a}"),
+                    None => "USB".into(),
+                };
                 // PSK Reporter leaves out what is only simulated.
                 c.rep.state("info.device", Value::Text(tuner.into()));
-                c.rep
-                    .log(format!("connected to rtl_tcp at {address} ({tuner})"));
+                c.rep.log(format!("connected to {to} ({tuner})"));
                 if !c.wanted() {
                     drop(stream);
                     c.rep.log("ready, connects when a panel needs it");
@@ -466,7 +485,7 @@ pub async fn run(
                     Ok(()) => c.rep.log("ready, connects when a panel needs it"),
                     Err(e) => {
                         c.rep.log(format!("disconnected: {e}"));
-                        c.say("The connection to the stick was lost");
+                        c.say("The connection to the receiver was lost");
                         look = true;
                         if !c.wait(&mut cmds, Duration::from_secs(1)).await {
                             return;
@@ -524,12 +543,13 @@ mod tests {
 
     fn config(address: String, follow: bool) -> Config {
         Config {
-            address,
+            address: Some(address),
             stick: Stick {
                 rate: RATE,
                 ppm: 0.0,
                 hf: HfPath::Direct,
                 converter: None,
+                hackrf: false,
             },
             gain_db: Some(20.0),
             follow,

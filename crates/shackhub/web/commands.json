@@ -9,7 +9,8 @@
 "kenwood",
 "rigctld",
 "icom",
-"rtl_tcp"
+"rtl_tcp",
+"hackrf"
 ]
 },
 {
@@ -47,7 +48,8 @@
 "kenwood",
 "rigctld",
 "icom",
-"rtl_tcp"
+"rtl_tcp",
+"hackrf"
 ]
 },
 {
@@ -65,7 +67,8 @@
 "values": "Hz",
 "kinds": [
 "tci",
-"rtl_tcp"
+"rtl_tcp",
+"hackrf"
 ]
 },
 {
@@ -74,7 +77,8 @@
 "values": "Hz",
 "kinds": [
 "tci",
-"rtl_tcp"
+"rtl_tcp",
+"hackrf"
 ]
 },
 {
@@ -1209,50 +1213,56 @@
 },
 {
 "key": "rx1.dds",
-"desc": "RTL-SDR stick: the middle of the signal it sends (read only)",
+"desc": "RTL-SDR stick, HackRF: the middle of the signal it sends (read only)",
 "values": "Hz",
 "kinds": [
-"rtl_tcp"
+"rtl_tcp",
+"hackrf"
 ]
 },
 {
 "key": "rx1.gain_db",
-"desc": "RTL-SDR stick: gain of the tuner; no effect with direct sampling",
-"values": "0..50 dB, or auto",
+"desc": "RTL-SDR stick, HackRF: gain; no effect on a stick with direct sampling",
+"values": "0..50 dB (HackRF: 0..102), or auto",
 "kinds": [
-"rtl_tcp"
+"rtl_tcp",
+"hackrf"
 ]
 },
 {
 "key": "rx1.level",
-"desc": "RTL-SDR stick: the strongest signal lately, below what it can take; while it is used (read only)",
+"desc": "RTL-SDR stick, HackRF: the strongest signal lately, below what it can take; while it is used (read only)",
 "values": "dB, 0 = full",
 "kinds": [
-"rtl_tcp"
+"rtl_tcp",
+"hackrf"
 ]
 },
 {
 "key": "rx1.overload",
-"desc": "RTL-SDR stick: the signals are too strong for it (read only)",
+"desc": "RTL-SDR stick, HackRF: the signals are too strong for it (read only)",
 "values": "true/false",
 "kinds": [
-"rtl_tcp"
+"rtl_tcp",
+"hackrf"
 ]
 },
 {
 "key": "follow",
-"desc": "RTL-SDR stick: it goes along with the radio chosen for it, in frequency and mode",
+"desc": "RTL-SDR stick, HackRF: it goes along with the radio chosen for it, in frequency and mode",
 "values": "true/false",
 "kinds": [
-"rtl_tcp"
+"rtl_tcp",
+"hackrf"
 ]
 },
 {
 "key": "rx1.hold",
-"desc": "RTL-SDR stick: paused, while that radio transmits",
+"desc": "RTL-SDR stick, HackRF: paused, while that radio transmits",
 "values": "true/false",
 "kinds": [
-"rtl_tcp"
+"rtl_tcp",
+"hackrf"
 ]
 }
 ],
