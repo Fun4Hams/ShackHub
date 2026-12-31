@@ -3,6 +3,7 @@
 //! such as an RTL-SDR stick: SSB, CW, AM and FM.
 
 use crate::audio::Packer;
+use crate::noise::{Reduction, Squelch};
 use crate::piece::{Cutter, RATE as PIECE};
 use rustfft::num_complex::{Complex32, Complex64};
 use std::collections::VecDeque;
@@ -35,6 +36,10 @@ pub struct Listen {
     /// For programs: always the same loudness would harm weak stations beside
     /// strong ones, so it is changed only slowly.
     pub steady: bool,
+    /// Less noise. Not for broadcast stations.
+    pub nr: bool,
+    /// Silence below so many dB over the noise of the band; 0: never.
+    pub squelch: f32,
 }
 
 impl Listen {
@@ -65,6 +70,8 @@ impl Listen {
             low,
             high,
             steady: false,
+            nr: false,
+            squelch: 0.0,
         }
     }
 
@@ -75,6 +82,8 @@ impl Listen {
             low: 50.0,
             high: 4800.0,
             steady: true,
+            nr: false,
+            squelch: 0.0,
         }
     }
 
@@ -193,6 +202,8 @@ pub struct Demod {
     narrow: Cutter,
     filter: Filter,
     loud: Loudness,
+    less_noise: Option<Reduction>,
+    squelch: Squelch,
     packer: Packer,
     before: Complex32,
     /// The carrier (AM), or the sound so far (FM).
@@ -215,6 +226,8 @@ impl Demod {
             narrow,
             filter: Filter::new(listen.low, listen.high),
             loud: Loudness::new(listen.steady),
+            less_noise: listen.nr.then(Reduction::default),
+            squelch: Squelch::default(),
             packer: Packer::new(out, 1),
             before: Complex32::default(),
             slow: 0.0,
@@ -228,8 +241,19 @@ impl Demod {
 
     /// Change the kind or the filter.
     pub fn listen(&mut self, listen: Listen) {
-        if listen != self.listen {
+        let old = self.listen;
+        let same = Listen {
+            nr: listen.nr,
+            squelch: listen.squelch,
+            ..old
+        };
+        if listen != same {
             *self = Self::new(self.rate(), listen);
+        } else if listen != old {
+            self.listen = listen;
+            if listen.nr != old.nr {
+                self.less_noise = listen.nr.then(Reduction::default);
+            }
         }
     }
 
@@ -237,14 +261,28 @@ impl Demod {
     /// sound comes in packets as from `Packer`.
     pub fn push(&mut self, samples: &[Complex32], offset: f64, send: impl FnMut(Vec<u8>)) {
         let piece = self.wide.cut(samples, offset);
+        let (listen, width) = (self.listen, self.listen.high - self.listen.low);
+        if listen.squelch > 0.0 {
+            self.squelch.band(&piece, PIECE as f32);
+        }
         if self.listen.kind == Kind::WideFm {
             // De-emphasis of 50 µs.
-            let sound = self.swing(&piece, PIECE as f32, 75e3, 50e-6);
+            let mut sound = self.swing(&piece, PIECE as f32, 75e3, 50e-6);
+            if listen.squelch > 0.0 {
+                let gate = &mut self.squelch;
+                gate.gate(
+                    &mut sound,
+                    &piece,
+                    width as f32,
+                    listen.squelch,
+                    PIECE as f32,
+                );
+            }
             return self.packer.push(sound.into_iter(), send);
         }
         let near = self.narrow.cut(&piece, 0.0);
         let near = self.filter.push(&near);
-        let sound: Vec<f32> = match self.listen.kind {
+        let mut sound: Vec<f32> = match listen.kind {
             Kind::Upper | Kind::Lower => near.iter().map(|z| z.re).collect(),
             Kind::Cw => {
                 let step = Complex64::from_polar(1.0, TAU * PITCH / RATE as f64);
@@ -266,14 +304,20 @@ impl Demod {
                     s - self.slow
                 })
                 .collect(),
-            Kind::Fm | Kind::WideFm => {
-                let sound = self.swing(&near, RATE as f32, 5e3, 300e-6);
-                return self.packer.push(sound.into_iter(), send);
-            }
+            Kind::Fm | Kind::WideFm => self.swing(&near, RATE as f32, 5e3, 300e-6),
         };
-        let loud = &mut self.loud;
-        self.packer
-            .push(sound.into_iter().map(|s| loud.push(s)), send);
+        if let Some(r) = &mut self.less_noise {
+            sound = r.push(&sound);
+        }
+        // FM is always as loud as it was sent.
+        if listen.kind != Kind::Fm {
+            sound.iter_mut().for_each(|s| *s = self.loud.push(*s));
+        }
+        if listen.squelch > 0.0 {
+            let gate = &mut self.squelch;
+            gate.gate(&mut sound, &near, width as f32, listen.squelch, RATE as f32);
+        }
+        self.packer.push(sound.into_iter(), send);
     }
 
     /// FM: how fast the signal turns, with its high tones as they were
@@ -394,6 +438,30 @@ mod tests {
         let (a, b) = (level(&s, 900.0), level(&s, 2500.0));
         assert!((a / b / 100.0 - 1.0).abs() < 0.02, "{a} {b}");
         assert!((0.03..0.06).contains(&a), "{a}");
+    }
+
+    #[test]
+    fn squelch_and_noise_reduction_keep_a_station() {
+        for (nr, squelch) in [(true, 0.0), (false, 10.0), (true, 10.0)] {
+            let l = Listen {
+                nr,
+                squelch,
+                ..Listen::new("CWU", 7e6)
+            };
+            // Keyed: a tone that never stops is noise.
+            let s = sound(l, |t| {
+                if (t * 8.0) as u64 % 2 == 1 {
+                    at(0.0)(t)
+                } else {
+                    Complex64::default()
+                }
+            });
+            assert!(
+                level(&s, 700.0) > 0.05,
+                "{nr} {squelch}: {}",
+                level(&s, 700.0)
+            );
+        }
     }
 
     #[test]

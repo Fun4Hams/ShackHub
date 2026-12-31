@@ -351,6 +351,8 @@ pub struct Start {
     pub late: VecDeque<f32>,
     /// The latest period, to call at once.
     pub last: Option<Arc<Decodes>>,
+    /// The receiver that hears for the radio, if it is not the radio itself.
+    pub ears: Option<String>,
 }
 
 impl Operator {
@@ -462,6 +464,7 @@ impl Operator {
             },
             late: s.late,
             last: s.last,
+            ears: s.ears,
             qsos: Vec::new(),
             odd: None,
             dial: None,
@@ -607,6 +610,7 @@ struct Run {
     set: Settings,
     late: VecDeque<f32>,
     last: Option<Arc<Decodes>>,
+    ears: Option<String>,
     qsos: Vec<Active>,
     /// Which periods are ours.
     odd: Option<i64>,
@@ -1242,6 +1246,21 @@ impl Run {
         if *self.dial.get_or_insert(dial) != dial {
             return Err("Stopped: the radio was tuned".into());
         }
+        // Elsewhere, the answer would not go where the station listens.
+        if let Some(ears) = &self.ears {
+            let get = |k: &str| state.get(&format!("radio.{ears}.{k}"));
+            let radio = &self.op.radio;
+            if !get("follow").is_some_and(Value::as_bool) {
+                return Err(format!(
+                    "Not sent: “{ears}” is on its own. Let it follow “{radio}” first"
+                ));
+            }
+            if get("rx1.vfo.a.freq").and_then(Value::as_f64) != Some(dial) {
+                return Err(format!(
+                    "Not sent: “{ears}” and “{radio}” are not on the same frequency"
+                ));
+            }
+        }
         if band_of(dial).is_empty() {
             return Err("The radio is outside the amateur bands".into());
         }
@@ -1409,6 +1428,7 @@ mod tests {
         halts: broadcast::Sender<String>,
         worked: Arc<Mutex<Vec<String>>>,
         contest: Arc<Mutex<String>>,
+        ears: Option<String>,
     }
 
     const T0: i64 = 1_800_000_000_000;
@@ -1499,6 +1519,7 @@ mod tests {
             halts,
             worked,
             contest,
+            ears: None,
         }
     }
 
@@ -1529,6 +1550,7 @@ mod tests {
                 },
                 late: VecDeque::new(),
                 last: None,
+                ears: self.ears.clone(),
             };
             self.op.command(c, start).await;
         }
@@ -1757,6 +1779,7 @@ mod tests {
             },
             late: VecDeque::from([1.2; 9]),
             last: None,
+            ears: None,
         };
         w.op.command(Command::Cq, start).await;
         w.at(29_000).await;
@@ -1764,6 +1787,32 @@ mod tests {
         assert!(w.on_air(2).await.is_empty());
         assert!(w.says().contains("clock"));
         assert!(w.sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn answers_what_another_receiver_hears() {
+        let mut w = world();
+        w.ears = Some("stick".into());
+        let set = |k: &str, v: Value| {
+            let key = format!("radio.stick.{k}");
+            w.state.lock().unwrap().insert(key, v);
+        };
+        set("rx1.vfo.a.freq", Value::Number(14_074_000.0));
+        // On its own it may be anywhere in a moment.
+        w.period(0, &["CQ K1XYZ FN42"]).await;
+        w.command(answer("CQ K1XYZ FN42", 0), settings()).await;
+        assert!(w.on_air(1).await.is_empty());
+        assert!(w.says().contains("Let it follow “sdr”"), "{}", w.says());
+        set("follow", Value::Bool(true));
+        set("rx1.vfo.a.freq", Value::Number(7_074_000.0));
+        w.period(2, &["CQ K1XYZ FN42"]).await;
+        w.command(answer("CQ K1XYZ FN42", 2), settings()).await;
+        assert!(w.on_air(3).await.is_empty());
+        assert!(w.says().contains("not on the same"), "{}", w.says());
+        set("rx1.vfo.a.freq", Value::Number(14_074_000.0));
+        w.period(4, &["CQ K1XYZ FN42"]).await;
+        w.command(answer("CQ K1XYZ FN42", 4), settings()).await;
+        assert_eq!(w.on_air(5).await, ["K1XYZ DL1ABC JN58"]);
     }
 
     #[tokio::test(start_paused = true)]

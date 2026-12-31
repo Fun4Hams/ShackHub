@@ -32,6 +32,7 @@ const SETTLE: Duration = Duration::from_millis(250);
 /// page is loaded again.
 const LINGER: Duration = Duration::from_secs(5);
 const START: f64 = 7_100_000.0;
+const MOST_SQUELCH: f64 = 40.0;
 
 /// A moment of the signal.
 pub struct Block {
@@ -174,7 +175,12 @@ impl Client {
         let Some(mode) = self.signal.mode.lock().unwrap().clone() else {
             return;
         };
-        let new = Listen::new(&mode, self.dial.unwrap_or_default());
+        let now = *self.signal.listen.lock().unwrap();
+        let new = Listen {
+            nr: now.nr,
+            squelch: now.squelch,
+            ..Listen::new(&mode, self.dial.unwrap_or_default())
+        };
         if self.listen.map(|l| l.kind) != Some(new.kind) {
             self.hear(new);
         }
@@ -185,6 +191,13 @@ impl Client {
         *self.signal.listen.lock().unwrap() = l;
         self.rep.state("rx1.filter.low", Value::Number(l.low));
         self.rep.state("rx1.filter.high", Value::Number(l.high));
+    }
+
+    fn show_sound(&self) {
+        let l = *self.signal.listen.lock().unwrap();
+        self.rep.state("rx1.nr", Value::Bool(l.nr));
+        self.rep
+            .state("rx1.squelch", Value::Number(l.squelch.into()));
     }
 
     fn show_gain(&self) {
@@ -226,8 +239,19 @@ impl Client {
                     self.rep.state(&suffix, value);
                 }
                 "rx1.mode" => self.mode(value.to_string()),
+                "rx1.nr" => {
+                    self.signal.listen.lock().unwrap().nr = value.as_bool();
+                    self.show_sound();
+                }
+                "rx1.squelch" => {
+                    let db = value.as_f64().filter(|db| db.is_finite()).unwrap_or(0.0);
+                    let db = db.clamp(0.0, MOST_SQUELCH).round() as f32;
+                    self.signal.listen.lock().unwrap().squelch = db;
+                    self.show_sound();
+                }
                 "rx1.filter.low" | "rx1.filter.high" => {
-                    let now = self.listen.zip(value.as_f64());
+                    let now = self.listen.map(|_| *self.signal.listen.lock().unwrap());
+                    let now = now.zip(value.as_f64());
                     let new = now.and_then(|(l, hz)| match suffix.ends_with("low") {
                         true => l.with_edges(hz, l.high),
                         false => l.with_edges(l.low, hz),
@@ -430,6 +454,7 @@ pub async fn run(
         c.mode(mode);
     }
     c.show_gain();
+    c.show_sound();
     c.rep.state("rx1.hold", Value::Bool(false));
     if c.cfg.follow {
         c.rep.state("follow", Value::Bool(true));

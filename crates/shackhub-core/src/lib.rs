@@ -31,6 +31,7 @@ pub mod icom;
 pub mod kenwood;
 pub mod logger;
 pub mod midi;
+pub mod noise;
 pub mod panel;
 pub mod panel_edit;
 pub mod piece;

@@ -370,6 +370,7 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .ft8-list.can .ft8-row { cursor: pointer; }
 .ft8-list.can .ft8-row:hover { background: #21262d; }
 .ft8-tools.ft8-send button { min-width: 0; margin: 0; }
+.ft8-via { font-size: 13px; color: var(--muted); }
 .ft8-send label input[type=number] { width: 72px; padding: 4px 6px; font-size: 14px; }
 .ft8-tools.ft8-send .danger { margin-left: auto; }
 .ft8-left { font-variant-numeric: tabular-nums; }
