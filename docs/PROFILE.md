@@ -79,6 +79,12 @@ endpoints:
     ppm: 0.5                                 # how far its clock is off
     hf: direct                               # below 25 MHz: direct sampling (default), or tuner
     converter_hz: 125000000                  # only with a converter in front of it
+  hackrf:
+    kind: hackrf                             # a HackRF One as a receiver, for many bands at once
+    address: "192.168.1.51:1234"             # only if it is on another computer, where "shackhub hackrf" runs
+    follow: yaesu                            # and ppm, converter_hz as for rtl_tcp
+    sample_rate: 19200000                    # default; or 14400000, 9600000, 4800000, 2400000
+    gain_db: 24                              # default; 0 to 102
   rotor:   { kind: rotctld, address: "127.0.0.1:4533", min_az: 0, max_az: 450, min_el: 0, max_el: 90 }
   genius:  { kind: antenna_genius, address: "192.168.1.40:9007" }
   proxy:

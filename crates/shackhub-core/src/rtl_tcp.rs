@@ -2,7 +2,7 @@
 //! Receivers behind an `rtl_tcp` server: an RTL-SDR stick, on this computer or
 //! another one. The server sends the signal around one frequency (IQ, 8 bit)
 //! and takes commands of five bytes. The network side lives in the binary's
-//! `rtl_tcp_client`.
+//! `rtl_tcp_client`. A HackRF (`hackrf.rs`) is made to look the same.
 //!
 //! Keys of the endpoint (`radio.<endpoint>.…`):
 //! - `rx1.vfo.a.freq`: where one listens, in Hz
@@ -18,6 +18,7 @@
 
 use crate::config::HfPath;
 use crate::engine::band_edges;
+use crate::hackrf;
 use rustfft::num_complex::Complex32;
 
 /// Sample rates a stick can do that ShackHub offers: multiples of
@@ -29,13 +30,23 @@ const TUNER_FROM: f64 = 25e6;
 /// A converter for HF moves everything below this.
 const HF_TO: f64 = 30e6;
 /// What can be tuned to, in Hz.
-pub const LOWEST: f64 = 100e3;
-pub const HIGHEST: f64 = 1.75e9;
+const LOWEST: f64 = 100e3;
+const HIGHEST: f64 = 1.75e9;
 /// The part of the signal, from its middle, that is not weakened at the edges.
 const USABLE: f64 = 0.42;
+/// Its filter is narrower.
+const USABLE_HACKRF: f64 = 0.39;
+/// Shortwave with 160 m, for a signal that holds many bands.
+const HF: (f64, f64) = (1.5e6, HF_TO);
+/// So far a band stays from the middle of the signal. A HackRF adds noise
+/// there.
+const BESIDE: f64 = 100e3;
 
 /// The server's first bytes: `RTL0`, the tuner and how many gains it has.
 pub const HELLO: usize = 12;
+
+/// The "tuner" that ShackHub gives a HackRF.
+pub const HACKRF: u32 = 0x4841;
 
 /// The name of the tuner. None: this is no rtl_tcp server.
 pub fn hello(b: &[u8; HELLO]) -> Option<&'static str> {
@@ -49,6 +60,7 @@ pub fn hello(b: &[u8; HELLO]) -> Option<&'static str> {
         4 => "FC2580",
         5 => "R820T",
         6 => "R828D",
+        HACKRF => "HackRF",
         // The simulated one: PSK Reporter must not hear of its stations.
         0xDE40 => "Demo",
         _ => "unknown tuner",
@@ -69,6 +81,8 @@ pub struct Stick {
     pub hf: HfPath,
     /// What a converter in front of it adds below 30 MHz, in Hz.
     pub converter: Option<f64>,
+    /// It is a HackRF.
+    pub hackrf: bool,
 }
 
 impl Stick {
@@ -87,12 +101,30 @@ impl Stick {
         [command(0x02, self.rate), command(0x05, 0), command(0x08, 0)].concat()
     }
 
+    /// The gain it gets if it should have `db`. A HackRF can't find it itself.
+    pub fn set_gain(&self, db: Option<f64>) -> Option<f64> {
+        if self.hackrf {
+            let db = db.unwrap_or(hackrf::DEFAULT_GAIN);
+            return Some(db.clamp(0.0, hackrf::MOST_GAIN));
+        }
+        db.map(|db| db.clamp(0.0, 60.0))
+    }
+
+    /// What can be tuned to.
+    pub fn limits(&self) -> (f64, f64) {
+        match self.hackrf {
+            true if self.converter.is_none() => (hackrf::LOWEST, hackrf::HIGHEST),
+            true => (LOWEST, hackrf::HIGHEST),
+            false => (LOWEST, HIGHEST),
+        }
+    }
+
     /// `None`: the tuner finds the gain itself.
-    pub fn gain(db: Option<f64>) -> Vec<u8> {
-        match db {
+    pub fn gain(&self, db: Option<f64>) -> Vec<u8> {
+        match self.set_gain(db) {
             None => command(0x03, 0).to_vec(),
             Some(db) => {
-                let tenths = (db.clamp(0.0, 60.0) * 10.0).round() as u32;
+                let tenths = (db * 10.0).round() as u32;
                 [command(0x03, 1), command(0x04, tenths)].concat()
             }
         }
@@ -116,15 +148,49 @@ impl Stick {
     /// frequency is well inside, so that the picture stays and the skimmers go
     /// on. Else the whole band, if it fits.
     pub fn center(&self, dial: f64, old: Option<f64>) -> f64 {
-        let half = self.rate as f64 * USABLE;
+        let usable = if self.hackrf { USABLE_HACKRF } else { USABLE };
+        let half = self.rate as f64 * usable;
         if let Some(old) = old.filter(|c| (dial - c).abs() <= half) {
             return old;
+        }
+        if self.hackrf {
+            return overview(dial, half);
         }
         match band_edges(dial) {
             Some((a, b)) if b - a <= 2.0 * half => ((a + b) / 2.0).round(),
             _ => dial.round(),
         }
     }
+}
+
+/// The middle of a signal of `half` Hz to both sides that shows many bands:
+/// shortwave is cut into as few parts as it takes, so that the picture mostly
+/// stays when the band changes.
+fn overview(dial: f64, half: f64) -> f64 {
+    let band = band_edges(dial).unwrap_or((dial, dial));
+    // Not in the middle of a band.
+    let clear = |c: f64| {
+        let hit = [c, c - BESIDE, c + BESIDE].into_iter().find_map(band_edges);
+        match hit {
+            Some((a, b)) if c - a < b - c => a - BESIDE,
+            Some((_, b)) => b + BESIDE,
+            None => c,
+        }
+    };
+    let holds = |c: f64| band.0 >= c - half && band.1 <= c + half;
+    let (from, to) = HF;
+    let parts = ((to - from) / (2.0 * half)).ceil();
+    let step = (to - from - 2.0 * half) / (parts - 1.0).max(1.0);
+    let hf = (0..parts as usize).map(|i| clear(from + half + step * i as f64));
+    let near = |a: &f64, b: &f64| (a - dial).abs().total_cmp(&(b - dial).abs());
+    let part = hf.filter(|c| (from..=to).contains(&dial) && holds(*c));
+    if let Some(c) = part.min_by(near) {
+        return c.round();
+    }
+    // Beside the band, if that fits, else beside the frequency.
+    let beside = [band.0 - BESIDE, band.1 + BESIDE];
+    let c = beside.into_iter().filter(|c| holds(*c)).min_by(near);
+    c.unwrap_or(dial + BESIDE).round()
 }
 
 /// Makes numbers of the server's bytes.
@@ -194,6 +260,7 @@ mod tests {
             ppm: 0.0,
             hf: HfPath::Direct,
             converter: None,
+            hackrf: false,
         }
     }
 
@@ -244,8 +311,8 @@ mod tests {
 
     #[test]
     fn gain() {
-        assert_eq!(read(&Stick::gain(None)), [(3, 0)]);
-        assert_eq!(read(&Stick::gain(Some(28.04))), [(3, 1), (4, 280)]);
+        assert_eq!(read(&stick().gain(None)), [(3, 0)]);
+        assert_eq!(read(&stick().gain(Some(28.04))), [(3, 1), (4, 280)]);
     }
 
     #[test]
@@ -265,6 +332,45 @@ mod tests {
         };
         assert_eq!(narrow.center(7.03e6, None), 7.03e6);
         assert_eq!(narrow.center(10.12e6, None), 10.125e6);
+    }
+
+    #[test]
+    fn a_hackrf_shows_many_bands() {
+        let bands = [
+            1.85e6, 3.6e6, 5.36e6, 7.1e6, 10.12e6, 14.1e6, 18.1e6, 21.2e6, 24.9e6, 28.5e6,
+        ];
+        for rate in hackrf::RATES {
+            let s = Stick {
+                rate,
+                hackrf: true,
+                hf: HfPath::Tuner,
+                ..stick()
+            };
+            let half = rate as f64 * USABLE_HACKRF;
+            let mut all = Vec::new();
+            for hz in bands {
+                let c = s.center(hz, None);
+                let (a, b) = band_edges(hz).unwrap();
+                if b - a + BESIDE < half {
+                    assert!(c - half <= a && b <= c + half, "{rate} {hz}: {c}");
+                    assert!(c <= a - BESIDE || c >= b + BESIDE, "{rate} {hz}: {c}");
+                }
+                assert!((hz - c).abs() <= half);
+                assert_eq!(s.center(hz, Some(c)), c);
+                all.push(c);
+            }
+            all.dedup();
+            if rate == 19_200_000 {
+                // 160 m to 20 m, and 17 m to 10 m.
+                assert_eq!(all.len(), 2, "{all:?}");
+            }
+            // 2 m, and no band.
+            for hz in [144.3e6, 100e6, 1e6] {
+                let c = s.center(hz, None);
+                assert!((hz - c).abs() >= BESIDE && (hz - c).abs() <= half);
+            }
+            assert_eq!(s.set_gain(None), Some(24.0));
+        }
     }
 
     #[test]

@@ -104,8 +104,7 @@ const panelEditor = (() => {
       ready.push(["Next radio", { type: "button", size: [2, 1], label: "Radio" }, [button, { select: { name: "", to: "next" } }], { key: "" }]);
     }
     if (!radios().length) ready.length = 0;
-    // Receivers beside the radios. They send the signal itself.
-    const sticks = endpointsOf("rtl_tcp");
+    const sticks = OWN_RECEIVERS.flatMap(endpointsOf);
     for (const s of sticks) {
       const more = ` ${s}`, r = `radio.${s}`, key = `${r}.rx1.vfo.a.freq`, follows = app.profile.endpoints[s].follow;
       ready.push(["Spectrum" + more, { type: "spectrum", size: [12, 5], label: "Spectrum" + more }, [choice, { set: { key } }], { key }]);

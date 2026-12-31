@@ -204,7 +204,7 @@ ICOM_KEYS = {
     "ft8.halt", "ft8.active", "ft8.status",
     "rx1.split", "tx.ptt", "tx.drive", "rx1.meter.s", "tx.meter.power", "tx.meter.swr",
 }
-# Keys of radios that an RTL-SDR stick has too.
+# Keys of radios that an RTL-SDR stick and a HackRF have too.
 STICK_KEYS = {"rx1.vfo.a.freq", "rx1.mode", "rx1.filter.low", "rx1.filter.high"}
 # Raw CI-V commands (hex: command, sub-command, data), as on the IC-7300,
 # IC-705, IC-9700 and IC-7610. ShackHub adds FE FE <radio> E0 … FD.
@@ -456,12 +456,12 @@ AG_KEYS = [
     ('qso.waiting', 'Wavelog: QSOs not sent yet (read only)', 'number', ['wavelog']),
     ('qso.problem', 'Wavelog: why QSOs are waiting; empty when all is well (read only)', 'text', ['wavelog']),
     ('qso.last', 'Wavelog: the last QSO logged (read only)', 'text', ['wavelog']),
-    ('rx1.dds', 'RTL-SDR stick: the middle of the signal it sends (read only)', 'Hz', ['rtl_tcp']),
-    ('rx1.gain_db', 'RTL-SDR stick: gain of the tuner; no effect with direct sampling', '0..50 dB, or auto', ['rtl_tcp']),
-    ('rx1.level', 'RTL-SDR stick: the strongest signal lately, below what it can take; while it is used (read only)', 'dB, 0 = full', ['rtl_tcp']),
-    ('rx1.overload', 'RTL-SDR stick: the signals are too strong for it (read only)', 'true/false', ['rtl_tcp']),
-    ('follow', 'RTL-SDR stick: it goes along with the radio chosen for it, in frequency and mode', 'true/false', ['rtl_tcp']),
-    ('rx1.hold', 'RTL-SDR stick: paused, while that radio transmits', 'true/false', ['rtl_tcp']),
+    ('rx1.dds', 'RTL-SDR stick, HackRF: the middle of the signal it sends (read only)', 'Hz', ['rtl_tcp', 'hackrf']),
+    ('rx1.gain_db', 'RTL-SDR stick, HackRF: gain; no effect on a stick with direct sampling', '0..50 dB (HackRF: 0..102), or auto', ['rtl_tcp', 'hackrf']),
+    ('rx1.level', 'RTL-SDR stick, HackRF: the strongest signal lately, below what it can take; while it is used (read only)', 'dB, 0 = full', ['rtl_tcp', 'hackrf']),
+    ('rx1.overload', 'RTL-SDR stick, HackRF: the signals are too strong for it (read only)', 'true/false', ['rtl_tcp', 'hackrf']),
+    ('follow', 'RTL-SDR stick, HackRF: it goes along with the radio chosen for it, in frequency and mode', 'true/false', ['rtl_tcp', 'hackrf']),
+    ('rx1.hold', 'RTL-SDR stick, HackRF: paused, while that radio transmits', 'true/false', ['rtl_tcp', 'hackrf']),
 ]
 
 
@@ -469,7 +469,7 @@ def main():
     if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
     data = {
-        "keys": [{"key": k, "desc": d, "values": v, "kinds": kinds + (["icom"] if k in ICOM_KEYS else []) + (["rtl_tcp"] if k in STICK_KEYS else [])} for k, d, v, kinds in KEYS]
+        "keys": [{"key": k, "desc": d, "values": v, "kinds": kinds + (["icom"] if k in ICOM_KEYS else []) + (["rtl_tcp", "hackrf"] if k in STICK_KEYS else [])} for k, d, v, kinds in KEYS]
         + [{"key": k, "desc": d, "values": v, "kinds": kinds} for k, d, v, kinds in ROT_KEYS + AG_KEYS],
         "tci": [{"cmd": c, "args": a, "desc": d, "usage": f"{c}:{a};" if a else f"{c};"} for c, a, d in TCI_CMDS],
         "cat": zz_commands(sys.argv[1]) + (yaesu_commands(sys.argv[2]) if len(sys.argv) > 2 else []),

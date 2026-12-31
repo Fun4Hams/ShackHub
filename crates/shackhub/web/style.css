@@ -317,6 +317,8 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .pc-scope canvas:first-child { flex-grow: 2; color: var(--c); }
 .pc-scope b { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--bad); pointer-events: none; }
 .pc-scope i { position: absolute; top: 0; bottom: 0; background: #ffffff22; pointer-events: none; }
+.pc-hams { position: absolute; inset: 0; overflow: hidden; pointer-events: none; translate: var(--slide, 0) 0; }
+.pc-hams s { position: absolute; top: 0; bottom: 0; display: flex; justify-content: center; align-items: flex-end; box-sizing: border-box; border: solid #ffffff30; border-width: 0 1px; background: #ffffff10; color: #dfe6f3; font: 600 11px/18px var(--mono); text-shadow: 0 0 3px #000, 0 0 3px #000; text-decoration: none; white-space: nowrap; }
 .pc-spots { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .pc-spot { position: absolute; height: 14px; box-sizing: border-box; overflow: hidden; border-radius: 4px; background: #05070dcc; color: #ffe08a; font: 600 12px/14px var(--mono); text-align: center; white-space: nowrap; pointer-events: auto; }
 .pc-spot:hover { background: #ffe08a; color: #05070d; opacity: 1 !important; }

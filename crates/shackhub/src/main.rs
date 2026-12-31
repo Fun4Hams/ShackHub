@@ -25,6 +25,7 @@ mod dxcluster_client;
 mod endpoint_util;
 mod ft8_qso;
 mod ft8_stream;
+mod hackrf;
 mod http_client;
 mod hub;
 mod icom_client;
@@ -118,6 +119,13 @@ enum Command {
     Service {
         #[command(subcommand)]
         action: ServiceAction,
+    },
+    /// Offer the HackRF on this computer to ShackHub on another one. It
+    /// speaks the protocol of rtl_tcp, without a password. It only receives.
+    Hackrf {
+        /// Address to listen at, e.g. 0.0.0.0:1234 for the whole network.
+        #[arg(short, long, default_value = "127.0.0.1:1234")]
+        listen: String,
     },
     /// Try the X-Touch One (in "CChg"/"CChgRel" mode) without a radio.
     DemoXtouchOne {
@@ -249,6 +257,9 @@ fn run_cli() -> Result<()> {
             }
             let _ = no_tray;
             runtime::run(&profile, verbose, listen)
+        }
+        Command::Hackrf { listen } => {
+            tokio::runtime::Runtime::new()?.block_on(hackrf::server(&listen))
         }
         Command::Service { action } => match action {
             ServiceAction::Install { profile, listen } => {

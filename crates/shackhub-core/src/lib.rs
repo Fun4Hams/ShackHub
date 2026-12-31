@@ -26,6 +26,7 @@ pub mod formula;
 pub mod ft8;
 pub mod ft8_bands;
 pub mod ft8_qso;
+pub mod hackrf;
 pub mod icom;
 pub mod kenwood;
 pub mod logger;

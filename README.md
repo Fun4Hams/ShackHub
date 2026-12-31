@@ -47,7 +47,7 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
   rigctld and rotctld, 4O3A Antenna Genius and other antenna
   switches over MQTT or HTTP, N1MM Logger+ / DXLog.net, DX clusters,
   Wavelog, MQTT and HTTP (e.g. smart-home switches).
-- **A second receiver:** an RTL-SDR stick gives any radio a waterfall, and CW and
+- **A second receiver:** an RTL-SDR stick or a HackRF gives any radio a waterfall, and CW and
   RTTY skimmers for the whole band, FT8 decodes and a second receiver to listen to.
 - **Several radios:** a selector button moves one set of controls to the
   next radio; `sync` keeps radios on the same frequency and mode.
@@ -263,6 +263,43 @@ decodes that go on while you work on the radio, and a second receiver to listen 
 
 Tested with a Nooelec NESDR SMArt and an FTX-1. To try it without a stick, start
 `cargo run --release --example rtl_stick` and use the address `127.0.0.1:1234`.
+
+### HackRF One: all of shortwave in one picture
+
+A HackRF does what the stick does, but receives up to 19.2 MHz at once. At that width two pictures
+hold all of shortwave: 160 m to 20 m, and 17 m to 10 m. The amateur bands are marked, and a click
+in one of them takes the radio there. ShackHub only receives with it; it has no code to transmit.
+
+> **Protect the HackRF.** More than −5 dBm (0.3 mW) at its input destroys it. What is said
+> about the stick's antenna above holds here even more.
+
+1. Plug it into the computer with ShackHub. No other program is needed.
+2. **Devices → Add radio or service → HackRF One**. Leave the address empty, and choose the radio it goes
+   along with and the width.
+3. Add its controls to a panel, as for the stick. A second **Spectrum**, zoomed in, shows one
+   band while the first keeps the overview.
+
+![All bands from 160 m to 17 m in one picture, with stations of 20 m below](docs/images/panel-hackrf.png)
+
+- **On another computer:** start `shackhub hackrf --listen 0.0.0.0:1234` there, for example on a
+  Raspberry Pi at the antenna, and enter its address under **Devices**. It has no password, so only
+  use it in your own network. 19.2 MHz takes about 310 Mbit/s, 9.6 MHz half of that, and 2.4 MHz 40 Mbit/s.
+  Other programs that can use `rtl_tcp` can connect too, one at a time.
+- **Linux:** without root it needs a udev rule. Put this into `/etc/udev/rules.d/53-hackrf.rules`,
+  then plug it in again:
+  `ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", SUBSYSTEM=="usb", MODE="0660", TAG+="uaccess", GROUP="plugdev"`
+- **Windows:** if ShackHub can't use it, install the *WinUSB* driver for it with [Zadig](https://zadig.akeo.ie).
+- **Gain:** 24 dB to begin with. It can't set that itself: turn it up until the noise in the spectrum
+  rises, and down when **Overload** appears. The amplifier and the power for an antenna stay off.
+- **Weak signals:** it has 8 bits like the stick, for many more strong stations at once. A smaller width or a
+  filter against broadcast stations helps. Strong stations can appear a second time, faintly, on the other
+  side of the middle.
+- **Computer:** the widest picture takes about a fifth of a processor core, and each decoder up to half
+  of one. Choose a smaller width on a slow computer.
+- **Range:** 1 MHz to 4.2 GHz.
+
+Not tested with a real HackRF yet, only with a simulated one: `cargo run --release --example rtl_stick`,
+with the address `127.0.0.1:1234`.
 
 ## Formulas
 
