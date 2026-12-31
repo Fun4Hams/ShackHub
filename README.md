@@ -1375,7 +1375,11 @@ or *Uncompressed*.
 A 4O3A Antenna Genius is a device type of its own. The
 [antenna matrix](https://github.com/Fun4Hams/antenna-matrix), a switch to build
 yourself for up to 8 radios and 8 antennas, speaks the same protocol: add it as
-an Antenna Genius, its radio ports are `a` to `h`.
+an Antenna Genius, its radio ports are `a` to `h`. Or add it as an **Antenna
+switch over MQTT or HTTP**, enter the address of your broker or of the switch,
+and press **Read names and settings from the switch**: that fills in the
+antennas, the topics or paths, and the radios with the same name in ShackHub.
+Press it again after you changed the names on the switch.
 
 Any other switch that
 listens to MQTT or HTTP, a 4x4 for example, goes in like this:

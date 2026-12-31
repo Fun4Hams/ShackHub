@@ -187,13 +187,17 @@ const panelEditor = (() => {
       const names = [...app.state].map(([k, v]) => [k.match(/^radio\.([^.]+)\.antenna\.(\d+)$/), v]).filter(([m]) => m?.[1] === g)
         .map(([m, v]) => [+m[2], String(v)]).sort(([a], [b]) => a - b);
       ready.push(matrix(endpointsOf("antenna_genius").length > 1 ? `Antenna Genius ${g}` : "Antenna Genius",
-        geniusPorts(g).map((p, i) => ({ name: radios()[i] || `Port ${p.toUpperCase()}`, key: `radio.${g}.port.${p}.ant`, shows: `radio.${g}.port.${p}.tx`, ...(radios()[i] ? { radio: radios()[i] } : {}) })),
+        geniusPorts(g).map((p, i) => {
+          // Some switches name their ports. Else the radios in their order.
+          const own = app.state.get(`radio.${g}.port.${p}.name`), radio = own ? radioNamed(own, radios()) : radios()[i];
+          return { name: own || radio || `Port ${p.toUpperCase()}`, key: `radio.${g}.port.${p}.ant`, shows: `radio.${g}.port.${p}.tx`, ...(radio ? { radio } : {}) };
+        }),
         { off: "0", ...(names.length ? { choices: names.map(([n]) => String(n)), names: names.map(([, v]) => v) } : {}) }));
     }
     for (const n of endpointsOf("antenna_switch")) {
       const s = app.profile.endpoints[n], K = `radio.${n}.port`;
       ready.push(matrix(endpointsOf("antenna_switch").length > 1 ? `Antenna switch ${n}` : "Antenna switch",
-        s.ports.map((r, i) => ({ name: r.replace("$", "") || `Port ${i + 1}`, key: `${K}.${i + 1}.ant`, shows: `${K}.${i + 1}.at`, ...(r ? { radio: r } : {}) })),
+        s.ports.map((r, i) => ({ name: r.replace("$", "") || s.port_names?.[i] || `Port ${i + 1}`, key: `${K}.${i + 1}.ant`, shows: `${K}.${i + 1}.at`, ...(r ? { radio: r } : {}) })),
         { off: "0", choices: s.antennas.map((_, i) => String(i + 1)), names: s.antennas, ...(s.shared ? { shared: true } : {}) }));
     }
     const rigs = radios().slice(0, 4);

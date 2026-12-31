@@ -2,10 +2,11 @@
 //! One-shot connection test for an endpoint, used by the web UI before a
 //! radio is added: connect, read the frequency, disconnect.
 
+use crate::antenna_matrix::{self, Found};
 use futures_util::StreamExt;
 use serde::Serialize;
 use shackhub_core::antenna_genius as ag;
-use shackhub_core::config::{Endpoint, KenwoodDialect};
+use shackhub_core::config::{AntennaSwitch, Endpoint, KenwoodDialect};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -19,13 +20,16 @@ pub struct ProbeResult {
     /// VFO A frequency in Hz, when the endpoint reports one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub freq: Option<u64>,
+    /// An antenna switch that describes itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub switch: Option<Found>,
 }
 
 fn fail(detail: impl Into<String>) -> ProbeResult {
     ProbeResult {
         ok: false,
         detail: detail.into(),
-        freq: None,
+        ..Default::default()
     }
 }
 
@@ -88,8 +92,7 @@ async fn run(ep: &Endpoint) -> Result<ProbeResult, String> {
             password,
             ..
         } => http(base_url, username, password).await,
-        Endpoint::AntennaSwitch(c) if c.is_mqtt() => mqtt(&c.url).await,
-        Endpoint::AntennaSwitch(c) => http(&c.url, &c.username, &c.password).await,
+        Endpoint::AntennaSwitch(c) => antenna_switch(c).await,
     }
 }
 
@@ -99,24 +102,60 @@ async fn mqtt(url: &str) -> Result<ProbeResult, String> {
     Ok(ok(format!("MQTT broker reachable at {addr}"), None))
 }
 
-async fn http(
-    base_url: &str,
+async fn get(
+    url: &str,
     username: &Option<String>,
     password: &Option<String>,
-) -> Result<ProbeResult, String> {
+) -> Result<reqwest::Response, String> {
     crate::endpoint_util::ensure_tls();
     let client = reqwest::Client::builder()
         .timeout(LIMIT)
         .build()
         .map_err(|e| e.to_string())?;
-    let mut req = client.get(base_url);
+    let mut req = client.get(url);
     if let Some(u) = username {
         req = req.basic_auth(u, password.as_deref());
     }
-    let r = req
-        .send()
+    req.send()
         .await
-        .map_err(|e| format!("cannot reach {base_url}: {e}"))?;
+        .map_err(|e| format!("cannot reach {url}: {e}"))
+}
+
+/// Reaches the switch or its broker, and looks whether it describes itself.
+async fn antenna_switch(c: &AntennaSwitch) -> Result<ProbeResult, String> {
+    let (mut result, found) = if c.is_mqtt() {
+        let found = antenna_matrix::on_broker(c).await?;
+        (mqtt(&c.url).await?, found)
+    } else {
+        let result = http(&c.url, &c.username, &c.password).await?;
+        let url = format!("{}/status", c.url.trim_end_matches('/'));
+        let text = match get(&url, &c.username, &c.password).await {
+            Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+            _ => String::new(),
+        };
+        (result, antenna_matrix::over_http(&text))
+    };
+    if let Some(f) = &found {
+        result.detail = format!(
+            "antenna matrix found, {} radios on {} antennas",
+            f.port_names.len(),
+            f.antennas.len()
+        );
+        if !f.online {
+            result.ok = false;
+            result.detail += ", but its relay modules do not answer";
+        }
+    }
+    result.switch = found;
+    Ok(result)
+}
+
+async fn http(
+    base_url: &str,
+    username: &Option<String>,
+    password: &Option<String>,
+) -> Result<ProbeResult, String> {
+    let r = get(base_url, username, password).await?;
     Ok(ok(
         format!("{base_url} answers (HTTP {})", r.status().as_u16()),
         None,
@@ -128,6 +167,7 @@ fn ok(detail: String, freq: Option<u64>) -> ProbeResult {
         ok: true,
         detail,
         freq,
+        switch: None,
     }
 }
 

@@ -11,6 +11,8 @@
 //!   sets both.
 //! - `port.a.auto`: true = the band comes from the radio's band data.
 //! - `port.a.tx_on`, `port.a.inhibit`: read only.
+//! - `port.a.name`: the switch's name for the port, if it sends one (an
+//!   antenna matrix does; read only).
 //! - `antenna.<n>`: the name of antenna n (read only).
 
 use crate::state::Value;
@@ -109,6 +111,12 @@ pub fn decode(msg: &str, bands: &mut Bands) -> Vec<(String, Value)> {
                 });
                 out.push((format!("port.{p}.band"), Value::Text(name)));
             }
+            if let Some(name) = f.get("name") {
+                out.push((
+                    format!("port.{p}.name"),
+                    Value::Text(name.replace('_', " ")),
+                ));
+            }
             for (k, key) in [("rxant", "rx"), ("txant", "tx")] {
                 if let Some(n) = num(k) {
                     out.push((format!("port.{p}.{key}"), Value::Number(n)));
@@ -198,6 +206,10 @@ mod tests {
         assert!(s.contains(&("port.a.auto".into(), Value::Bool(true))));
         let m = message("S0|port 2 band=0 rxant=0 txant=0").unwrap();
         assert!(decode(m, &mut b).contains(&("port.b.band".into(), Value::Text(String::new()))));
+        let m = message("S0|port 2 band=0 rxant=0 name=FTX-1_left").unwrap();
+        assert!(
+            decode(m, &mut b).contains(&("port.b.name".into(), Value::Text("FTX-1 left".into())))
+        );
         assert_eq!(message("R3|31|unknown command"), None);
         assert_eq!(answer_of("R3|31|x"), Some((3, 0x31)));
         assert_eq!(refusal("R3|31|x y\r"), "x y");
