@@ -1415,6 +1415,7 @@ async fn starters() -> Json<serde_json::Value> {
                         Endpoint::Logger { .. } => "logger",
                         Endpoint::DxCluster { .. } => "dx_cluster",
                         Endpoint::RtlTcp { .. } => "rtl_tcp",
+                        Endpoint::Hackrf { .. } => "hackrf",
                         Endpoint::Wavelog { .. } => "wavelog",
                         Endpoint::RigctldServer { .. } => "rigctld_server",
                         _ => "http",
@@ -1760,7 +1761,7 @@ async fn signal_source(api: &Api, endpoint: &str, receiver: u32) -> Result<Signa
     let e = radio_config(api, endpoint).await?;
     match (e["kind"].as_str(), e["url"].as_str()) {
         (Some("tci"), Some(url)) => Ok(Signal::Tci((url.to_string(), receiver))),
-        (Some("rtl_tcp"), _) => Ok(Signal::Stick(endpoint.to_string())),
+        (Some("rtl_tcp" | "hackrf"), _) => Ok(Signal::Stick(endpoint.to_string())),
         _ => Err(format!(
             "Only radios connected over TCI and RTL-SDR sticks have a spectrum, not “{endpoint}”"
         )),
@@ -1773,7 +1774,7 @@ async fn audio_source(api: &Api, endpoint: &str, receiver: u32) -> Result<Source
     match (e["kind"].as_str(), e["url"].as_str(), e["audio"].as_str()) {
         (Some("tci"), Some(url), _) => Ok(Source::Tci((url.to_string(), receiver))),
         (_, _, Some(device)) => Ok(Source::Device(device.to_string())),
-        (Some("rtl_tcp"), ..) => Ok(Source::Stick(endpoint.to_string(), For::Ears)),
+        (Some("rtl_tcp" | "hackrf"), ..) => Ok(Source::Stick(endpoint.to_string(), For::Ears)),
         _ => Err(format!(
             "“{endpoint}” has no sound device yet. Choose one under Devices, with Edit"
         )),

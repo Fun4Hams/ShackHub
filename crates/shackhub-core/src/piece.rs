@@ -60,6 +60,10 @@ pub fn middle(
     }
 }
 
+/// A signal wider than this is cut in two steps: the long filter on all of it
+/// would be too much work.
+const FIRST: u32 = 2_400_000;
+
 /// Moves a frequency to the middle and leaves out all but every n-th sample.
 pub struct Cutter {
     rate: u32,
@@ -70,19 +74,34 @@ pub struct Cutter {
     /// From the middle of the signal to that of the piece.
     shift: f64,
     turn: Complex64,
+    /// The first step.
+    first: Option<Box<Cutter>>,
 }
 
 impl Cutter {
     pub fn new(rate: u32) -> Self {
-        Self::to(rate, RATE)
+        if rate <= FIRST * 3 / 2 {
+            return Self::to(rate, RATE);
+        }
+        // Only the middle has to stay clean in the first step.
+        let first = Self::with(rate, FIRST, 10);
+        Cutter {
+            first: Some(Box::new(first)),
+            ..Self::to(FIRST, RATE)
+        }
     }
 
     /// To about `out` samples a second.
     pub fn to(rate: u32, out: u32) -> Self {
-        let by = (rate as f64 / out as f64).round().max(1.0) as usize;
         // From 0.4 to 0.6 of the new rate; what is folded back by that stays
         // outside of the clean part. Blackman-Harris: 92 dB.
-        let n = 40 * by + 1;
+        Self::with(rate, out, 40)
+    }
+
+    /// `long`: the length of the filter, in samples that come out.
+    fn with(rate: u32, out: u32, long: usize) -> Self {
+        let by = (rate as f64 / out as f64).round().max(1.0) as usize;
+        let n = long * by + 1;
         let cut = 0.5 / by as f32;
         let mut taps: Vec<f32> = (0..n)
             .map(|i| {
@@ -103,20 +122,31 @@ impl Cutter {
             last: Vec::new(),
             shift: 0.0,
             turn: Complex64::new(1.0, 0.0),
+            first: None,
         }
     }
 
     pub fn rate(&self) -> u32 {
-        self.rate
+        self.first.as_ref().map_or(self.rate, |f| f.rate)
     }
 
     /// Samples a second that come out.
     pub fn narrow(&self) -> u32 {
-        (self.rate as f64 / self.by as f64).round() as u32
+        let rate = match &self.first {
+            Some(f) => f.rate as f64 / f.by as f64,
+            None => self.rate as f64,
+        };
+        (rate / self.by as f64).round() as u32
     }
 
     /// `shift`: from the middle of the signal to that of the piece, in Hz.
     pub fn cut(&mut self, samples: &[Complex32], shift: f64) -> Vec<Complex32> {
+        if let Some(mut first) = self.first.take() {
+            let part = first.cut(samples, shift);
+            let out = self.cut(&part, 0.0);
+            self.first = Some(first);
+            return out;
+        }
         if shift != self.shift {
             self.shift = shift;
             self.last.clear();
@@ -155,23 +185,23 @@ mod tests {
 
     const WIDE_RATE: u32 = 2_400_000;
 
-    fn tone(hz: f64, from: usize, n: usize) -> Vec<Complex32> {
+    fn tone(rate: u32, hz: f64, from: usize, n: usize) -> Vec<Complex32> {
         (from..from + n)
             .map(|i| {
-                let a = (hz * i as f64 / WIDE_RATE as f64).fract() * std::f64::consts::TAU;
+                let a = (hz * i as f64 / rate as f64).fract() * std::f64::consts::TAU;
                 Complex32::new(a.cos() as f32, a.sin() as f32)
             })
             .collect()
     }
 
     /// Strength of a tone after cutting, and its frequency there.
-    fn after(hz: f64, shift: f64) -> (f32, f64) {
-        let mut c = Cutter::new(WIDE_RATE);
+    fn after(rate: u32, hz: f64, shift: f64) -> (f32, f64) {
+        let mut c = Cutter::new(rate);
         let mut out = Vec::new();
         // In uneven blocks: no seams.
         let mut at = 0;
         for n in [9_999, 40_001, 7, 50_000, 60_000] {
-            out.extend(c.cut(&tone(hz, at, n), shift));
+            out.extend(c.cut(&tone(rate, hz, at, n), shift));
             at += n;
         }
         let power = out.iter().map(|c| c.norm_sqr()).sum::<f32>() / out.len() as f32;
@@ -186,14 +216,32 @@ mod tests {
         assert_eq!(Cutter::new(WIDE_RATE).narrow(), 240_000);
         assert_eq!(Cutter::new(2_400_120).narrow(), 240_012);
         for hz in [400_000.0, 330_000.0, 495_000.0] {
-            let (db, there) = after(hz, 400_000.0);
+            let (db, there) = after(WIDE_RATE, hz, 400_000.0);
             assert!(db.abs() < 0.1, "{hz}: {db}");
             assert!((there - (hz - 400_000.0)).abs() < 1.0, "{hz}: {there}");
         }
         // These would land in the clean part.
         for hz in [545_000.0, 640_000.0, 160_000.0, -400_000.0, 1_100_000.0] {
-            let (db, _) = after(hz, 400_000.0);
+            let (db, _) = after(WIDE_RATE, hz, 400_000.0);
             assert!(db < -75.0, "{hz}: {db}");
+        }
+    }
+
+    #[test]
+    fn very_wide_signals_are_cut_in_two_steps() {
+        for rate in crate::hackrf::RATES {
+            assert_eq!(Cutter::new(rate).narrow(), 240_000);
+            assert_eq!(Cutter::new(rate).rate(), rate);
+        }
+        assert_eq!(Cutter::new(19_200_960).narrow(), 240_012);
+        let rate = 19_200_000;
+        let shift = -5e6;
+        let (db, there) = after(rate, shift + 90e3, shift);
+        assert!(db.abs() < 0.1 && (there - 90e3).abs() < 1.0, "{db} {there}");
+        // Folded into the clean part by the first or by the second step.
+        for up in [150e3, 240e3, 1.2e6, 2.4e6, 2.31e6, -4.8e6, 7.2e6, 9.6e6] {
+            let (db, _) = after(rate, shift + up, shift);
+            assert!(db < -75.0, "{up}: {db}");
         }
     }
 

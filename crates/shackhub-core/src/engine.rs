@@ -402,11 +402,7 @@ impl Engine {
             .collect();
         let mut syncs = profile.sync.clone();
         for (name, e) in &profile.endpoints {
-            if let Endpoint::RtlTcp {
-                follow: Some(radio),
-                ..
-            } = e
-            {
+            if let Some(radio) = e.receiver().and_then(|r| r.follow) {
                 syncs.extend(SyncRule::following(name, radio));
             }
         }
@@ -859,10 +855,8 @@ impl Engine {
     /// Whether a key belongs to something without a transmitter.
     fn only_receives(&self, key: &str) -> bool {
         let name = key.split('.').nth(1).unwrap_or_default();
-        matches!(
-            self.profile.endpoints.get(name),
-            Some(Endpoint::RtlTcp { .. })
-        )
+        let e = self.profile.endpoints.get(name);
+        e.is_some_and(|e| e.receiver().is_some())
     }
 
     fn run_sync(&mut self, key: &str, now: f64, fx: &mut Vec<Effect>) {

@@ -718,12 +718,15 @@ const panels = (() => {
   // The signals around the radio's frequency, and how they were. Click to
   // tune.
   const zooms = {}; // control -> span in Hz, 0 = everything
+  // The amateur bands, to find them in a wide picture (engine.rs has them too).
+  const HAM = [[1.8, 2, "160"], [3.5, 4, "80"], [5.25, 5.45, "60"], [7, 7.3, "40"], [10.1, 10.15, "30"], [14, 14.35, "20"], [18.068, 18.168, "17"], [21, 21.45, "15"], [24.89, 24.99, "12"], [28, 29.7, "10"],
+    [50, 54, "6"], [70, 71, "4"], [144, 148, "2"]].map(([a, b, m]) => [a * 1e6, b * 1e6, m + " m"]);
   function spectrum(id, c, ctx) {
     const works = ctx.enabled && ctx.maps.length > 0;
     const e = el("div", "pc pc-spectrum" + (works ? " works" : ""));
     const head = el("div", "pc-head"), value = el("span", "pc-value"), says = el("p", "pc-empty", "Waiting for the radio's signal");
     const zoomed = el("span", "pc-says"), tools = el("span", "pc-zoom");
-    const box = el("div", "pc-scope"), line = el("canvas"), fall = el("canvas"), band = el("i"), needle = el("b"), marks = el("div", "pc-ticks"), heard = el("div", "pc-spots");
+    const box = el("div", "pc-scope"), line = el("canvas"), fall = el("canvas"), band = el("i"), needle = el("b"), marks = el("div", "pc-ticks"), heard = el("div", "pc-spots"), hams = el("div", "pc-hams");
     // A receiver of 8 bits gets more than it can take.
     const loud = el("span", "pc-says bad hidden", "Overload");
     loud.title = "Strong signals are too much for the receiver and hide weak ones. Turn its gain down, or use a filter or a smaller antenna.";
@@ -745,7 +748,7 @@ const panels = (() => {
     });
     tools.append(loud, still, zoomed, el("span", "pc-says", "Zoom"), slide);
     head.append(el("span", "pc-label", c.label ?? id), value, tools);
-    box.append(line, fall, band, needle, heard, says);
+    box.append(line, fall, hams, band, needle, heard, says);
     e.append(head, box, marks);
     const key = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "");
     const rx = () => key().match(/^radio\.([^.]+)\.rx(\d)\./);
@@ -834,7 +837,7 @@ const panels = (() => {
       band.style.width = b - a + "%";
     }
     function scale() {
-      marks.textContent = "";
+      marks.textContent = hams.textContent = "";
       if (!view) return;
       const w = view[1] - view[0], raw = w / Math.max(2, box.clientWidth / 90), ten = 10 ** Math.floor(Math.log10(raw));
       const step = ten * [1, 2, 5, 10].find((k) => k * ten >= raw), digits = Math.max(0, Math.min(6, 6 - Math.floor(Math.log10(step))));
@@ -844,7 +847,15 @@ const panels = (() => {
         t.style.left = p + "%";
         marks.append(t);
       }
-      zoomed.textContent = `${+(w / 1000).toFixed(1)} kHz`;
+      if (w > 3e6) for (const [a, b, name] of HAM) {
+        const p = part(a), q = part(b);
+        if (q < 0 || p > 100) continue;
+        const t = el("s", "", name);
+        t.style.left = p + "%";
+        t.style.width = q - p + "%";
+        hams.append(t);
+      }
+      zoomed.textContent = w >= 1e6 ? `${+(w / 1e6).toFixed(2)} MHz` : `${+(w / 1000).toFixed(1)} kHz`;
       const all = full ? full[1] - full[0] : w;
       slide.disabled = all <= NEAR;
       if (document.activeElement !== slide) slide.value = span() && all > NEAR ? Math.round(100 * Math.log(all / span()) / Math.log(all / NEAR)) : 0;
@@ -1482,7 +1493,7 @@ const panels = (() => {
       drawHeard();
     }
     // A stick only listens, and always in the upper sideband.
-    const isStick = () => app.profile?.endpoints?.[rx()?.[1]]?.kind === "rtl_tcp";
+    const isStick = () => OWN_RECEIVERS.includes(app.profile?.endpoints?.[rx()?.[1]]?.kind);
     const target = () => rx()?.[2] === "1" && !isStick() && ctx.enabled && app.me?.tx !== false && app.me?.role !== "viewer";
     function settings(t = "set") {
       kept.hz = Math.min(2900, Math.max(200, Math.round(+hz.value) || 1500));

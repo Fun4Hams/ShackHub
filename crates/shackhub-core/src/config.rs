@@ -935,6 +935,29 @@ pub enum Endpoint {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         follow: Option<String>,
     },
+    /// A HackRF One, which receives many bands at once. ShackHub never
+    /// transmits with it. The keys are those of `rtl_tcp`.
+    Hackrf {
+        /// `host:port` of the computer with the HackRF, where
+        /// `shackhub hackrf` runs. Default: USB on this computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
+        /// Samples a second, which is also the width of what it receives in Hz.
+        #[serde(default = "default_hackrf_rate")]
+        sample_rate: u32,
+        /// In dB, default 24.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gain_db: Option<f64>,
+        /// How far its clock is off, in millionths.
+        #[serde(default)]
+        ppm: f64,
+        /// A converter in front of it adds this to frequencies below 30 MHz, e.g. 125000000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        converter_hz: Option<f64>,
+        /// The radio it goes along with, as for `rtl_tcp`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow: Option<String>,
+    },
     Mqtt {
         /// `mqtt://host:1883`
         url: String,
@@ -1238,6 +1261,67 @@ impl AntennaSwitch {
 
 fn default_stick_rate() -> u32 {
     crate::rtl_tcp::DEFAULT_RATE
+}
+
+fn default_hackrf_rate() -> u32 {
+    crate::hackrf::DEFAULT_RATE
+}
+
+/// A receiver of its own that sends its signal: an RTL-SDR stick or a HackRF.
+pub struct Receiver<'a> {
+    /// None: USB on this computer.
+    pub address: Option<&'a str>,
+    pub stick: crate::rtl_tcp::Stick,
+    pub gain_db: Option<f64>,
+    pub follow: Option<&'a str>,
+}
+
+impl Endpoint {
+    pub fn receiver(&self) -> Option<Receiver<'_>> {
+        use crate::rtl_tcp::Stick;
+        Some(match self {
+            Endpoint::RtlTcp {
+                address,
+                sample_rate,
+                gain_db,
+                ppm,
+                hf,
+                converter_hz,
+                follow,
+            } => Receiver {
+                address: Some(address),
+                stick: Stick {
+                    rate: *sample_rate,
+                    ppm: *ppm,
+                    hf: *hf,
+                    converter: *converter_hz,
+                    hackrf: false,
+                },
+                gain_db: *gain_db,
+                follow: follow.as_deref(),
+            },
+            Endpoint::Hackrf {
+                address,
+                sample_rate,
+                gain_db,
+                ppm,
+                converter_hz,
+                follow,
+            } => Receiver {
+                address: address.as_deref(),
+                stick: Stick {
+                    rate: *sample_rate,
+                    ppm: *ppm,
+                    hf: HfPath::Tuner,
+                    converter: *converter_hz,
+                    hackrf: true,
+                },
+                gain_db: *gain_db,
+                follow: follow.as_deref(),
+            },
+            _ => return None,
+        })
+    }
 }
 
 fn default_poll_ms() -> u64 {
@@ -2094,16 +2178,14 @@ impl Profile {
                     errors.push(format!("endpoint {name}: commands: {err}"));
                 }
             }
-            if let Endpoint::RtlTcp {
-                sample_rate,
-                ppm,
-                converter_hz,
-                follow,
-                ..
-            } = e
-            {
-                if !crate::rtl_tcp::RATES.contains(sample_rate) {
-                    let all = crate::rtl_tcp::RATES.map(|r| r.to_string()).join(", ");
+            if let Some(r) = e.receiver() {
+                let (ppm, converter_hz) = (r.stick.ppm, r.stick.converter);
+                let rates = match r.stick.hackrf {
+                    true => crate::hackrf::RATES,
+                    false => crate::rtl_tcp::RATES,
+                };
+                if !rates.contains(&r.stick.rate) {
+                    let all = rates.map(|r| r.to_string()).join(", ");
                     errors.push(format!("endpoint {name}: sample_rate must be one of {all}"));
                 }
                 if ppm.is_nan() || ppm.abs() > 300.0 {
@@ -2114,7 +2196,7 @@ impl Profile {
                         "endpoint {name}: converter_hz must be 0..1700000000"
                     ));
                 }
-                if let Some(f) = follow {
+                if let Some(f) = r.follow {
                     let radio = matches!(
                         self.endpoints.get(f),
                         Some(

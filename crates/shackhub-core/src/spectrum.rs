@@ -134,7 +134,9 @@ pub struct Analyzer {
 impl Analyzer {
     pub fn new(rate: u32) -> Self {
         let hop = (rate / ROWS).max(1) as usize;
-        let n = hop.next_power_of_two().clamp(1024, 131_072);
+        // A signal that holds many bands needs finer lines when zoomed in.
+        let most = if rate > 3_000_000 { 262_144 } else { 131_072 };
+        let n = hop.next_power_of_two().clamp(1024, most);
         // Blackman-Harris: a strong signal does not cover the weak ones
         // beside it.
         let window: Vec<f32> = (0..n)
