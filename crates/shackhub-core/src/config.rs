@@ -319,6 +319,27 @@ fn automation_action_error(a: &Action) -> Option<String> {
 }
 
 impl SyncRule {
+    /// What a receiver does that goes along with a radio.
+    pub fn following(stick: &str, radio: &str) -> Vec<Self> {
+        let when = Some(format!("radio.{stick}.follow"));
+        let mut all: Vec<Self> = ["rx1.vfo.a.freq", "rx1.mode"]
+            .iter()
+            .map(|k| SyncRule {
+                // The radio leads.
+                keys: vec![format!("radio.{radio}.{k}"), format!("radio.{stick}.{k}")],
+                when: when.clone(),
+                ..Default::default()
+            })
+            .collect();
+        all.push(SyncRule {
+            from: Some(format!("radio.{radio}.tx.ptt")),
+            to: Some(Surfaces::one(format!("radio.{stick}.rx1.hold"))),
+            when,
+            ..Default::default()
+        });
+        all
+    }
+
     /// (source, targets) pairs.
     pub fn routes(&self) -> Vec<(String, Vec<String>)> {
         if let (Some(f), Some(t)) = (&self.from, &self.to) {
@@ -883,6 +904,32 @@ pub enum Endpoint {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         audio_out: Option<String>,
     },
+    /// A receiver behind an `rtl_tcp` server: an RTL-SDR stick on this computer
+    /// or another one. It only receives. Keys are listed in
+    /// `shackhub_core::rtl_tcp`.
+    RtlTcp {
+        /// `host:port`, usually port 1234.
+        address: String,
+        /// Samples a second, which is also the width of what it receives in Hz.
+        #[serde(default = "default_stick_rate")]
+        sample_rate: u32,
+        /// In dB. Default: the stick finds it itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gain_db: Option<f64>,
+        /// How far its clock is off, in millionths.
+        #[serde(default)]
+        ppm: f64,
+        /// How it receives below 25 MHz.
+        #[serde(default)]
+        hf: HfPath,
+        /// A converter in front of it adds this to frequencies below 30 MHz, e.g. 125000000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        converter_hz: Option<f64>,
+        /// The radio it goes along with: frequency and mode, both ways, while
+        /// the key `follow` is on. It pauses while that radio transmits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow: Option<String>,
+    },
     Mqtt {
         /// `mqtt://host:1883`
         url: String,
@@ -1042,6 +1089,17 @@ fn default_spot_age() -> u32 {
     30
 }
 
+/// How an RTL-SDR stick receives below 25 MHz.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HfPath {
+    /// Without its tuner: Nooelec NESDR SMArt v5, RTL-SDR Blog V3.
+    #[default]
+    Direct,
+    /// Its driver does what is needed (RTL-SDR Blog V4), or it can't.
+    Tuner,
+}
+
 /// How a logging program wants its QSOs, always over UDP.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1171,6 +1229,10 @@ impl AntennaSwitch {
         need(pointer, "json must start with /, e.g. /ports/{port}");
         errors
     }
+}
+
+fn default_stick_rate() -> u32 {
+    crate::rtl_tcp::DEFAULT_RATE
 }
 
 fn default_poll_ms() -> u64 {
@@ -2025,6 +2087,41 @@ impl Profile {
             {
                 if let Err(err) = CommandSet::compile(commands) {
                     errors.push(format!("endpoint {name}: commands: {err}"));
+                }
+            }
+            if let Endpoint::RtlTcp {
+                sample_rate,
+                ppm,
+                converter_hz,
+                follow,
+                ..
+            } = e
+            {
+                if !crate::rtl_tcp::RATES.contains(sample_rate) {
+                    let all = crate::rtl_tcp::RATES.map(|r| r.to_string()).join(", ");
+                    errors.push(format!("endpoint {name}: sample_rate must be one of {all}"));
+                }
+                if ppm.is_nan() || ppm.abs() > 300.0 {
+                    errors.push(format!("endpoint {name}: ppm must be -300..300"));
+                }
+                if converter_hz.is_some_and(|hz| !(0.0..=1.7e9).contains(&hz)) {
+                    errors.push(format!(
+                        "endpoint {name}: converter_hz must be 0..1700000000"
+                    ));
+                }
+                if let Some(f) = follow {
+                    let radio = matches!(
+                        self.endpoints.get(f),
+                        Some(
+                            Endpoint::Tci { .. }
+                                | Endpoint::Rigctld { .. }
+                                | Endpoint::Kenwood { .. }
+                                | Endpoint::Icom { .. }
+                        )
+                    );
+                    if !radio {
+                        errors.push(format!("endpoint {name}: follow: there is no radio '{f}'"));
+                    }
                 }
             }
             if let Endpoint::Icom {

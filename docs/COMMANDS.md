@@ -221,6 +221,20 @@ rotator turns. Keys go under the endpoint's name like a radio's, e.g.
 `radio.rotor.rot.target.az`. `examples/rotctld-xtouch-one.yaml` is a complete
 profile.
 
+## RTL-SDR stick (`kind: rtl_tcp`)
+
+A receiver behind an `rtl_tcp` server. It has no transmitter: PTT and TUNE are refused.
+
+| Key | Notes |
+|---|---|
+| `rx1.vfo.a.freq` | Hz; the stick itself is only tuned when this gets near the edge of its signal, or to another band |
+| `rx1.mode` | only kept, the skimmers read their mode anyway |
+| `rx1.dds` | the middle of the signal, read only |
+| `rx1.gain_db` | dB, or `auto`; no effect with direct sampling |
+| `rx1.level`, `rx1.overload` | the strongest signal in dB below full scale, and whether it is too much; read only, while the stick is used |
+| `follow` | on: frequency and mode go along with the radio named by `follow` in the profile, both ways |
+| `rx1.hold` | on: pause. ShackHub sets it while that radio transmits |
+
 ## 4O3A Antenna Genius (`kind: antenna_genius`)
 
 The antenna switch's TCP API on port 9007. Port `a` is radio port 1 (A),

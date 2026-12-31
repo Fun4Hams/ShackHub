@@ -4,6 +4,7 @@
 //! objects with a `t` field, sent over a broadcast channel to every
 //! WebSocket client. Nothing is serialised while no client listens.
 
+use crate::rtl_tcp_client::Signals;
 use serde::Serialize;
 use serde_json::json;
 use shackhub_core::dxcluster::Spot;
@@ -37,6 +38,8 @@ pub struct Hub {
     tx: broadcast::Sender<Arc<str>>,
     /// Where radios are tuned to, for the spectrum: key and Hz.
     tuned: broadcast::Sender<(String, f64)>,
+    /// What sticks receive.
+    signals: Signals,
     /// Radios that must stop their FT8 QSO.
     halts: broadcast::Sender<String>,
     status: Arc<Mutex<BTreeMap<String, Status>>>,
@@ -65,6 +68,7 @@ impl Hub {
         Self {
             tx,
             tuned: broadcast::channel(256).0,
+            signals: Signals::default(),
             halts: broadcast::channel(16).0,
             status: Arc::default(),
             recent: Arc::default(),
@@ -80,6 +84,10 @@ impl Hub {
     /// The `dds` and `vfo.a.freq` keys as they change.
     pub fn tuned(&self) -> broadcast::Sender<(String, f64)> {
         self.tuned.clone()
+    }
+
+    pub fn signals(&self) -> Signals {
+        self.signals.clone()
     }
 
     pub fn halts(&self) -> broadcast::Sender<String> {

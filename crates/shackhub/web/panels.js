@@ -724,6 +724,9 @@ const panels = (() => {
     const head = el("div", "pc-head"), value = el("span", "pc-value"), says = el("p", "pc-empty", "Waiting for the radio's signal");
     const zoomed = el("span", "pc-says"), tools = el("span", "pc-zoom");
     const box = el("div", "pc-scope"), line = el("canvas"), fall = el("canvas"), band = el("i"), needle = el("b"), marks = el("div", "pc-ticks"), heard = el("div", "pc-spots");
+    // A receiver of 8 bits gets more than it can take.
+    const loud = el("span", "pc-says bad hidden", "Overload");
+    loud.title = "Strong signals are too much for the receiver and hide weak ones. Turn its gain down, or use a filter or a smaller antenna.";
     // Left: everything the radio sends, right: 2 kHz.
     const slide = el("input");
     Object.assign(slide, { type: "range", min: 0, max: 100, step: 1, title: "Zoom" });
@@ -740,7 +743,7 @@ const panels = (() => {
       api("PUT", "/api/state/" + encodeURIComponent(r[0] + "ctun"), ctun() !== true)
         .then((a) => { if (!a.ok) problem(a.data?.message || "CTUN could not be switched"); }, () => problem("No answer from ShackHub"));
     });
-    tools.append(still, zoomed, el("span", "pc-says", "Zoom"), slide);
+    tools.append(loud, still, zoomed, el("span", "pc-says", "Zoom"), slide);
     head.append(el("span", "pc-label", c.label ?? id), value, tools);
     box.append(line, fall, band, needle, heard, says);
     e.append(head, box, marks);
@@ -816,6 +819,7 @@ const panels = (() => {
     function marker() {
       const on = view && at !== undefined, c = ctun();
       still.classList.toggle("hidden", c === undefined);
+      loud.classList.toggle("hidden", app.state.get(`${rx()?.[0]}overload`) !== true);
       still.setAttribute("aria-pressed", c === true);
       box.setAttribute("aria-valuetext", at === undefined ? "" : mhz(at, 5) + " MHz");
       needle.classList.toggle("hidden", !on || (!goal && (at < view[0] || at > view[1])));
@@ -1073,7 +1077,7 @@ const panels = (() => {
         ask();
         marker();
       },
-      watches: (k) => k.startsWith("var.") || k.includes(".filter.") || k.endsWith(".ctun"),
+      watches: (k) => k.startsWith("var.") || k.includes(".filter.") || k.endsWith(".ctun") || k.endsWith(".overload"),
       again: marker,
       tick() {
         const r = rx();

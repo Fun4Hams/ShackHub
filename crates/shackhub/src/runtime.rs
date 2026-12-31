@@ -11,6 +11,7 @@ use shackhub_core::cw_keyer::{rtty_sender, would_transmit};
 use shackhub_core::engine::{band_of, Effect, Engine, PanelInput};
 use shackhub_core::midi::MidiMessage;
 use shackhub_core::panel::{PanelClients, Rights};
+use shackhub_core::rtl_tcp::Stick;
 use shackhub_core::rtty;
 use shackhub_core::state::Value;
 use std::collections::HashMap;
@@ -435,6 +436,31 @@ impl Generation {
                         ev,
                     ))
                 }
+                Endpoint::RtlTcp {
+                    address,
+                    sample_rate,
+                    gain_db,
+                    ppm,
+                    hf,
+                    converter_hz,
+                    follow,
+                } => tokio::spawn(crate::rtl_tcp_client::run(
+                    name,
+                    crate::rtl_tcp_client::Config {
+                        address,
+                        stick: Stick {
+                            rate: sample_rate,
+                            ppm,
+                            hf,
+                            converter: converter_hz,
+                        },
+                        gain_db,
+                        follow: follow.is_some(),
+                    },
+                    hub.signals(),
+                    rx,
+                    ev,
+                )),
                 Endpoint::AntennaSwitch(cfg) => {
                     tokio::spawn(crate::antenna_switch_client::run(name, cfg, rx, ev))
                 }

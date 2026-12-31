@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Fetches a receiver's signal over TCI for the spectrum on web panels.
+//! Fetches a receiver's signal, over TCI or from a stick, for the spectrum on
+//! web panels.
 
 use crate::hub::Hub;
 use crate::live_stream::{self, Feed, TciReader, TciSource, Watching};
-use shackhub_core::spectrum::{Analyzer, IqFrame, Row};
+use crate::rtl_tcp_client::Signals;
+use shackhub_core::spectrum::{Analyzer, Complex32, IqFrame, Row};
 use std::hash::Hash;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-pub type Streams = live_stream::Streams<TciSource, Arc<Row>>;
+/// Where a signal comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Source {
+    Tci(TciSource),
+    /// The name of an `rtl_tcp` endpoint.
+    Stick(String),
+}
+
+pub type Streams = live_stream::Streams<Source, Arc<Row>>;
 
 const NO_SIGNAL: &str =
     "The radio sends no signal data (IQ) over TCI. Is it switched on, and does its software support it?";
@@ -18,10 +28,9 @@ pub fn is_missing(says: &str) -> bool {
 }
 const NO_CENTER: &str = "The radio doesn't say where its signal data belongs (TCI: dds)";
 
-pub fn watch(streams: &Streams, url: &str, receiver: u32, tuned: Tuned) -> Watching<Arc<Row>> {
-    let source = (url.to_string(), receiver);
+pub fn watch(streams: &Streams, source: &Source, tuned: Tuned) -> Watching<Arc<Row>> {
     streams.watch(source.clone(), 2, |feed| {
-        tokio::spawn(iq(feed, source, tuned, || Rows(None)));
+        tokio::spawn(iq(feed, source.clone(), tuned, || Rows(None)));
     })
 }
 
@@ -30,7 +39,13 @@ pub trait IqUse<T>: Send {
     /// Samples a second, once some came.
     fn rate(&self) -> Option<u32>;
     /// `dial`: where the receiver is tuned to, once known.
-    fn push(&mut self, f: &IqFrame, center: f64, dial: Option<f64>) -> Option<T>;
+    fn push(
+        &mut self,
+        rate: u32,
+        samples: &[Complex32],
+        center: f64,
+        dial: Option<f64>,
+    ) -> Option<T>;
     /// Why nothing comes.
     fn says(&self) -> &'static str {
         ""
@@ -38,12 +53,18 @@ pub trait IqUse<T>: Send {
 }
 
 /// Fetch the signal data of a receiver.
-pub async fn iq<S, T, U>(feed: Feed<S, T>, source: TciSource, tuned: Tuned, make: impl Fn() -> U)
+pub async fn iq<S, T, U>(feed: Feed<S, T>, source: Source, tuned: Tuned, make: impl Fn() -> U)
 where
     S: Clone + Eq + Hash + Send,
     T: Clone + Send,
     U: IqUse<T>,
 {
+    let source = match source {
+        Source::Tci(s) => s,
+        Source::Stick(name) => {
+            return crate::rtl_tcp_client::stream(feed, tuned.signals, name, make()).await
+        }
+    };
     let receiver = source.1;
     live_stream::run_tci(feed, source, "iq", NO_SIGNAL, move || Iq {
         receiver,
@@ -65,12 +86,18 @@ impl IqUse<Arc<Row>> for Rows {
         self.0.as_ref().map(|a| a.rate())
     }
 
-    fn push(&mut self, f: &IqFrame, center: f64, _: Option<f64>) -> Option<Arc<Row>> {
-        if self.rate() != Some(f.rate) {
-            self.0 = Some(Analyzer::new(f.rate));
+    fn push(
+        &mut self,
+        rate: u32,
+        samples: &[Complex32],
+        center: f64,
+        _: Option<f64>,
+    ) -> Option<Arc<Row>> {
+        if self.rate() != Some(rate) {
+            self.0 = Some(Analyzer::new(rate));
         }
         let a = self.0.as_mut().expect("just set");
-        a.push(f.samples(), center).map(Arc::new)
+        a.push(samples.iter().copied(), center).map(Arc::new)
     }
 }
 
@@ -80,6 +107,7 @@ impl IqUse<Arc<Row>> for Rows {
 #[derive(Clone)]
 pub struct Tuned {
     changes: broadcast::Sender<(String, f64)>,
+    signals: Signals,
     dds: String,
     vfo: String,
 }
@@ -89,6 +117,7 @@ impl Tuned {
         let rx = format!("radio.{endpoint}.rx{}", receiver + 1);
         Tuned {
             changes: hub.tuned(),
+            signals: hub.signals(),
             dds: format!("{rx}.dds"),
             vfo: format!("{rx}.vfo.a.freq"),
         }
@@ -191,7 +220,10 @@ where
             feed.say(NO_CENTER);
             return true;
         };
-        if let Some(item) = self.user.push(&f, center, self.dial) {
+        if let Some(item) =
+            self.user
+                .push(f.rate, &f.samples().collect::<Vec<_>>(), center, self.dial)
+        {
             feed.say(self.user.says());
             feed.send(item);
         }
@@ -294,8 +326,9 @@ mod tests {
         let (url, radio) = radio(hello, vec![frame(0, 1024), frame(1, 1024)]).await;
         let streams = Streams::default();
         let tuned = Tuned::new(&Hub::new(), "sdr", 1);
-        let mut a = watch(&streams, &url, 1, tuned.clone());
-        let mut b = watch(&streams, &url, 1, tuned);
+        let source = Source::Tci((url, 1));
+        let mut a = watch(&streams, &source, tuned.clone());
+        let mut b = watch(&streams, &source, tuned);
         let row = timeout(Duration::from_secs(5), a.items.recv()).await;
         assert_eq!(row.unwrap().unwrap().center, 14_100_000.0);
         assert_eq!(*a.says.borrow(), "");

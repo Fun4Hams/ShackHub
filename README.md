@@ -47,6 +47,8 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
   rigctld and rotctld, 4O3A Antenna Genius and other antenna
   switches over MQTT or HTTP, N1MM Logger+ / DXLog.net, DX clusters,
   Wavelog, MQTT and HTTP (e.g. smart-home switches).
+- **A second receiver:** an RTL-SDR stick gives any radio a waterfall, and CW and
+  RTTY skimmers for the whole band.
 - **Several radios:** a selector button moves one set of controls to the
   next radio; `sync` keeps radios on the same frequency and mode.
 - **Automation:** macros, formulas, band-dependent automations.
@@ -218,6 +220,46 @@ is a complete profile: an X-Touch One controls Thetis, and button 7 keeps
 a Yaesu FTX-1 in step with it. Details:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#39-sync-between-radios).
 
+
+## An RTL-SDR stick as a second receiver
+
+A radio such as the FTX-1 does not send its signal to the computer, so ShackHub can't show
+a waterfall of it. An RTL-SDR stick beside it can: it gives the radio a spectrum up to
+2.4 MHz wide, and [CW](#cw-skimmer) and [RTTY](#rtty-skimmer) skimmers that go on reading the
+band while you work on the radio.
+
+> **Protect the stick.** The power of a transmitter destroys it. Give it an antenna of its own,
+> away from the transmitting one, or a switch that takes it off the antenna while you transmit.
+> A splitter or T-piece is not enough. ShackHub pauses the picture while the radio transmits, but
+> it can't protect the stick.
+
+1. Install the **rtl-sdr** tools on the computer with the stick, and start `rtl_tcp`. If that is
+   not the computer with ShackHub: `rtl_tcp -a 0.0.0.0`. It has no password, so
+   only use it in your own network.
+2. **Devices → Add radio or service → RTL-SDR stick**. Enter the address, for example
+   `192.168.1.50:1234`, and choose the radio it goes along with.
+3. **Panels → Edit**: add **Spectrum**, **CW skimmer** or **RTTY skimmer**; those of the stick have
+   its name.
+
+![Spectrum, CW and RTTY stations from an RTL-SDR stick beside an FTX-1](docs/images/panel-rtl-stick.png)
+
+- **Follow:** the stick goes to the radio's frequency, and a click in its spectrum tunes the radio.
+  The button **stick follows ftx1** (with your names) switches that off, and then the stick is tuned on its own.
+- **Shortwave:** a stick with a tuner from 25 MHz needs help below that. The Nooelec NESDR SMArt
+  **v5** and the RTL-SDR Blog V3 can do it by *direct sampling*, which is the default. The older NESDR
+  SMArt (without "v5" on the label) needs a converter such as the Ham It Up: choose it under
+  **Shortwave** and enter what it adds, usually 125 MHz.
+- **Overload:** a stick has only 8 bits, so a strong station hides weak ones. The spectrum then
+  says **Overload**, and the control **Input level** shows how much room is left. Lower the gain; with direct
+  sampling, where the gain does nothing, use a filter against broadcast stations or a smaller antenna.
+- **Frequency:** if stations are a little off, enter the **Frequency correction**. 1 ppm is 14 Hz on 20 m.
+- **One program at a time:** `rtl_tcp` serves only one. ShackHub connects while a page shows the
+  spectrum or a skimmer runs, and lets go a few seconds later.
+- **No sound yet:** listening and FT8 with a stick are not possible yet.
+- **Network:** 2.4 MHz takes about 40 Mbit/s. Choose a smaller width on Wi-Fi.
+
+This is tested with a simulated stick only. To try it without one, start
+`cargo run --release --example rtl_stick` and use the address `127.0.0.1:1234`.
 
 ## Formulas
 
@@ -785,7 +827,7 @@ changes until you press **Save**.
 - **Selector:** band, mode, radio or anything else with several choices.
   Choosing a band returns to the frequency and mode you last used on it.
 - **Spectrum** with waterfall, for radios connected over TCI (such as
-  Thetis): click a signal to tune, or drag left and right to sweep along the
+  Thetis) and [RTL-SDR sticks](#an-rtl-sdr-stick-as-a-second-receiver): click a signal to tune, or drag left and right to sweep along the
   band; the radio tunes along. With **CTUN** (Thetis) the spectrum stays where it is:
   drag the filter to move the frequency, or drag elsewhere to move the view when
   you have zoomed in. The slider, the mouse wheel or two fingers
@@ -840,7 +882,8 @@ If you hear nothing:
 ### CW skimmer
 
 ShackHub reads the Morse code of all stations on a band at once, and shows who they
-are: with a radio connected over TCI that sends its signal data (IQ), such as Thetis. With
+are: with a radio connected over TCI that sends its signal data (IQ), such as Thetis, or with
+an [RTL-SDR stick](#an-rtl-sdr-stick-as-a-second-receiver). With
 any other radio whose sound ShackHub gets, such as an FTX-1 over USB, it reads
 [what the receive filter lets through](#cw-from-a-radios-sound).
 

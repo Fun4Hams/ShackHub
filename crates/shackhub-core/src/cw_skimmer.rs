@@ -24,7 +24,7 @@ const SURE: f32 = 1.0;
 
 /// Where CW is sent, in kHz, all IARU regions together. On 40 m it goes up
 /// further in contests.
-const PARTS: &[(f64, f64)] = &[
+pub const PARTS: &[(f64, f64)] = &[
     (1800.0, 1840.0),
     (3500.0, 3570.0),
     (5351.5, 5354.0),

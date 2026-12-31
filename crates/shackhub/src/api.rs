@@ -54,7 +54,7 @@ use crate::opus::Compressor;
 use crate::pskreporter_client::{Reporter, Setup};
 use crate::runtime::{Event, PanelMessage};
 use crate::skimmer_stream::Kind;
-use crate::spectrum_stream::Tuned;
+use crate::spectrum_stream::{Source as Signal, Tuned};
 use crate::tx_level::Book;
 use crate::wavelog_client::{Answer, Ask};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -1393,6 +1393,7 @@ async fn starters() -> Json<serde_json::Value> {
                         Endpoint::AntennaGenius { .. } => "antenna_genius",
                         Endpoint::Logger { .. } => "logger",
                         Endpoint::DxCluster { .. } => "dx_cluster",
+                        Endpoint::RtlTcp { .. } => "rtl_tcp",
                         Endpoint::Wavelog { .. } => "wavelog",
                         Endpoint::RigctldServer { .. } => "rigctld_server",
                         _ => "http",
@@ -1733,13 +1734,14 @@ async fn radio_config(api: &Api, endpoint: &str) -> Result<serde_json::Value, St
     Ok(e)
 }
 
-/// Where a radio's TCI server is, or why it has no spectrum.
-async fn tci_url(api: &Api, endpoint: &str) -> Result<String, String> {
+/// Where a radio's signal comes from, or why it has no spectrum.
+async fn signal_source(api: &Api, endpoint: &str, receiver: u32) -> Result<Signal, String> {
     let e = radio_config(api, endpoint).await?;
     match (e["kind"].as_str(), e["url"].as_str()) {
-        (Some("tci"), Some(url)) => Ok(url.to_string()),
+        (Some("tci"), Some(url)) => Ok(Signal::Tci((url.to_string(), receiver))),
+        (Some("rtl_tcp"), _) => Ok(Signal::Stick(endpoint.to_string())),
         _ => Err(format!(
-            "Only radios connected over TCI have a spectrum, not “{endpoint}”"
+            "Only radios connected over TCI and RTL-SDR sticks have a spectrum, not “{endpoint}”"
         )),
     }
 }
@@ -1750,6 +1752,9 @@ async fn audio_source(api: &Api, endpoint: &str, receiver: u32) -> Result<Source
     match (e["kind"].as_str(), e["url"].as_str(), e["audio"].as_str()) {
         (Some("tci"), Some(url), _) => Ok(Source::Tci((url.to_string(), receiver))),
         (_, _, Some(device)) => Ok(Source::Device(device.to_string())),
+        (Some("rtl_tcp"), ..) => Err(format!(
+            "ShackHub makes no sound from “{endpoint}” yet, only a spectrum and lists of CW and RTTY stations"
+        )),
         _ => Err(format!(
             "“{endpoint}” has no sound device yet. Choose one under Devices, with Edit"
         )),
@@ -2154,8 +2159,8 @@ async fn spectrum_session(
     endpoint: String,
     receiver: u32,
 ) {
-    let url = match tci_url(&api, &endpoint).await {
-        Ok(url) => url,
+    let source = match signal_source(&api, &endpoint, receiver).await {
+        Ok(s) => s,
         Err(why) => {
             let _ = socket.send(Message::Text(why.into())).await;
             return;
@@ -2163,8 +2168,7 @@ async fn spectrum_session(
     };
     let mut watching = crate::spectrum_stream::watch(
         &api.streams,
-        &url,
-        receiver,
+        &source,
         Tuned::new(&api.hub, &endpoint, receiver),
     );
     watching.says.mark_changed();
@@ -2192,7 +2196,7 @@ async fn spectrum_session(
             // The login may have ended, or the radio have another address.
             _ = check.tick() => {
                 if api.auth.who(token.as_deref()).is_none()
-                    || tci_url(&api, &endpoint).await.as_ref() != Ok(&url)
+                    || signal_source(&api, &endpoint, receiver).await.as_ref() != Ok(&source)
                 {
                     return;
                 }
@@ -2288,18 +2292,13 @@ async fn skimmer_session(
     q: SkimmerQuery,
 ) {
     let says = |s: &str| Message::Text(serde_json::json!({ "says": s }).to_string().into());
-    let source = match audio_source(&api, &endpoint, receiver).await {
-        Ok(s) => s,
-        Err(why) => {
-            let _ = socket.send(says(&why)).await;
-            return;
-        }
-    };
-    let sound = || {
+    let source = audio_source(&api, &endpoint, receiver).await;
+    let signal = signal_source(&api, &endpoint, receiver).await;
+    let sound = |source: &Source| {
         crate::skimmer_stream::watch_sound(
             &api.skimmers,
             &api.sounds,
-            &source,
+            source,
             &endpoint,
             receiver,
             kind,
@@ -2309,15 +2308,15 @@ async fn skimmer_session(
     // The sound does it too if no signal data comes.
     let mut or_sound = false;
     let tuned = Tuned::new(&api.hub, &endpoint, receiver);
-    let mut watching = match &source {
-        Source::Tci((url, _)) if !q.sound => {
-            crate::skimmer_stream::watch(&api.skimmers, url, receiver, kind, q.mirror, tuned)
+    let mut watching = match (&signal, &source) {
+        (Ok(signal), _) if !q.sound => {
+            crate::skimmer_stream::watch(&api.skimmers, signal, receiver, kind, q.mirror, tuned)
         }
-        Source::Tci((url, _)) if kind == Kind::Cw => {
-            or_sound = true;
+        (Ok(signal), _) if kind == Kind::Cw => {
+            or_sound = source.is_ok();
             crate::skimmer_stream::watch_along(
                 &api.skimmers,
-                url,
+                signal,
                 &endpoint,
                 receiver,
                 q.mirror,
@@ -2325,7 +2324,11 @@ async fn skimmer_session(
                 api.events.clone(),
             )
         }
-        _ => sound(),
+        (_, Ok(source)) => sound(source),
+        (_, Err(why)) => {
+            let _ = socket.send(says(why)).await;
+            return;
+        }
     };
     watching.says.mark_changed();
     let mut levels = api.levels.changes();
@@ -2340,9 +2343,10 @@ async fn skimmer_session(
             },
             Ok(()) = watching.says.changed() => {
                 let s = watching.says.borrow_and_update().to_string();
-                if or_sound && crate::spectrum_stream::is_missing(&s) {
+                let missing = or_sound && crate::spectrum_stream::is_missing(&s);
+                if let (true, Ok(source)) = (missing, &source) {
                     or_sound = false;
-                    watching = sound();
+                    watching = sound(source);
                     watching.says.mark_changed();
                     continue;
                 }
@@ -2356,8 +2360,8 @@ async fn skimmer_session(
             // The login may have ended, or the radio have another address.
             _ = check.tick() => {
                 if api.auth.who(token.as_deref()).is_none()
-                    || audio_source(&api, &endpoint, receiver).await.as_ref()
-                        != Ok(&source)
+                    || audio_source(&api, &endpoint, receiver).await != source
+                    || signal_source(&api, &endpoint, receiver).await != signal
                 {
                     return;
                 }

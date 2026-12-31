@@ -104,7 +104,18 @@ const panelEditor = (() => {
       ready.push(["Next radio", { type: "button", size: [2, 1], label: "Radio" }, [button, { select: { name: "", to: "next" } }], { key: "" }]);
     }
     if (!radios().length) ready.length = 0;
-    // Only TCI brings the signal itself.
+    // Receivers beside the radios. They send the signal itself.
+    const sticks = endpointsOf("rtl_tcp");
+    for (const s of sticks) {
+      const more = ` ${s}`, r = `radio.${s}`, key = `${r}.rx1.vfo.a.freq`, follows = app.profile.endpoints[s].follow;
+      ready.push(["Spectrum" + more, { type: "spectrum", size: [12, 5], label: "Spectrum" + more }, [choice, { set: { key } }], { key }]);
+      ready.push(["CW skimmer" + more, { type: "cw_skimmer", size: [6, 5], label: "CW" + more }, null, { key }]);
+      ready.push(["RTTY skimmer" + more, { type: "rtty_skimmer", size: [6, 5], label: "RTTY" + more }, null, { key }]);
+      if (follows) ready.push([`${s} follows ${follows}`, { type: "button", size: [2, 1], label: `Follow ${follows}` }, [button, { toggle: `${r}.follow` }], { key: `${r}.follow` }]);
+      ready.push(["Frequency" + more, { type: "frequency", size: [6, 2], label: s }, [{ kind: "relative" }, { step: { key, mode_key: `${r}.rx1.mode`, base: { default: 100, CW: 10, AM: 1000, FM: 2500 }, snap: true } }], { key }]);
+      ready.push(["Input level" + more, { type: "meter", size: [3, 1], label: "Level" + more, unit: "dB", range: [-60, 0], warn: -3 }, null, { key: `${r}.rx1.level` }]);
+    }
+    // Of the radios only those with TCI send it.
     const scopes = endpointsOf("tci");
     const all = scopes.length && radios().every((r) => scopes.includes(r));
     for (const r of all ? [R] : scopes.map((r) => "radio." + r)) {
