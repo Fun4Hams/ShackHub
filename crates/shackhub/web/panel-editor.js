@@ -112,6 +112,7 @@ const panelEditor = (() => {
       ready.push(["RTTY skimmer" + more, { type: "rtty_skimmer", size: [6, 5], label: "RTTY" + more }, null, { key }]);
       ready.push(["FT8 decodes" + more, { type: "ft8", size: [6, 5], label: "FT8" + more }, null, { key }]);
       ready.push(["Receive audio" + more, { type: "audio", size: [3, 1], label: "Audio" + more }, null, { key }]);
+      ready.push(["Recorder" + more, { type: "recorder", size: [6, 5], label: "Recorder" + more }, null, { key }]);
       ready.push(["Modes" + more, { type: "selector", size: [6, 1], label: "Mode" + more, choices: ["LSB", "USB", "CWU", "AM", "FM"], names: ["LSB", "USB", "CW", "AM", "FM"] }, [choice, { set: { key: `${r}.rx1.mode` } }], { key: `${r}.rx1.mode` }]);
       if (follows) ready.push([`${s} follows ${follows}`, { type: "button", size: [2, 1], label: `Follow ${follows}` }, [button, { toggle: `${r}.follow` }], { key: `${r}.follow` }]);
       ready.push(["Frequency" + more, { type: "frequency", size: [6, 2], label: s }, [{ kind: "relative" }, { step: { key, mode_key: `${r}.rx1.mode`, base: { default: 100, CW: 10, AM: 1000, FM: 2500 }, snap: true } }], { key }]);

@@ -1326,7 +1326,7 @@ browser can read; you can also drop files on the recorder.
 - Recordings are on the computer ShackHub runs on, in the folder `profile.recordings` next to the profile, for
   all operators. An hour takes 170 MB, or 350 MB with both sides: the radio is on the left channel
   and the microphone on the right.
-- A recording ends when you leave the panel or close the page, and after 4 hours. What was recorded is kept.
+- A recording goes on while you look at another tab. It ends when you choose another panel or close the page, and after 4 hours. What was recorded is kept.
 - For the microphone the browser needs HTTPS or `http://localhost`, as for [Transmit audio](#transmit-audio).
 - In some countries you have to ask the other station before you record it, or play it on air.
 

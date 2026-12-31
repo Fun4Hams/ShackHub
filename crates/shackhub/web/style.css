@@ -465,12 +465,12 @@ dialog.voice p { min-height: 20px; margin: 14px 0; }
 .pc-recorder .pc-says { margin: 0; white-space: normal; }
 .pc-recorder .pc-says.bad, .pc-recorder .bad { color: var(--bad); }
 .pc-recorder.airs .rec-play { border-color: var(--bad); color: var(--bad); }
-.rec-row { display: flex; gap: 4px; align-items: center; }
+.rec-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .rec-row > button, .rec-row > a { flex: none; padding: 5px 9px; font-size: 14px; }
 .rec-row .rec-play { min-width: 40px; }
 .rec-row.on .rec-play { background: var(--c); border-color: var(--c); color: #fff; }
 .rec-row.sent .rec-play { background: var(--bad); border-color: var(--bad); color: #fff; }
-.rec-text { flex: 1; min-width: 0; padding: 0 6px; }
+.rec-text { flex: 1 1 110px; min-width: 0; padding: 0 6px; }
 .rec-text b, .rec-text small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rec-text input { display: block; width: 100%; margin: 2px 0; padding: 0; accent-color: var(--c); }
 .rec-text input:not([type=range]) { padding: 5px 8px; font-size: 14px; user-select: text; -webkit-user-select: text; }
