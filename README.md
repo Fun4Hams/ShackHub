@@ -261,7 +261,7 @@ decodes that go on while you work on the radio, and a second receiver to listen 
   mode is. It only listens: to call a station, use an FT8 control of the radio.
 - **Network:** 2.4 MHz takes about 40 Mbit/s. Choose a smaller width on Wi-Fi.
 
-Tested with a Nooelec NESDR SMArt and an FTX-1, except for sound and FT8. To try it without a stick, start
+Tested with a Nooelec NESDR SMArt and an FTX-1. To try it without a stick, start
 `cargo run --release --example rtl_stick` and use the address `127.0.0.1:1234`.
 
 ## Formulas
