@@ -32,7 +32,8 @@ fn genius_port(key: &str) -> Option<&str> {
     let known = p.next() == Some("radio")
         && p.next().is_some()
         && p.next() == Some("port")
-        && matches!(p.next(), Some("a" | "b"))
+        && p.next()
+            .is_some_and(|l| crate::antenna_genius::PORTS.contains(&l))
         && matches!(what, "ant" | "rx" | "tx" | "band" | "auto");
     known.then_some(port)
 }

@@ -775,7 +775,8 @@ pub enum Endpoint {
     /// 4O3A Antenna Genius antenna switch (TCP API, port 9007):
     /// `port.a.band` (band name, sets the band by hand), `port.a.rx`,
     /// `port.a.tx`, `port.a.ant` (antenna numbers), `port.a.auto`;
-    /// `port.b.*` for the second radio port; `antenna.<n>` names.
+    /// `port.b.*` for the second radio port, up to
+    /// `port.h.*` if the switch has them; `antenna.<n>` names.
     AntennaGenius {
         address: String,
         #[serde(default = "default_poll_ms")]

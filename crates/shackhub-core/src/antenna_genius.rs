@@ -2,7 +2,9 @@
 //! 4O3A Antenna Genius TCP API (port 9007): commands `C<seq>|<command>`,
 //! answers `R<seq>|<hex code>|<message>`, status `S0|<message>`.
 //!
-//! State keys (under `radio.<name>.`), port `a` = radio port 1, `b` = 2:
+//! State keys (under `radio.<name>.`), port `a` = radio port 1, `b` = 2. An
+//! Antenna Genius has these two; other switches with its protocol can have more,
+//! up to `h`:
 //! - `port.a.band`: band name (`20m`, as the Antenna Genius calls it) or id;
 //!   setting it selects that band by hand, so its antennas are chosen.
 //! - `port.a.rx`, `port.a.tx`: antenna number (0 = none); `port.a.ant`
@@ -17,20 +19,21 @@ use std::collections::BTreeMap;
 /// Band id → name, from `band list`.
 pub type Bands = BTreeMap<u32, String>;
 
+/// The radio ports, 1 to 8.
+pub const PORTS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
+
 fn port_letter(id: &str) -> Option<&'static str> {
-    match id {
-        "1" => Some("a"),
-        "2" => Some("b"),
-        _ => None,
-    }
+    let id = id.parse::<usize>().ok()?;
+    PORTS.get(id.checked_sub(1)?).copied()
 }
 
-fn port_id(letter: &str) -> Option<u8> {
-    match letter {
-        "a" => Some(1),
-        "b" => Some(2),
-        _ => None,
-    }
+fn port_id(letter: &str) -> Option<usize> {
+    PORTS.iter().position(|p| *p == letter).map(|i| i + 1)
+}
+
+/// The number of the port in `port.<letter>.<what>`.
+pub fn port_of(suffix: &str) -> Option<usize> {
+    port_id(suffix.strip_prefix("port.")?.split_once('.')?.0)
 }
 
 /// `key=value` pairs of a message.
@@ -204,7 +207,11 @@ mod tests {
             encode("port.a.auto", &Value::Bool(true), &b).as_deref(),
             Some("port set 1 auto=1")
         );
-        assert_eq!(encode("port.c.rx", &Value::Number(1.0), &b), None);
+        assert_eq!(
+            encode("port.d.rx", &Value::Number(1.0), &b).as_deref(),
+            Some("port set 4 rxant=1")
+        );
+        assert_eq!(encode("port.i.rx", &Value::Number(1.0), &b), None);
     }
 
     #[test]
