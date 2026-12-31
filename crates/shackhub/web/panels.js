@@ -1553,6 +1553,8 @@ const panels = (() => {
         const r = rx()[1], late = logbooks(r).reduce((sum, n) => sum + (Number(app.state.get(`radio.${n}.qso.waiting`)) || 0), 0);
         if (!logTargets(r).length) now.append(el("p", "bad", logbooks(r).length ? "QSOs can't be logged: no station location from Wavelog yet"
           : `QSOs can't be logged: “${r}” does not report to a logbook. Choose it under Devices`));
+        const wrong = notMine(logPlace(r));
+        if (wrong) now.append(el("p", "bad", wrong + ". Choose another in Log QSO"));
         if (late) {
           const row = el("div");
           row.append(el("span", "bad", `${late} QSO${late > 1 ? "s are" : " is"} not in Wavelog yet`), btn("Show", "Why, and try again", waitingQsos));
@@ -1840,6 +1842,8 @@ const panels = (() => {
     return {
       el: e,
       contest: drawContest,
+      // Auto log uses the new station location from now on.
+      placed() { if (target() && decoders.has(id)) settings(); draw(); },
       fresh() { fill(); draw(); },
       opened() {
         // A new connection knows no settings. What runs keeps its own: this
@@ -2763,28 +2767,38 @@ const panels = (() => {
   // last, else one with their callsign.
   const myCall = () => app.profile?.station?.call?.toUpperCase() ?? "";
   const isMine = (s) => !!myCall() && s.call?.toUpperCase() === myCall();
+  // Worth a warning: the QSOs would go into the log of somebody else.
+  const notMine = (s) => (myCall() && s?.call && !isMine(s) ? `This station location is for ${s.call.toUpperCase()}, but the operator is ${myCall()}` : "");
   const placeKept = (radio) => keep.get(`place.${radio}.${myCall()}`);
   const keepPlace = (radio, v) => keep.set(`place.${radio}.${myCall()}`, v);
   // Where the QSOs of a radio go: as chosen in a Log QSO form, else the active
   // station location.
   const logbooks = (radio) => Object.entries(app.profile?.endpoints || {})
     .filter(([n, x]) => x.kind === "wavelog" && x.radios?.[radio] && !(app.profile.disabled || []).includes(n)).map(([n]) => n);
-  function logTargets(radio) {
-    const eps = Object.entries(app.profile?.endpoints || {}).filter(([n]) => !(app.profile.disabled || []).includes(n));
-    const all = eps.filter(([, x]) => x.kind === "wavelog" && x.radios?.[radio])
-      .flatMap(([n]) => (keep.get("places." + n) || []).flatMap((p) => p.stations.map((s) => ({ endpoint: n, account: p.account, station: s.id, active: s.active, me: isMine(s) }))));
+  function logPlace(radio) {
+    const all = logbooks(radio)
+      .flatMap((n) => (keep.get("places." + n) || []).flatMap((p) => p.stations.map((s) => ({ endpoint: n, account: p.account, station: s.id, active: s.active, call: s.call, me: isMine(s) }))));
     const last = placeKept(radio), own = all.filter((x) => x.me);
     const mine = (own.length ? own : all).filter((x) => String(app.state.get(`radio.${x.endpoint}.assign.${radio}`) ?? "").split(",").includes(x.account));
-    const pick = all.find((x) => JSON.stringify([x.endpoint, x.account, x.station]) === last) ?? mine.find((x) => x.active) ?? mine[0] ?? own.find((x) => x.active) ?? own[0] ?? all.find((x) => x.active) ?? all[0];
-    const others = eps.filter(([n, x]) => x.kind === "logger" && x.send_to && (keep.get("send." + n) ?? true)).map(([endpoint]) => ({ endpoint }));
+    return all.find((x) => JSON.stringify([x.endpoint, x.account, x.station]) === last) ?? mine.find((x) => x.active) ?? mine[0] ?? own.find((x) => x.active) ?? own[0] ?? all.find((x) => x.active) ?? all[0];
+  }
+  function logTargets(radio) {
+    const eps = Object.entries(app.profile?.endpoints || {}).filter(([n]) => !(app.profile.disabled || []).includes(n));
+    const pick = logPlace(radio), others = eps.filter(([n, x]) => x.kind === "logger" && x.send_to && (keep.get("send." + n) ?? true)).map(([endpoint]) => ({ endpoint }));
     return [...others, ...(pick ? [{ endpoint: pick.endpoint, account: pick.account, station: pick.station }] : [])];
   }
-  // Ask for the station locations, unless a Log QSO form did before.
+  // An account that can't be asked now keeps the locations known before.
+  function keepPlaces(n, data) {
+    const old = keep.get("places." + n) || [];
+    keep.set("places." + n, data.map((p) => ({ account: p.account,
+      stations: p.stations.length ? p.stations : old.find((o) => o.account === p.account)?.stations ?? [] })));
+  }
+  // Ask for the station locations, unless one of the operator is known.
   async function loadPlaces(radio) {
     for (const [n, x] of Object.entries(app.profile?.endpoints || {})) {
-      if (x.kind !== "wavelog" || !x.radios?.[radio] || keep.get("places." + n)?.some((p) => p.stations.length)) continue;
+      if (x.kind !== "wavelog" || !x.radios?.[radio] || keep.get("places." + n)?.some((p) => p.stations.some((s) => !myCall() || isMine(s)))) continue;
       const r = await api("GET", `/api/qsos/${encodeURIComponent(n)}/stations`).catch(() => null);
-      if (r?.ok) keep.set("places." + n, r.data.map((p) => ({ account: p.account, stations: p.stations })));
+      if (r?.ok) keepPlaces(n, r.data);
     }
   }
   // GERMANY, from Wavelog, as it is written.
@@ -2931,7 +2945,14 @@ const panels = (() => {
     // ------------------------------------------------ station locations
     // All of them, of every account. The last list is kept: a QSO can be
     // logged while Wavelog is down.
-    let loaded = "", reload = 0;
+    let loaded = "", reload = 0, known = [];
+    const other = el("div", "q-other bad hidden");
+    other.setAttribute("role", "status");
+    says.before(other);
+    function foreign() {
+      other.textContent = other.title = notMine(known.find((x) => x.v === place.value)?.s);
+      other.classList.toggle("hidden", !other.textContent);
+    }
     const mark = (n, account, s) => JSON.stringify([n, account, s]);
     function places() {
       const groups = logs().flatMap(([n]) => (keep.get("places." + n) || []).map((p) => ({ n, ...p })));
@@ -2954,7 +2975,9 @@ const panels = (() => {
       const mine = (own.length ? own : all).filter(({ g }) => String(app.state.get(`radio.${g.n}.assign.${radio()}`) ?? "").split(",").includes(g.account));
       const pick = all.find((x) => x.v === last) ?? mine.find((x) => x.s.active) ?? mine[0] ?? own.find((x) => x.s.active) ?? own[0] ?? all.find((x) => x.s.active) ?? all[0];
       if (pick) place.value = pick.v; else place.append(el("option", "", "None yet"));
+      known = all;
       link();
+      foreign();
     }
     async function load() {
       const names = logs().map(([n]) => n);
@@ -2976,12 +2999,7 @@ const panels = (() => {
       if (!ctx.enabled || editor) return;
       for (const n of names) {
         const r = await api("GET", `/api/qsos/${encodeURIComponent(n)}/stations`).catch(() => null);
-        const old = keep.get("places." + n) || [];
-        if (r?.ok) {
-          // An account that can't be asked now keeps the locations known before.
-          keep.set("places." + n, r.data.map((p) => ({ account: p.account,
-            stations: p.stations.length ? p.stations : old.find((o) => o.account === p.account)?.stations ?? [] })));
-        }
+        if (r?.ok) keepPlaces(n, r.data);
         const bad = r?.ok ? r.data.filter((p) => p.problem) : [];
         const same = bad.length > 1 && bad.length === r.data.length && bad.every((p) => p.problem === bad[0].problem);
         const why = same ? bad[0].problem : bad.length ? bad.map((p) => `${p.account}: ${p.problem}`).join(". ") : r?.ok ? "" : r?.data?.message;
@@ -2992,7 +3010,7 @@ const panels = (() => {
       }
       places();
     }
-    place.addEventListener("input", () => { keepPlace(radio(), place.value); link(); look(false); });
+    place.addEventListener("input", () => { keepPlace(radio(), place.value); link(); foreign(); look(false); for (const v of views.values()) v.placed?.(); });
     const target = () => { try { const [endpoint, account, station] = JSON.parse(place.value); return { endpoint, account, station }; } catch { return null; } };
 
     // ------------------------------------------------ the other station
