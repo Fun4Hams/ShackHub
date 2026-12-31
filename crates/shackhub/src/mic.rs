@@ -11,6 +11,7 @@ use crate::opus::Reader;
 use shackhub_core::audio::{TxBuffer, TxRequest};
 use shackhub_core::config::{Endpoint, Profile};
 use shackhub_core::engine::{Effect, Engine};
+use shackhub_core::receiver_antenna::WAIT_MS;
 use shackhub_core::state::{StateStore, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -448,7 +449,11 @@ struct Playing {
 
 /// The radios that transmit prepared sound.
 #[derive(Default)]
-pub struct Players(BTreeMap<String, Playing>);
+pub struct Players {
+    on: BTreeMap<String, Playing>,
+    /// Wait until the receivers are off their antennas, since when.
+    waiting: Vec<(Play, f64)>,
+}
 
 impl Players {
     /// Switches PTT on through the safety rules. The answer to a refusal
@@ -474,6 +479,10 @@ impl Players {
         };
         engine.take_refusal(); // of somebody else
         let fx = engine.set_external(&key, Value::Bool(true), now);
+        if engine.take_waiting(&key) {
+            self.waiting.push((p, now));
+            return (fx, None);
+        }
         if let (false, why) = (on(engine), engine.take_refusal()) {
             let why = why.unwrap_or_else(|| "The radio may not transmit now".into());
             let _ = p.done.send(Err(why));
@@ -481,6 +490,36 @@ impl Players {
         }
         self.keyed(p, now);
         (fx, Some(route))
+    }
+
+    /// Those that waited and may start now.
+    pub fn ready(&mut self, engine: &Engine, now: f64) -> Vec<Play> {
+        if self.waiting.is_empty() {
+            return Vec::new();
+        }
+        let Some(receiver) = engine.receiver_in_danger(now) else {
+            return self.waiting.drain(..).map(|(p, _)| p).collect();
+        };
+        let why = format!("The antenna switch does not take {receiver} off its antenna");
+        let (late, wait) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|(_, since)| now - since >= WAIT_MS);
+        self.waiting = wait;
+        let late: Vec<(Play, f64)> = late;
+        for (p, _) in late {
+            let _ = p.done.send(Err(why.clone()));
+        }
+        Vec::new()
+    }
+
+    fn forget(&mut self, radio: &str, why: &str) {
+        let (gone, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|(p, _)| p.radio == radio);
+        self.waiting = wait;
+        for (p, _) in gone {
+            let _ = p.done.send(Err(why.into()));
+        }
     }
 
     /// PTT goes on for this now.
@@ -493,16 +532,16 @@ impl Players {
             played: None,
             done: p.done,
         };
-        self.0.insert(p.radio, playing);
+        self.on.insert(p.radio, playing);
     }
 
     /// The line of a radio, if it transmits prepared sound.
     pub fn line(&self, radio: &str) -> Option<Line> {
-        self.0.get(radio).map(|p| p.line.clone())
+        self.on.get(radio).map(|p| p.line.clone())
     }
 
     fn end(&mut self, radio: &str, why: Result<(), String>) -> Release {
-        let Some(p) = self.0.remove(radio) else {
+        let Some(p) = self.on.remove(radio) else {
             return Vec::new();
         };
         p.line.close();
@@ -511,17 +550,22 @@ impl Players {
     }
 
     pub fn stop(&mut self, radio: &str, why: &str) -> Release {
+        self.forget(radio, why);
         self.end(radio, Err(why.into()))
     }
 
     pub fn failed(&mut self, line: &Line, why: &str) -> Release {
-        let radio = self.0.iter().find(|(_, p)| Arc::ptr_eq(&p.line.0, &line.0));
+        let radio = self
+            .on
+            .iter()
+            .find(|(_, p)| Arc::ptr_eq(&p.line.0, &line.0));
         let radio = radio.map(|(r, _)| r.clone());
         radio.map_or(Vec::new(), |r| self.stop(&r, why))
     }
 
     pub fn all_off(&mut self, why: &str) -> Release {
-        let radios: Vec<String> = self.0.keys().cloned().collect();
+        let waiting = self.waiting.iter().map(|(p, _)| p.radio.clone());
+        let radios: Vec<String> = self.on.keys().cloned().chain(waiting).collect();
         radios.iter().flat_map(|r| self.stop(r, why)).collect()
     }
 
@@ -544,7 +588,7 @@ impl Players {
     /// Call regularly.
     pub fn tick(&mut self, state: &StateStore, now: f64) -> Release {
         let mut over = Vec::new();
-        for (radio, p) in &mut self.0 {
+        for (radio, p) in &mut self.on {
             let after = now - p.since;
             if p.tail.is_some() && p.played.is_none() && p.line.played() {
                 p.played = Some(now);
@@ -723,6 +767,44 @@ mod tests {
             done,
         };
         (p, over)
+    }
+
+    #[test]
+    fn prepared_sound_waits_for_a_receiver() {
+        let y = r#"
+endpoints:
+  a: { kind: tci, url: "ws://x" }
+  stick: { kind: rtl_tcp, address: "x:1" }
+  sw: { kind: antenna_switch, url: "http://x", antennas: [A], ports: [stick], set: "/{antenna}" }
+"#;
+        let at = |e: &mut Engine, n: f64| {
+            e.handle_state("radio.sw.port.1.at", Value::Number(n), 0.0);
+        };
+        let mut e = Engine::new(Profile::from_yaml(y).unwrap());
+        at(&mut e, 1.0);
+        let mut all = Players::default();
+        let (p, mut over) = play(Instant::now());
+        let (_, route) = all.start(p, &mut e, 0.0);
+        assert!(route.is_none() && over.try_recv().is_err());
+        assert_eq!(e.waiting_tx().count(), 0, "it asks again itself");
+        assert!(all.ready(&e, 100.0).is_empty());
+        at(&mut e, 0.0);
+        e.tick(600.0);
+        let p = all.ready(&e, 600.0).pop().unwrap();
+        let (_, route) = all.start(p, &mut e, 600.0);
+        assert!(route.is_some());
+        // Halted while it waits, and a switch that does nothing.
+        let mut e = Engine::new(Profile::from_yaml(y).unwrap());
+        at(&mut e, 1.0);
+        let mut all = Players::default();
+        let (p, mut over) = play(Instant::now());
+        all.start(p, &mut e, 0.0);
+        all.stop("a", "Halted");
+        assert_eq!(over.try_recv().unwrap(), Err("Halted".into()));
+        let (p, mut over) = play(Instant::now());
+        all.start(p, &mut e, 0.0);
+        assert!(all.ready(&e, 7000.0).is_empty());
+        assert!(over.try_recv().unwrap().unwrap_err().contains("stick"));
     }
 
     #[test]

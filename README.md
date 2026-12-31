@@ -230,8 +230,8 @@ decodes that go on while you work on the radio, and a second receiver to listen 
 
 > **Protect the stick.** The power of a transmitter destroys it. Give it an antenna of its own,
 > away from the transmitting one, or a switch that takes it off the antenna while you transmit.
-> A splitter or T-piece is not enough. ShackHub pauses the picture while the radio transmits, but
-> it can't protect the stick.
+> A splitter or T-piece is not enough. ShackHub can work such a switch, see
+> [below](#a-receiver-on-an-antenna-switch), but only one that is wired to PTT is safe.
 
 1. Install the **rtl-sdr** tools on the computer with the stick, and start `rtl_tcp`. If that is
    not the computer with ShackHub: `rtl_tcp -a 0.0.0.0`. It has no password, so
@@ -256,13 +256,36 @@ decodes that go on while you work on the radio, and a second receiver to listen 
 - **One program at a time:** `rtl_tcp` serves only one. ShackHub connects while a page shows the
   spectrum or a skimmer runs, and lets go a few seconds later.
 - **Listening:** SSB, CW, AM and FM, also broadcast stations on VHF. **Modes** sets the mode while the
-  stick is on its own; otherwise it has that of the radio. There is no squelch or noise reduction.
+  stick is on its own; otherwise it has that of the radio. **Noise reduction** makes steady noise quieter; it takes steady tones,
+  such as FT8, for noise too. **Squelch** mutes the sound until a signal is so many dB above
+  the noise, 0 is off. Neither changes what the decoders hear.
 - **FT8 and FT4:** the stick decodes what is up to 4.8 kHz above its frequency, whatever the
-  mode is. It only listens: to call a station, use an FT8 control of the radio.
+  mode is. While it follows a radio, click a station or **CQ** as on a radio's own control: the radio
+  transmits, the stick listens again right after. Its control says which radio that is. Both have to be
+  on the same frequency, so the stick can't answer while it is on its own.
 - **Network:** 2.4 MHz takes about 40 Mbit/s. Choose a smaller width on Wi-Fi.
 
 Tested with a Nooelec NESDR SMArt and an FTX-1. To try it without a stick, start
 `cargo run --release --example rtl_stick` and use the address `127.0.0.1:1234`.
+
+### A receiver on an antenna switch
+
+A stick or a HackRF can be on a port of an [antenna switch](#antenna-switches), like a radio.
+ShackHub then does two things:
+
+- **An antenna for each band:** open the receiver under **Devices** and choose them there. The receiver
+  gets it when its band changes, so an antenna you choose by hand stays until then. If a
+  radio uses that antenna, the receiver waits until it is free, and it makes room when a radio wants its antenna.
+- **Off while transmitting:** as soon as any radio transmits, the receiver is taken off its antenna, and gets it
+  back a second after the end. PTT from ShackHub (panels, controllers, FT8, CW, RTTY, the CAT
+  proxy) waits until the switch has done it, about half a second, and is refused if the switch
+  does not do it within 6 seconds. If the switch reports its position, ShackHub relies on that.
+
+> **This is not enough on its own.** ShackHub can't hold back PTT at the radio itself, such as the
+> microphone, a key or a program with a connection of its own, and sees it only when the radio is
+> already transmitting. Wire the PTT input of the switch to the PTT or TX GND output of the radio, so
+> that the switch takes the receiver off by itself. HF VOX in a switch reacts only once there is power, so use
+> it as a second line at most.
 
 ### HackRF One: all of shortwave in one picture
 
@@ -1302,8 +1325,8 @@ listens to MQTT or HTTP, a 4x4 for example, goes in like this:
 1. **Devices → Add radio or service**, type **Antenna switch over MQTT or
    HTTP**. Enter the address of your MQTT broker (`mqtt://…`) or of the switch
    itself (`http://…`).
-2. Set the number of transceivers and of antennas; any size works, such as 2x6
-   or 6x4. Pick the transceiver on each port and name the antennas.
+2. Set the number of ports and of antennas; any size works, such as 2x6
+   or 6x4. Pick the radio or receiver on each port and name the antennas.
 3. Enter what the switch listens to. `{port}` and `{antenna}` stand for the
    numbers, so with the topic `shack/antenna/{port}/set` ShackHub sends `3` to
    `shack/antenna/1/set` to connect port 1 to antenna 3, and `0` to disconnect

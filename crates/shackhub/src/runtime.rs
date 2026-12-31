@@ -736,6 +736,7 @@ async fn serve(
     let mut resync: Vec<(Instant, String)> = Vec::new();
     println!("ShackHub running. Press Ctrl+C to stop.");
 
+    let mut waiting_by: HashMap<String, By> = HashMap::new();
     loop {
         let mut by = By::Other;
         let fx = tokio::select! {
@@ -842,6 +843,9 @@ async fn serve(
                 let keys = ctx.mics.tick(ctx.engine.state(), now);
                 fx.extend(release(&mut ctx.engine, keys, now));
                 // Not a safety stop, but the end of the message.
+                for p in ctx.players.ready(&ctx.engine, now) {
+                    fx.extend(play(&mut ctx, p, now));
+                }
                 for key in ctx.players.tick(ctx.engine.state(), now) {
                     fx.extend(ctx.engine.set_external(&key, Value::Bool(false), now));
                 }
@@ -873,6 +877,18 @@ async fn serve(
         let now = ctx.now();
         for radio in take_halts(&mut fx) {
             fx.extend(halt(&mut ctx, &radio, now));
+        }
+        // PTT that had to wait belongs to whoever pressed it.
+        let on = |k: &str| {
+            fx.iter()
+                .any(|e| matches!(e, Effect::Set { key, value, .. } if key == k && value.as_bool()))
+        };
+        if let Some((_, who)) = waiting_by.iter().find(|(k, _)| on(k)) {
+            by = *who;
+        }
+        waiting_by.retain(|k, _| ctx.engine.waiting_tx().any(|w| w == k));
+        for k in ctx.engine.waiting_tx() {
+            waiting_by.entry(k.to_string()).or_insert(by);
         }
         for (radio, text) in take_rtty(&mut fx) {
             send_rtty(&mut ctx, &radio, text, now);
