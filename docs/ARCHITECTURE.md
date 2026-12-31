@@ -274,7 +274,7 @@ feedback:
   - { key: "radio.$radio.tx.ptt", output: { surface: shack, control: ptt } }
 ```
 
-Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `ft8`, `cw_skimmer`, `rtty_skimmer`, `cw_keyer`, `rtty_keyer`,
+Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `recorder`, `ft8`, `cw_skimmer`, `rtty_skimmer`, `cw_keyer`, `rtty_keyer`,
 `display`, `led`, `meter` (bar), `analog_meter` (needle) (show only). Feedback sends the value and its text;
 `led: { on_when, blink_when }` and `fader: { curve, range }` work as on other
 surfaces. `unit: W` is shown after the number; a meter with `unit: dBm` shows
@@ -504,6 +504,23 @@ use the browser's WebCodecs if there is one, which needs a secure context, and
 uncompressed sound on the bridge's own computer; `codec: opus` or
 `codec: full` on the control decides instead. The bridge encodes with
 `ropus`, a Rust port of the reference codec that needs no C compiler.
+
+A `recorder` control records the receiver in its feedback key, the browser's microphone
+or both, and plays recordings. `GET /api/record/{endpoint}/{receiver}?radio=true&microphone=true`
+(a WebSocket, operators and admins) records until the page sends `stop`, or has not
+answered a ping for a minute. The radio's sound comes from the same source as for `audio`;
+the page only sends the microphone, in the format above. `shackhub-core/src/recorder.rs` puts both on one time line by the
+bridge's clock, evens out clocks that differ, and writes a 16 bit WAV file with 24 kHz, two
+channels if both are recorded (radio left, microphone right). Radio, frequency, mode and time are
+in the file as a comment. The files are in `<profile>.recordings/`; there is no other
+list, so files can be added or removed by hand. `GET /api/recordings` lists them, `GET`, `PUT`,
+`POST` (rename) and `DELETE /api/recordings/{name}` work with one. Every page hears of changes.
+
+Recordings go on air through the state: `radio.x.sound.play` takes the name. The engine checks sound device,
+mode, band and TX right, the runtime loads the file, and it goes out over the same path as FT8
+(`mic::Players`), which switches PTT on through the usual checks and off at the end. Automations may
+not set it. `radio.x.sound.playing` has the name while it is on air, `.note` why it ended early,
+and `.level` is kept by `tx_level.rs`.
 
 An `antenna_switch` needs no mapping or feedback (`antenna_switch.rs`).
 `choices` (with `names`) are the antennas, `rows` the radio ports:

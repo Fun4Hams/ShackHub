@@ -140,12 +140,18 @@ const panelEditor = (() => {
       ready.push(["Halt FT8" + more, { type: "button", size: [2, 1], label: "Halt FT8" + more, color: "#d92d2d" }, [button, { set: { key: `${r}.ft8.halt`, value: "{pressed}" } }], { key: `${r}.ft8.active` }]);
       ready.push(["Next FT8 band" + more, { type: "button", size: [2, 1], label: "Next FT8 band" + more }, [button, { set: { key: `${r}.ft8.band`, value: "next" } }], { key: `${r}.rx1.band` }]);
     }
+    // Every radio has its microphone to record, and a sound if there is one.
+    ready.push(["Recorder", { type: "recorder", size: [6, 5], label: "Recorder" }, null, { key: `${R}.rx1.vfo.a.freq` }]);
     // Radios that take the browser's microphone.
     const talks = radios().filter((r) => app.profile.endpoints[r].kind === "tci" || app.profile.endpoints[r].audio_out);
     const each = talks.length === radios().length;
     for (const r of each && talks.length ? [R] : talks.map((r) => "radio." + r)) {
       const more = each || talks.length < 2 ? "" : ` ${r.slice(6)}`;
       ready.push(["Microphone" + more, { type: "microphone", size: [3, 1], label: "Microphone" + more }, null, { key: `${r}.tx.ptt` }]);
+      // Announcements: the short recordings.
+      for (const t of panels.tapes().filter((t) => t.seconds <= 60).slice(0, 40)) {
+        ready.push([`Transmit “${t.name}”${more}`, { type: "button", size: [2, 1], label: t.name + more, color: "#d92d2d" }, [button, { set: { key: `${r}.sound.play`, value: t.name } }], { text: "", led: { on_when: `${r}.sound.playing == "${t.name}"` } }]);
+      }
       ready.push(["RTTY sending" + more, { type: "rtty_keyer", size: [6, 7], label: "RTTY" + more }, null, { key: `${r}.tx.ptt` }]);
     }
     // Radios that take text to send in CW.
@@ -871,7 +877,7 @@ const panelEditor = (() => {
       s.append(l);
     }
 
-    if (c.type === "audio" || c.type === "microphone") {
+    if (["audio", "microphone", "recorder"].includes(c.type)) {
       const pick = el("select");
       for (const [v, t] of [["", "Automatic"], ["opus", "Opus, little data"], ["full", "Uncompressed"]]) {
         const o = el("option", "", t);
@@ -1020,7 +1026,7 @@ const panelEditor = (() => {
       // Refreshing the sheet on leaving the field keeps `f` up to date.
       const i = text(now, set, { list: "key-list", spellcheck: false, placeholder: c.type === "display" ? "key, or text with {key}" : "key" });
       i.addEventListener("change", resheet);
-      if (typed) s.append(field(c.type === "audio" ? "Which receiver it plays" : ["ft8", "cw_skimmer", "rtty_skimmer"].includes(c.type) ? "Which receiver it decodes" : ["microphone", "log_qso", "send_spot", "cw_keyer", "rtty_keyer"].includes(c.type) ? "Which radio it is for" : ask ? "Key" : what, i, ["audio", "ft8", "cw_skimmer", "rtty_skimmer"].includes(c.type) ? "Any key of that receiver, like radio.….rx1.vfo.a.freq" : ["microphone", "log_qso", "send_spot", "cw_keyer", "rtty_keyer"].includes(c.type) ? "Any key of that radio, like radio.….tx.ptt" : c.type === "display" ? "For example: {radio.….rx1.band} {radio.….rx1.mode}" : ask ? "A key from the State or Commands tab" : ""));
+      if (typed) s.append(field(c.type === "audio" ? "Which receiver it plays" : c.type === "recorder" ? "Which receiver it records" : ["ft8", "cw_skimmer", "rtty_skimmer"].includes(c.type) ? "Which receiver it decodes" : ["microphone", "log_qso", "send_spot", "cw_keyer", "rtty_keyer"].includes(c.type) ? "Which radio it is for" : ask ? "Key" : what, i, ["audio", "recorder", "ft8", "cw_skimmer", "rtty_skimmer"].includes(c.type) ? "Any key of that receiver, like radio.….rx1.vfo.a.freq" : ["microphone", "log_qso", "send_spot", "cw_keyer", "rtty_keyer"].includes(c.type) ? "Any key of that radio, like radio.….tx.ptt" : c.type === "display" ? "For example: {radio.….rx1.band} {radio.….rx1.mode}" : ask ? "A key from the State or Commands tab" : ""));
       if (["led", "button"].includes(c.type)) {
         const lit = text(f?.output.led?.on_when, (v) => edit("lit", () => {
           let g = showOf(id)[0];
@@ -1059,7 +1065,7 @@ const panelEditor = (() => {
   // What a control is found by: its name, its kind, what it is about, and
   // other words people may use.
   const ALSO = {
-    spectrum: "waterfall panorama dx cluster spots", band_map: "band plan", audio: "sound listen speaker receive", microphone: "mic transmit audio sound talk",
+    spectrum: "waterfall panorama dx cluster spots", band_map: "band plan", audio: "sound listen speaker receive", microphone: "mic transmit audio sound talk", recorder: "record play audio sound voice keyer announcement cq import export",
     memories: "memory channels stored", rotator: "rotor antenna compass azimuth beam direction favorites", antenna_switch: "matrix", analog_meter: "needle s-meter swr power",
     meter: "bar s-meter swr power", frequency: "vfo tune dial mhz", selector: "choice list", knob: "dial encoder", fader: "slider", led: "light lamp", display: "text",
     cw_keyer: "morse telegraphy keyer macros transmit text", rtty_keyer: "fsk afsk teletype baudot macros transmit text contest", log_qso: "wavelog logbook n1mm contact", send_spot: "dx cluster", ft8: "ft4 digital decoder wsjt-x jtdx skimmer", cw_skimmer: "morse telegraphy decoder cq", rtty_skimmer: "fsk teletype baudot decoder digital cq",

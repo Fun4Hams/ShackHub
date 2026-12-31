@@ -31,9 +31,16 @@ pub fn text_sender(key: &str) -> Option<&str> {
         .filter(|r| r.starts_with("radio."))
 }
 
-/// Whether a key takes text to send.
+/// The same for the name of a recording: `radio.x.sound.play`.
+pub fn sound_player(key: &str) -> Option<&str> {
+    key.strip_suffix(".sound.play")
+        .filter(|r| r.starts_with("radio."))
+}
+
+/// Whether a key takes text to send, or the name of a recording.
 pub fn takes_text(key: &str) -> bool {
-    sender(key).is_some() || rtty_sender(key).is_some() || text_sender(key).is_some()
+    let all = [sender, rtty_sender, text_sender, sound_player];
+    all.iter().any(|f| f(key).is_some())
 }
 
 /// Whether setting this key would make a radio transmit.

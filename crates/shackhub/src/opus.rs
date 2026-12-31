@@ -83,22 +83,42 @@ impl Reader {
         let Some(packet) = message.strip_prefix(&[0; 4]) else {
             return to.push(message);
         };
+        match self.unpack(packet) {
+            Some(pcm) => {
+                to.add(MIC_RATE, pcm.into_iter());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The sound of a message, and its sample rate.
+    pub fn samples(&mut self, message: &[u8]) -> Option<(u32, Vec<f32>)> {
+        let (head, data) = message.split_at_checked(4)?;
+        let rate = u32::from_le_bytes(head.try_into().unwrap());
+        if rate == 0 {
+            return self.unpack(data).map(|pcm| (MIC_RATE, pcm));
+        }
+        let all = data.as_chunks::<2>().0.iter();
+        let all = all.map(|b| i16::from_le_bytes(*b) as f32 / 32_768.0);
+        (8_000..=192_000)
+            .contains(&rate)
+            .then(|| (rate, all.collect()))
+    }
+
+    fn unpack(&mut self, packet: &[u8]) -> Option<Vec<f32>> {
         if packet.is_empty() {
-            return false;
+            return None;
         }
         if self.0.is_none() {
             self.0 = Decoder::new(MIC_RATE, Channels::Mono).ok();
         }
-        let Some(d) = &mut self.0 else { return false };
+        let d = self.0.as_mut()?;
         // Opus packets hold up to 120 ms.
         let mut pcm = vec![0.0; MIC_RATE as usize * 120 / 1000];
-        match d.decode_float(packet, &mut pcm, DecodeMode::Normal) {
-            Ok(n) => {
-                to.add(MIC_RATE, pcm[..n].iter().copied());
-                true
-            }
-            Err(_) => false,
-        }
+        let n = d.decode_float(packet, &mut pcm, DecodeMode::Normal).ok()?;
+        pcm.truncate(n);
+        Some(pcm)
     }
 }
 

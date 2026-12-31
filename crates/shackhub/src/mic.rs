@@ -29,6 +29,9 @@ const KEYED_GRACE_MS: f64 = 1500.0;
 const NOT_TAKEN_MS: f64 = 1000.0;
 const NOT_TAKEN: &str = "The radio transmits, but takes no sound from ShackHub. Does its software support transmit audio over TCI, and does no other program use it?";
 
+/// Why prepared sound ended when somebody released PTT.
+pub const PTT_RELEASED: &str = "PTT was released";
+
 /// Who pressed PTT.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum By {
@@ -535,7 +538,7 @@ impl Players {
             } = e
             {
                 if !value.as_bool() && *key == ptt(endpoint) {
-                    self.stop(endpoint, "PTT was released");
+                    self.stop(endpoint, PTT_RELEASED);
                 }
             }
         }

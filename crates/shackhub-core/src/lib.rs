@@ -36,6 +36,7 @@ pub mod piece;
 pub mod profile_edit;
 pub mod pskreporter;
 pub mod qso;
+pub mod recorder;
 pub mod rigctl;
 pub mod rigctld_server;
 pub mod rotctl;

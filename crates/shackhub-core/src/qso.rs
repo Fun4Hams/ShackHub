@@ -209,7 +209,7 @@ pub fn datagram(format: LogFormat, w: &Waiting) -> String {
 }
 
 /// Date (`20261226`) and time (`175010`) of a moment, UTC.
-fn utc(unix: u64) -> (String, String) {
+pub(crate) fn utc(unix: u64) -> (String, String) {
     // Days to a date, after Howard Hinnant's `civil_from_days`.
     let z = unix / 86_400 + 719_468;
     let (era, doe) = (z / 146_097, z % 146_097);

@@ -507,6 +507,9 @@ pub enum PanelControlType {
     Audio,
     /// Sends this browser's microphone to a radio.
     Microphone,
+    /// Records the radio and the microphone, and plays recordings, here and
+    /// on air.
+    Recorder,
     /// A form that logs QSOs to Wavelog.
     LogQso,
     /// A form that sends spots to DX clusters.
@@ -542,6 +545,7 @@ impl PanelControlType {
                 | Self::AntennaSwitch
                 | Self::Audio
                 | Self::Microphone
+                | Self::Recorder
                 | Self::LogQso
                 | Self::SendSpot
                 | Self::Ft8
@@ -569,6 +573,7 @@ impl PanelControlType {
             | Self::AntennaSwitch
             | Self::Audio
             | Self::Microphone
+            | Self::Recorder
             | Self::LogQso
             | Self::SendSpot
             | Self::Ft8

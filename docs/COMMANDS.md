@@ -48,6 +48,7 @@ not support simply does nothing.
 | `ft8.halt`, `ft8.active`, `ft8.status` | | from ShackHub itself, for every radio: set `ft8.halt` to stop sending FT8; the others are read only |
 | `ft8.band`, `ft4.band` | | tunes to where the stations are: a band such as `20m`, `next` or `previous`; `next 80m 40m 20m` visits only those bands |
 | `text.send` | | sends a text in CW, or as RTTY in DIGL |
+| `sound.play`, `sound.playing`, `sound.level` | | `sound.play` transmits a recording, by its name; the same name again stops it. `sound.playing` is the one on air (read only), `sound.level` how loud it goes out, -50 to 0 dB |
 | `tx.stop` | | set to `true` to stop whatever the radio transmits: CW, RTTY, FT8, tuning, PTT |
 | `tx.drive`, `tx.tune_drive` | `drive`, `tune_drive` | 0..100 |
 | `tx.monitor`, `tx.monitor_volume` | `mon_enable`, `mon_volume` | volume 0..1 |

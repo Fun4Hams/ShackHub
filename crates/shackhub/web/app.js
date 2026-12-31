@@ -141,6 +141,9 @@ function onEvent(ev) {
     case "contest":
       panels.contest(ev);
       break;
+    case "recordings":
+      panels.recordings();
+      break;
     case "mic":
       panels.mic(ev);
       break;

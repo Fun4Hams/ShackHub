@@ -1692,6 +1692,10 @@ impl Engine {
             self.send_text(radio, how, &value.to_string(), now, fx);
             return;
         }
+        if let Some(radio) = cw_keyer::sound_player(key) {
+            self.send_text(radio, "Recording", &value.to_string(), now, fx);
+            return;
+        }
         if let Some((radio, mode)) = ft8_bands::asked(key) {
             if let Err(why) = self.go_to_ft8(radio, mode, &value.to_string(), now, fx) {
                 fx.push(Effect::Log(format!("{key}: {why}")));
@@ -1713,6 +1717,22 @@ impl Engine {
             if let Err(why) = rtty::Setup::default().set(name, &value) {
                 self.refusal = Some(why);
             } else if self.state.set(key, value.clone()) {
+                fx.push(Effect::Local {
+                    key: key.to_string(),
+                    value,
+                });
+                self.state_changed(key, now, fx);
+            }
+            return;
+        }
+        if key.starts_with("radio.") && key.ends_with(".sound.level") {
+            // How loud recordings go out, in dB. For ShackHub itself too.
+            let Some(db) = value.as_f64().filter(|n| (-50.0..=0.0).contains(n)) else {
+                self.refusal = Some("the level is -50 to 0 dB".into());
+                return;
+            };
+            let value = Value::Number(db);
+            if self.state.set(key, value.clone()) {
                 fx.push(Effect::Local {
                     key: key.to_string(),
                     value,
@@ -1917,6 +1937,7 @@ impl Engine {
         self.refusal = None;
         let sent = self.filled_in(text).and_then(|text| match mode {
             "CW" => self.try_send_cw(radio, &text, now, fx),
+            "Recording" => self.try_play(radio, &text, now, fx),
             _ => self.try_send_rtty(radio, &text, now, fx),
         });
         if let Err(why) = sent {
@@ -1935,16 +1956,8 @@ impl Engine {
         Ok(render_template(&text, &self.state))
     }
 
-    /// RTTY is sound that ShackHub makes, see `Effect::Set` of `rtty.send`
-    /// in the runtime. PTT goes on with it, and off at its end.
-    fn try_send_rtty(
-        &mut self,
-        radio: &str,
-        text: &str,
-        now: f64,
-        fx: &mut Vec<Effect>,
-    ) -> Result<(), String> {
-        let name = radio.strip_prefix("radio.").unwrap_or(radio);
+    /// Whether ShackHub can send sound to a radio.
+    fn takes_sound(&self, name: &str) -> Result<(), String> {
         match self.profile.endpoints.get(name) {
             Some(
                 Endpoint::Tci { .. }
@@ -1957,13 +1970,64 @@ impl Engine {
                 | Endpoint::Icom {
                     audio_out: Some(_), ..
                 },
-            ) => {}
-            _ => {
-                return Err(format!(
-                    "{name} has no sound device for transmit audio yet. Choose one under Devices, with Edit"
-                ))
-            }
+            ) => Ok(()),
+            _ => Err(format!(
+                "{name} has no sound device for transmit audio yet. Choose one under Devices, with Edit"
+            )),
         }
+    }
+
+    /// Transmit a recording, or stop it if it is the one on air. The runtime
+    /// loads it and switches PTT on, through the same checks as always.
+    fn try_play(
+        &mut self,
+        radio: &str,
+        title: &str,
+        now: f64,
+        fx: &mut Vec<Effect>,
+    ) -> Result<(), String> {
+        let name = radio.strip_prefix("radio.").unwrap_or(radio);
+        self.takes_sound(name)?;
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("choose a recording first".into());
+        }
+        let get = |k: &str| self.state.get(&format!("{radio}.{k}"));
+        if get("sound.playing").is_some_and(|v| v.to_string() == title) {
+            self.set_key(&format!("{radio}.tx.ptt"), Value::Bool(false), now, fx);
+            return Ok(());
+        }
+        let mode = get("rx1.mode").map(|m| m.to_string()).unwrap_or_default();
+        if mode_family(&mode) == "CW" {
+            return Err(format!("{name} is in {mode}. Recordings need a voice mode"));
+        }
+        let hz = get("rx1.vfo.a.freq").and_then(Value::as_f64);
+        if hz.is_none_or(|hz| band_of(hz).is_empty()) {
+            return Err(format!("{name} is outside the amateur bands"));
+        }
+        let on = |k: &str| get(k).is_some_and(Value::as_bool);
+        if on("tx.ptt") || on("tx.tune") || on("tx.cw") {
+            return Err(format!("{name} transmits already"));
+        }
+        fx.push(Effect::Set {
+            endpoint: name.to_string(),
+            key: format!("{radio}.sound.play"),
+            value: Value::Text(title.to_string()),
+        });
+        Ok(())
+    }
+
+    /// RTTY is sound that ShackHub makes, see `Effect::Set` of `rtty.send`
+    /// in the runtime. PTT goes on with it, and off at its end.
+    fn try_send_rtty(
+        &mut self,
+        radio: &str,
+        text: &str,
+        now: f64,
+        fx: &mut Vec<Effect>,
+    ) -> Result<(), String> {
+        let name = radio.strip_prefix("radio.").unwrap_or(radio);
+        self.takes_sound(name)?;
         let text = rtty::clean(text);
         if text.is_empty() {
             return Err("there is nothing to send".into());
@@ -4076,9 +4140,9 @@ automations:
         .unwrap_err()
         .to_string();
         assert!(err.contains("transmit"), "{err}");
-        for key in ["cw", "rtty", "text"] {
+        for key in ["cw.send", "rtty.send", "text.send", "sound.play"] {
             let err = Profile::from_yaml(&format!(
-                "name: t\nendpoints: {{ r: {{ kind: rigctld, address: \"x:1\" }} }}\nautomations:\n  - {{ on: radio.r.rx1.band, do: [ {{ set: {{ key: radio.r.{key}.send, value: CQ }} }} ] }}\n"
+                "name: t\nendpoints: {{ r: {{ kind: rigctld, address: \"x:1\" }} }}\nautomations:\n  - {{ on: radio.r.rx1.band, do: [ {{ set: {{ key: radio.r.{key}, value: CQ }} }} ] }}\n"
             ));
             assert!(err.unwrap_err().to_string().contains("transmit"), "{key}");
         }
@@ -4225,6 +4289,45 @@ endpoints:
         let get = |k: &str| e.state().get(&format!("radio.sdr.rtty.{k}"));
         let now = rtty::Setup::of(get);
         assert_eq!((now.baud, now.shift, now.reverse), (75.0, 170.0, true));
+    }
+
+    #[test]
+    fn recordings_are_checked_before_they_go_out() {
+        let mut e = cw_engine("");
+        let play = |e: &mut Engine, radio: &str, title: &str| {
+            let key = format!("radio.{radio}.sound.play");
+            let fx = e.set_external(&key, Value::Text(title.into()), 0.0);
+            e.take_refusal().map_or(Ok(sets(&fx)), Err)
+        };
+        let cq = |e: &mut Engine| play(e, "sdr", "CQ 40m");
+        assert!(cq(&mut e).unwrap_err().contains("voice mode"));
+        e.handle_state("radio.sdr.rx1.mode", Value::Text("LSB".into()), 0.0);
+        assert!(cq(&mut e).unwrap_err().contains("bands"));
+        e.handle_state("radio.sdr.rx1.vfo.a.freq", Value::Number(7_150_000.0), 0.0);
+        assert!(play(&mut e, "sdr", " ").unwrap_err().contains("choose"));
+        assert!(play(&mut e, "ftx1", "x")
+            .unwrap_err()
+            .contains("sound device"));
+        let sent = [("radio.sdr.sound.play".into(), Value::Text("CQ 40m".into()))];
+        assert_eq!(cq(&mut e).unwrap(), sent);
+        let key = "radio.sdr.sound.play";
+        let (fx, refused) = e.with_tx_right(false, |e| {
+            e.set_external(key, Value::Text("CQ 40m".into()), 0.0)
+        });
+        assert!(refused && sets(&fx).is_empty());
+        // On air: once more stops it, another one has to wait.
+        e.set_external("radio.sdr.tx.ptt", Value::Bool(true), 0.0);
+        e.handle_state("radio.sdr.sound.playing", Value::Text("CQ 40m".into()), 0.0);
+        assert!(play(&mut e, "sdr", "QRZ").unwrap_err().contains("already"));
+        let off = [("radio.sdr.tx.ptt".into(), Value::Bool(false))];
+        assert_eq!(cq(&mut e).unwrap(), off);
+        // The level is not for the radio.
+        let level = "radio.sdr.sound.level";
+        let fx = e.set_external(level, Value::Number(-12.0), 0.0);
+        assert!(sets(&fx).is_empty() && !fx.is_empty());
+        e.set_external(level, Value::Number(6.0), 0.0);
+        assert!(e.take_refusal().is_some());
+        assert_eq!(e.state().get(level), Some(&Value::Number(-12.0)));
     }
 
     #[test]

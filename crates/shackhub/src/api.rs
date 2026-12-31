@@ -42,6 +42,11 @@
 //! - `PUT  /api/operators`         others who take turns: `[{call, grid}, …]`
 //! - `PUT  /api/operator`          who operates now: `{call}`, one of them
 //! - `GET  /api/callbook?call=`    name, locator and country of a station, from QRZ.com
+//! - `GET  /api/recordings`         the recordings, and `/api/recordings/{name}` one as a WAV file
+//! - `PUT  /api/recordings/{name}`  import a WAV file (16 bit)
+//! - `POST /api/recordings/{name}`  rename it: `{name}`
+//! - `DELETE /api/recordings/{name}` delete it
+//! - `GET  /api/record/{endpoint}/{rx}?radio=&microphone=` record (WebSocket)
 //! - `GET  /api/ws`                 WebSocket with live events (see `hub.rs`)
 //! - `GET  /`                       the web UI
 
@@ -52,6 +57,7 @@ use crate::ft8_qso::{Command, Env, Operators, Settings, Start};
 use crate::hub::Hub;
 use crate::opus::Compressor;
 use crate::pskreporter_client::{Reporter, Setup};
+use crate::recorder::{self, Recording, Shelf};
 use crate::runtime::{Event, PanelMessage};
 use crate::skimmer_stream::Kind;
 use crate::spectrum_stream::{Source as Signal, Tuned};
@@ -66,6 +72,7 @@ use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::Extension;
 use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
 use shackhub_core::config::{
     Endpoint, Feedback, LogFormat, Mapping, Memory, Profile, PskReporter, Qrz, Role, Safety,
     Station, Surface, User,
@@ -77,9 +84,11 @@ use shackhub_core::panel::Rights;
 use shackhub_core::panel_edit::{self, PanelDoc};
 use shackhub_core::profile_edit;
 use shackhub_core::qso::{self, NewQso, Waiting};
+use shackhub_core::recorder::{Info, Side};
 use shackhub_core::state::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -134,6 +143,7 @@ struct Api {
     ft8_tx: Operators,
     skimmers: crate::skimmer_stream::Streams,
     levels: Book,
+    shelf: Shelf,
     qrz: crate::qrz_client::Client,
     psk: Reporter,
     contest: std::sync::Arc<crate::contest::Counter>,
@@ -159,6 +169,7 @@ pub async fn serve(
     hub: Hub,
     path: PathBuf,
     levels: Book,
+    shelf: Shelf,
 ) {
     let (listen_tx, mut listen_rx) = watch::channel(listen);
     let app = Router::new()
@@ -272,6 +283,15 @@ pub async fn serve(
         .route("/api/ws", get(ws))
         .route("/api/spectrum/{endpoint}/{rx}", get(spectrum))
         .route("/api/audio/{endpoint}/{rx}", get(audio))
+        .route("/api/record/{endpoint}/{rx}", get(record))
+        .route("/api/recordings", get(recordings))
+        .route(
+            "/api/recordings/{name}",
+            get(recording)
+                .put(import_recording)
+                .post(rename_recording)
+                .delete(delete_recording),
+        )
         .route("/api/ft8/{endpoint}/{rx}", get(ft8))
         .route("/api/cw/{endpoint}/{rx}", get(cw))
         .route("/api/rtty/{endpoint}/{rx}", get(rtty))
@@ -298,6 +318,7 @@ pub async fn serve(
         ft8_tx: Default::default(),
         skimmers: Default::default(),
         levels,
+        shelf,
         qrz: Default::default(),
         psk,
         path,
@@ -1489,7 +1510,7 @@ fn same_origin(headers: &axum::http::HeaderMap) -> bool {
 fn foreign_refused(method: &axum::http::Method, path: &str) -> bool {
     // Browsers let every page open WebSockets anywhere.
     let socket = path == "/api/ws"
-        || ["spectrum", "audio", "ft8"]
+        || ["spectrum", "audio", "record", "ft8"]
             .iter()
             .any(|s| path.starts_with(&format!("/api/{s}/")));
     path.starts_with("/api/") && (!method.is_safe() || socket)
@@ -1844,6 +1865,313 @@ async fn audio_session(
             return;
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct RecordQuery {
+    #[serde(default)]
+    radio: bool,
+    #[serde(default)]
+    microphone: bool,
+}
+
+/// Record a receiver, the page's microphone or both, until the page sends
+/// `stop` or is gone. The microphone comes as binary messages, as in
+/// `opus.rs`. The page gets `recorder::Progress` several times a second,
+/// `{"says"}` with the reason when the radio sends nothing, and at the end
+/// `{"done", "why"}`: the name, if anything was recorded.
+async fn record(
+    State(api): State<Api>,
+    Path((endpoint, rx)): Path<(String, u32)>,
+    Query(q): Query<RecordQuery>,
+    headers: axum::http::HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    if !(1..=8).contains(&rx) || !(q.radio || q.microphone) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let token = auth::token_of(&headers);
+    Ok(upgrade
+        .max_message_size(16 * 1024)
+        .on_upgrade(move |socket| record_session(api, socket, token, endpoint, rx - 1, q)))
+}
+
+/// What goes into the file besides the sound.
+async fn recording_info(api: &Api, radio: &str, receiver: u32, q: &RecordQuery) -> Info {
+    let state = api.ask(ApiRequest::GetState).await.unwrap_or_default();
+    let get = |k: &str| state.get(&format!("radio.{radio}.rx{}.{k}", receiver + 1));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let mut sides = Vec::new();
+    if q.radio {
+        sides.push(Side::Radio);
+    }
+    if q.microphone {
+        sides.push(Side::Microphone);
+    }
+    Info {
+        time: now.map_or(0, |d| d.as_secs()),
+        sides,
+        radio: radio.into(),
+        hz: get("vfo.a.freq")
+            .and_then(Value::as_f64)
+            .filter(|hz| *hz > 0.0),
+        mode: get("mode").map(|m| m.to_string()).unwrap_or_default(),
+    }
+}
+
+async fn record_session(
+    api: Api,
+    socket: WebSocket,
+    token: Option<String>,
+    endpoint: String,
+    receiver: u32,
+    q: RecordQuery,
+) {
+    /// Without a sign of life from the page for so long, it is gone. Until
+    /// then a gap in the network does not end the recording.
+    const GONE: Duration = Duration::from_secs(60);
+    let (mut out, mut page) = socket.split();
+    // A slow network must not hold up the recording.
+    let (tell, mut told) = tokio::sync::mpsc::channel::<Message>(16);
+    let sender = tokio::spawn(async move {
+        while let Some(m) = told.recv().await {
+            if out.send(m).await.is_err() {
+                return;
+            }
+        }
+        let _ = out.close().await;
+    });
+    let say = |v: serde_json::Value| {
+        let _ = tell.try_send(Message::Text(v.to_string().into()));
+    };
+    let mut done = serde_json::Value::Null;
+    let why = async {
+        let mut watching = match q.radio {
+            false => None,
+            true => {
+                let source = audio_source(&api, &endpoint, receiver).await?;
+                let mut w = api.sounds.watch(&source);
+                w.says.mark_changed();
+                Some((source, w))
+            }
+        };
+        let info = recording_info(&api, &endpoint, receiver, &q).await;
+        let mut rec = Recording::start(&api.shelf, info)?;
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        let (mut n, mut heard) = (0u32, Instant::now());
+        let why = loop {
+            // Never ready without a radio.
+            let radio = async {
+                match &mut watching {
+                    None => std::future::pending().await,
+                    Some((_, w)) => tokio::select! {
+                        p = w.items.recv() => Ok(p),
+                        Ok(()) = w.says.changed() => {
+                            Err(w.says.borrow_and_update().to_string())
+                        }
+                    },
+                }
+            };
+            tokio::select! {
+                r = radio => match r {
+                    Ok(Ok(p)) => rec.radio(&p, Instant::now()),
+                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
+                    Ok(Err(broadcast::error::RecvError::Closed)) => {
+                        break "The radio's sound ended".into();
+                    }
+                    Err(says) => say(serde_json::json!({ "says": says })),
+                },
+                m = page.next() => {
+                    heard = Instant::now();
+                    match m {
+                        Some(Ok(Message::Binary(b))) => rec.microphone(&b, heard),
+                        Some(Ok(Message::Text(t))) if t.as_str() == "stop" => break String::new(),
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => break String::new(),
+                        Some(Ok(_)) => {}
+                    }
+                }
+                _ = tick.tick() => {
+                    if let Err(why) = rec.write(Instant::now()) {
+                        break why;
+                    }
+                    n += 1;
+                    if n % 2 == 0 {
+                        say(serde_json::json!(rec.progress()));
+                    }
+                    if rec.seconds() > recorder::LONGEST.as_secs_f64() {
+                        let hours = recorder::LONGEST.as_secs() / 3600;
+                        break format!("A recording ends after {hours} hours");
+                    }
+                    if heard.elapsed() > GONE {
+                        break String::new();
+                    }
+                    if n % 20 != 0 {
+                        continue;
+                    }
+                    let _ = tell.try_send(Message::Ping(Default::default()));
+                    let who = api.auth.who(token.as_deref());
+                    if who.is_none_or(|w| w.role < Role::Operator) {
+                        break "The login ended".into();
+                    }
+                    if let Some((source, _)) = &watching {
+                        let now = audio_source(&api, &endpoint, receiver).await;
+                        if now.as_ref() != Ok(source) {
+                            break "The radio's settings were changed".into();
+                        }
+                    }
+                }
+            }
+        };
+        if !rec.is_empty() {
+            done = rec.name().into();
+        }
+        Err::<(), String>(why)
+    }
+    .await
+    .unwrap_err();
+    if !done.is_null() {
+        api.hub.recordings();
+    }
+    let last = serde_json::json!({ "done": done, "why": why });
+    let _ = tell
+        .send_timeout(Message::Text(last.to_string().into()), SOON)
+        .await;
+    drop(tell);
+    let _ = tokio::time::timeout(SOON, sender).await;
+}
+
+/// For the last words to a page that may be gone.
+const SOON: Duration = Duration::from_secs(5);
+
+/// Work with files, away from everything that must not wait.
+async fn files<T: Send + 'static>(
+    api: &Api,
+    f: impl FnOnce(Shelf) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let shelf = api.shelf.clone();
+    let r = tokio::task::spawn_blocking(move || f(shelf)).await;
+    r.unwrap_or_else(|_| Err("The recordings can't be read".into()))
+}
+
+async fn recordings(State(api): State<Api>) -> Response {
+    match files(&api, |s| s.all()).await {
+        Ok(all) => {
+            let folder = api.shelf.dir().display().to_string();
+            Json(serde_json::json!({ "recordings": all, "folder": folder })).into_response()
+        }
+        Err(e) => outcome(Err(e)).into_response(),
+    }
+}
+
+/// A recording, or the part that a player asks for.
+async fn recording(
+    State(api): State<Api>,
+    Path(name): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    use std::io::{Read, Seek, SeekFrom};
+    const PART: u64 = 256 * 1024;
+    let Ok(path) = api.shelf.path(&name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let opened = tokio::task::spawn_blocking(move || {
+        let f = std::fs::File::open(path)?;
+        let size = f.metadata()?.len();
+        std::io::Result::Ok((f, size))
+    });
+    let Ok(Ok((mut file, size))) = opened.await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let asked = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let part = asked.map(|a| recorder::range(a, size));
+    let (from, to) = match part {
+        Some(None) => {
+            let all = [(header::CONTENT_RANGE, format!("bytes */{size}"))];
+            return (StatusCode::RANGE_NOT_SATISFIABLE, all).into_response();
+        }
+        Some(Some(p)) => p,
+        None => (0, size.saturating_sub(1)),
+    };
+    let length = if size == 0 { 0 } else { to - from + 1 };
+    if file.seek(SeekFrom::Start(from)).is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let parts = futures_util::stream::unfold((file, length), |(mut file, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let read = tokio::task::spawn_blocking(move || {
+            let mut b = vec![0; left.min(PART) as usize];
+            let r = file.read_exact(&mut b);
+            (file, r.map(|()| b))
+        });
+        let (file, b) = read.await.ok()?;
+        let left = b.as_ref().map_or(0, |b| left - b.len() as u64);
+        Some((b, (file, left)))
+    });
+    let head = [
+        (header::CONTENT_TYPE, "audio/wav".to_string()),
+        (header::ACCEPT_RANGES, "bytes".to_string()),
+        (header::CONTENT_LENGTH, length.to_string()),
+        (header::CACHE_CONTROL, "no-cache".to_string()),
+    ];
+    let body = axum::body::Body::from_stream(parts);
+    let mut r = (head, body).into_response();
+    if part.is_some() {
+        *r.status_mut() = StatusCode::PARTIAL_CONTENT;
+        if let Ok(v) = format!("bytes {from}-{to}/{size}").parse() {
+            r.headers_mut().insert(header::CONTENT_RANGE, v);
+        }
+    }
+    r
+}
+
+async fn import_recording(
+    State(api): State<Api>,
+    Path(name): Path<String>,
+    body: axum::body::Body,
+) -> impl IntoResponse {
+    let r = async {
+        let mut file = files(&api, move |s| s.import(&name)).await?;
+        let mut parts = body.into_data_stream();
+        while let Some(p) = parts.next().await {
+            let p = p.map_err(|_| "The file did not arrive completely")?;
+            let write = move || file.write(&p).map(|()| file);
+            let r = tokio::task::spawn_blocking(write).await;
+            file = r.map_err(|_| "The file can't be saved")??;
+        }
+        files(&api, move |_| file.keep()).await
+    }
+    .await;
+    if r.is_ok() {
+        api.hub.recordings();
+    }
+    outcome(r)
+}
+
+#[derive(serde::Deserialize)]
+struct NewName {
+    name: String,
+}
+
+async fn rename_recording(
+    State(api): State<Api>,
+    Path(name): Path<String>,
+    Json(new): Json<NewName>,
+) -> impl IntoResponse {
+    let r = files(&api, move |s| s.rename(&name, &new.name)).await;
+    if r.is_ok() {
+        api.hub.recordings();
+    }
+    outcome(r)
+}
+
+async fn delete_recording(State(api): State<Api>, Path(name): Path<String>) -> impl IntoResponse {
+    let r = files(&api, move |s| s.remove(&name)).await;
+    if r.is_ok() {
+        api.hub.recordings();
+    }
+    outcome(r.map(|()| "deleted".into()))
 }
 
 #[derive(serde::Deserialize)]

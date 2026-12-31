@@ -38,6 +38,7 @@ mod probe;
 mod pskreporter_client;
 mod qrz_client;
 mod qso_store;
+mod recorder;
 mod rigctld_client;
 mod rigctld_server;
 mod rotctld_client;

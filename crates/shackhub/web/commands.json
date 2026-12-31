@@ -486,6 +486,39 @@
 ]
 },
 {
+"key": "sound.play",
+"desc": "Transmit a recording, by its name; the same again stops it",
+"values": "text",
+"kinds": [
+"tci",
+"kenwood",
+"rigctld",
+"icom"
+]
+},
+{
+"key": "sound.playing",
+"desc": "The recording on air (read only)",
+"values": "text",
+"kinds": [
+"tci",
+"kenwood",
+"rigctld",
+"icom"
+]
+},
+{
+"key": "sound.level",
+"desc": "How loud recordings go out",
+"values": "-50..0 dB",
+"kinds": [
+"tci",
+"kenwood",
+"rigctld",
+"icom"
+]
+},
+{
 "key": "tx.stop",
 "desc": "Stop transmitting: CW, RTTY, FT8, tuning and PTT",
 "values": "true",
