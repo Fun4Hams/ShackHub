@@ -306,12 +306,13 @@ impl Demod {
                 .collect(),
             Kind::Fm | Kind::WideFm => self.swing(&near, RATE as f32, 5e3, 300e-6),
         };
-        if let Some(r) = &mut self.less_noise {
-            sound = r.push(&sound);
-        }
         // FM is always as loud as it was sent.
         if listen.kind != Kind::Fm {
             sound.iter_mut().for_each(|s| *s = self.loud.push(*s));
+        }
+        // After that, or an empty band would be made as loud as before.
+        if let Some(r) = &mut self.less_noise {
+            sound = r.push(&sound);
         }
         if listen.squelch > 0.0 {
             let gate = &mut self.squelch;

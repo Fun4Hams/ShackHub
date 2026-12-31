@@ -38,6 +38,7 @@ pub mod piece;
 pub mod profile_edit;
 pub mod pskreporter;
 pub mod qso;
+pub mod receiver_antenna;
 pub mod rigctl;
 pub mod rigctld_server;
 pub mod rotctl;

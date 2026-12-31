@@ -383,7 +383,8 @@ between the two (`SyncRule::following`), on while `radio.<stick>.follow` is. The
 skimmers get a piece of 240 kHz around the part of the band they need
 (`piece.rs`), as reading 2.4 MHz would take ten times the work.
 `demod.rs` makes the sound from it, one for listening and, always in USB with a steady level, one
-for FT8. `examples/rtl_stick.rs` is a stick to test with; its tuner is called Demo, which keeps
+for FT8. `noise.rs` has the squelch and the noise reduction, for listening only. An FT8 session of a stick
+that follows a radio transmits with that radio (`ears` in `ft8_qso.rs`). `examples/rtl_stick.rs` is a stick to test with; its tuner is called Demo, which keeps
 its stations from PSK Reporter.
 
 A `hackrf` endpoint uses the same client. `hackrf.rs` reads the device over USB (`nusb`) and speaks
@@ -710,6 +711,10 @@ feedback:
 
   The timeout only releases transmissions the bridge itself started, not
   one started with the radio's own PTT. *(Implemented.)*
+- Receivers on an antenna switch (`shackhub-core/src/receiver_antenna.rs`): they are off
+  their antenna while a radio transmits. The engine keeps a PTT, CW or RTTY text (`waiting_tx`) until the switch
+  has done it, and drops it when PTT is released or after 6 seconds. Prepared sound, such as FT8, waits in
+  `Players` (`mic.rs`), as the radio needs the sound before PTT.
 - Antenna switches (`shackhub-core/src/antenna_lock.rs`): the profile says which
   port of a switch belongs to which radio:
 

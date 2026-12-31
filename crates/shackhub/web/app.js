@@ -1267,6 +1267,31 @@ function stickRadios(current) {
   if (current && !all.includes(current)) all.unshift(current);
   return all.map((n) => [n, n]);
 }
+// The antennas a receiver can get: those of the switch it is on a port of.
+function receiverAntennas(name) {
+  const p = app.profile || {}, eps = p.endpoints || {};
+  const sw = Object.values(eps).find((e) => e.kind === "antenna_switch" && e.ports.includes(name));
+  if (sw) return sw.antennas.map((a, i) => [i + 1, a]);
+  const key = Object.values(p.antenna_ports || {}).find((x) => x.radio === name)?.key;
+  return key ? Array.from({ length: 8 }, (_, i) => [i + 1, `Antenna ${i + 1}`]) : null;
+}
+const ANTENNA_BANDS = ["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m", "2m", "70cm"];
+function receiverAntennaFields(name, c) {
+  const T = 'data-t="rtl_tcp hackrf"', all = name && receiverAntennas(name), by = c.antennas || {};
+  if (!all) return `<p class="note" ${T}><b>Antenna switch:</b> put this receiver on a port of an antenna switch (under Devices, or for an Antenna Genius under Settings → Antenna switches and PTT). Then you can choose its antenna for each band here, and ShackHub takes it off while a radio transmits.</p>`;
+  const row = (band, label, empty) => `<label>${label} <select name="rx_antenna" data-band="${band}">${opts([["", empty], [0, "no antenna"], ...all], by[band] ?? "")}</select></label>`;
+  const more = Object.keys(by).filter((b) => b !== "other" && !ANTENNA_BANDS.includes(b));
+  return `<fieldset ${T} class="rx-antennas"><legend>Antenna for each band</legend>
+      ${[...ANTENNA_BANDS, ...more].map((b) => row(b, b, "as other bands")).join("")}${row("other", "Other bands", "stay as it is")}
+      <label class="check"><input type="checkbox" name="rx_off" ${c.antenna_off_on_tx === false ? "" : "checked"}> Take it off the antenna while a radio transmits</label>
+      <p class="note">PTT from ShackHub then waits about half a second, until the switch has done it. PTT at the radio itself can't wait: wire the PTT input of the switch to the PTT output of the radio.</p>
+    </fieldset>`;
+}
+function receiverAntennasFromForm(f) {
+  if (!f.rx_off) return {};
+  const by = $$("[name=rx_antenna]", f).filter((s) => s.value !== "").map((s) => [s.dataset.band, Number(s.value)]);
+  return { antennas: by.length ? Object.fromEntries(by) : undefined, antenna_off_on_tx: f.rx_off.checked ? undefined : false };
+}
 const BAUDS = [4800, 9600, 19200, 38400, 57600, 115200];
 
 function slug(s) {
@@ -1525,6 +1550,7 @@ function openRadioForm(name, cfg) {
         <input name="stick_gain" type="number" min="0" max="60" step="0.1" value="${esc(c.gain_db ?? "")}" placeholder="automatic"></label>
       <label data-t="rtl_tcp hackrf">Frequency correction (ppm)
         <input name="stick_ppm" type="number" min="-300" max="300" step="any" value="${esc(c.ppm || "")}" placeholder="0"></label>
+      ${receiverAntennaFields(editing ? name : null, c)}
       <label data-t="logger">Listen on (UDP, comma separated; off: only send QSOs)
         <input name="listen" value="${esc([].concat(c.listen || ["0.0.0.0:12060", "0.0.0.0:12040"]).join(", "))}"></label>
       <label data-t="logger">My locator (for bearings, optional)
@@ -1611,9 +1637,9 @@ function openRadioForm(name, cfg) {
       <p class="note" data-t="icom">Radio menu (Set → Connectors → CI-V): the CI-V address and the baud rate must match; turn <b>CI-V Transceive</b> on so dial changes show at once. Over the network: a TCP bridge that passes CI-V bytes through (e.g. ser2net), not the Icom LAN/RS-BA1 protocol.</p>
       <p class="note" data-t="rigctld">Start Hamlib first, e.g. <code>rigctld -m &lt;model&gt; -r &lt;port&gt;</code>; it listens on port 4532.</p>
       <p class="note" data-t="rtl_tcp">Start <code>rtl_tcp</code> on the computer with the stick (it is part of the <b>rtl-sdr</b> package); it listens on port 1234. If that is another computer: <code>rtl_tcp -a 0.0.0.0</code>. ShackHub uses the stick only while a page shows its spectrum or a skimmer runs.</p>
-      <p class="note" data-t="rtl_tcp"><b>Protect the stick:</b> never connect it to the antenna of a transmitter without a switch that takes it off while transmitting. ShackHub can pause the picture, but it can't protect the stick.</p>
+      <p class="note" data-t="rtl_tcp"><b>Protect the stick:</b> never connect it to the antenna of a transmitter without a switch that takes it off while transmitting. ShackHub can work such a switch (see below), but only a switch that is wired to PTT is safe.</p>
       <p class="note" data-t="hackrf">Plug the HackRF into this computer, that is all. If it is on another one, start <code>shackhub hackrf --listen 0.0.0.0:1234</code> there and enter that address. ShackHub never transmits with it, and uses it only while a page shows its spectrum or a decoder runs.</p>
-      <p class="note" data-t="hackrf"><b>Protect the HackRF:</b> more than −5 dBm (0.3 mW) at its input destroys it. Never connect it to the antenna of a transmitter without a switch that takes it off while transmitting, and keep its antenna well away from the transmitting one. ShackHub can pause the picture, but it can't protect the HackRF.</p>
+      <p class="note" data-t="hackrf"><b>Protect the HackRF:</b> more than −5 dBm (0.3 mW) at its input destroys it. Never connect it to the antenna of a transmitter without a switch that takes it off while transmitting, and keep its antenna well away from the transmitting one. ShackHub can work such a switch (see below), but only a switch that is wired to PTT is safe.</p>
       <p class="note" data-t="rotctld">Start Hamlib first, e.g. <code>rotctld -m &lt;model&gt; -r &lt;port&gt;</code>; it listens on port 4533. Map a knob or the jog wheel to <code>rot.target.az</code>, buttons to <code>rot.stop</code> or <code>rot.park</code>, and show <code>rot.az</code> on a display.</p>
       <p class="note" data-t="antenna_genius">The Antenna Genius listens on port 9007. To switch antennas with the band, add a sync rule from the radio's <code>rx1.band</code> to this switch's <code>port.a.band</code> in the profile (see Commands → keys); the Antenna Genius then picks the antennas you set up for that band.</p>
       <p class="note" data-t="logger">In N1MM+: Config → Configure Ports… → Broadcast Data: tick Radio, Contacts and Lookup and add this computer's address with port 12060; for the rotor, run N1MM Rotor with this computer on port 12040. To turn the antenna to the station being logged, add a sync rule from this endpoint's <code>rotor.az</code> (or <code>entry.bearing</code>) to the rotator's <code>rot.target.az</code>.</p>
@@ -1717,8 +1743,8 @@ function antennaSwitchFields(name, cfg) {
       <label ${T}>User name (optional) <input name="as_user" value="${esc(c.username || "")}"></label>
       <label ${T}>Password (optional) <input name="as_password" type="password" autocomplete="new-password" value="${esc(c.password || "")}"></label>
       <div ${T} class="switch-sides">
-        <fieldset><legend>Transceivers</legend>
-          <label class="count">Number of transceivers <input name="as_count" type="number" min="1" max="16" value="${cfg ? c.ports.length : 4}"></label>
+        <fieldset><legend>Transceivers and receivers</legend>
+          <label class="count">Number of ports <input name="as_count" type="number" min="1" max="16" value="${cfg ? c.ports.length : 4}"></label>
           <div id="as-ports" data-values="${esc(JSON.stringify(cfg ? c.ports : switchRadios(name)))}"></div></fieldset>
         <fieldset><legend>Antennas</legend>
           <label class="count">Number of antennas <input name="as_ants" type="number" min="1" max="32" value="${c.antennas.length}"></label>
@@ -1739,7 +1765,8 @@ function antennaSwitchFields(name, cfg) {
 const switchRadios = (self) => Object.entries(app.profile?.endpoints || {}).filter(([n, e]) => n !== self && RADIO_KINDS.includes(e.kind)).map(([n]) => n);
 function antennaSwitchEvents(f) {
   const box = $("#as-ports", f), radios = switchRadios(null);
-  const choices = [...radios, ...Object.keys(app.profile?.selectors || {}).filter((s) => app.profile.selectors[s].every((x) => radios.includes(x))).map((s) => "$" + s)];
+  const receivers = Object.entries(app.profile?.endpoints || {}).filter(([, e]) => OWN_RECEIVERS.includes(e.kind)).map(([n]) => n);
+  const choices = [...radios, ...receivers, ...Object.keys(app.profile?.selectors || {}).filter((s) => app.profile.selectors[s].every((x) => radios.includes(x))).map((s) => "$" + s)];
   // One field for each port of a side. What was entered comes back when the
   // number goes down and up again.
   const side = (count, box, field) => {
@@ -1754,7 +1781,7 @@ function antennaSwitchEvents(f) {
   };
   side(f.as_count, box, (i, radio = "") => {
     const all = [...new Set([...choices, radio].filter(Boolean))].map((x) => [x, x]);
-    return `<select name="as_port" aria-label="Transceiver ${i + 1}">${opts([["", "other, not in ShackHub"], ...all], radio)}</select>`;
+    return `<select name="as_port" aria-label="Port ${i + 1}">${opts([["", "other, not in ShackHub"], ...all], radio)}</select>`;
   });
   side(f.as_ants, $("#as-antennas", f), (i, antenna) =>
     `<input name="as_antenna" required aria-label="Antenna ${i + 1}" value="${esc(antenna ?? `Antenna ${i + 1}`)}">`);
@@ -1835,12 +1862,12 @@ function endpointFromForm(f) {
       const hf = f.stick_hf.value, num = (n) => (val(n) === "" ? undefined : Number(val(n)));
       Object.assign(c, { address: val("address"), follow: f.stick_follow.value || undefined, sample_rate: Number(f.stick_rate.value),
         hf: hf === "tuner" ? hf : undefined, converter_hz: hf === "converter" ? Math.round(num("stick_converter") * 1e6) : undefined,
-        gain_db: num("stick_gain"), ppm: num("stick_ppm") || undefined });
+        gain_db: num("stick_gain"), ppm: num("stick_ppm") || undefined, ...receiverAntennasFromForm(f) });
       break;
     }
     case "hackrf":
       Object.assign(c, { address: val("hackrf_address") || undefined, follow: f.stick_follow.value || undefined, sample_rate: Number(f.hackrf_rate.value),
-        gain_db: val("hackrf_gain") === "" ? undefined : Number(val("hackrf_gain")), ppm: Number(val("stick_ppm")) || undefined });
+        gain_db: val("hackrf_gain") === "" ? undefined : Number(val("hackrf_gain")), ppm: Number(val("stick_ppm")) || undefined, ...receiverAntennasFromForm(f) });
       break;
     case "antenna_genius": c.address = val("address"); break;
     case "antenna_switch": {
@@ -2384,7 +2411,8 @@ function drawPorts() {
   const p = app.profile || {}, eps = p.endpoints || {}, body = $("#ports-body");
   const own = Object.entries(p.antenna_ports || {});
   const radios = Object.keys(eps).filter((n) => RADIO_KINDS.includes(eps[n].kind));
-  const choices = [...radios, ...Object.keys(p.selectors || {}).filter((s) => p.selectors[s].every((x) => radios.includes(x))).map((s) => "$" + s)];
+  const receivers = Object.keys(eps).filter((n) => OWN_RECEIVERS.includes(eps[n].kind));
+  const choices = [...radios, ...receivers, ...Object.keys(p.selectors || {}).filter((s) => p.selectors[s].every((x) => radios.includes(x))).map((s) => "$" + s)];
   const genius = Object.keys(eps).filter((n) => eps[n].kind === "antenna_genius")
     .flatMap((g) => ["a", "b"].map((x) => [`radio.${g}.port.${x}.ant`, `Antenna Genius ${g}, port ${x.toUpperCase()}`]));
   const line = (name, r, buttons) => `<div class="dev"><span class="dot up"></span><div><b>${esc(name)}</b> <span class="muted">${esc(r.radio)} · <code>${esc(r.key)}</code>${r.shows ? ` · reports on <code>${esc(r.shows)}</code>` : ""}</span></div><div class="dev-actions">${buttons}</div></div>`;

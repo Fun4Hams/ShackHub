@@ -929,6 +929,13 @@ pub enum Endpoint {
         /// the key `follow` is on. It pauses while that radio transmits.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         follow: Option<String>,
+        /// The antenna for each band, as a number on the antenna switch whose
+        /// port it is on. `other` is for all other bands.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        antennas: BTreeMap<String, u32>,
+        /// Take it off the antenna switch while a radio transmits.
+        #[serde(default = "default_true", skip_serializing_if = "Clone::clone")]
+        antenna_off_on_tx: bool,
     },
     /// A HackRF One, which receives many bands at once. ShackHub never
     /// transmits with it. The keys are those of `rtl_tcp`.
@@ -952,6 +959,13 @@ pub enum Endpoint {
         /// The radio it goes along with, as for `rtl_tcp`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         follow: Option<String>,
+        /// The antenna for each band, as a number on the antenna switch whose
+        /// port it is on. `other` is for all other bands.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        antennas: BTreeMap<String, u32>,
+        /// Take it off the antenna switch while a radio transmits.
+        #[serde(default = "default_true", skip_serializing_if = "Clone::clone")]
+        antenna_off_on_tx: bool,
     },
     Mqtt {
         /// `mqtt://host:1883`
@@ -1269,6 +1283,8 @@ pub struct Receiver<'a> {
     pub stick: crate::rtl_tcp::Stick,
     pub gain_db: Option<f64>,
     pub follow: Option<&'a str>,
+    pub antennas: &'a BTreeMap<String, u32>,
+    pub antenna_off_on_tx: bool,
 }
 
 impl Endpoint {
@@ -1283,6 +1299,8 @@ impl Endpoint {
                 hf,
                 converter_hz,
                 follow,
+                antennas,
+                antenna_off_on_tx,
             } => Receiver {
                 address: Some(address),
                 stick: Stick {
@@ -1294,6 +1312,8 @@ impl Endpoint {
                 },
                 gain_db: *gain_db,
                 follow: follow.as_deref(),
+                antennas,
+                antenna_off_on_tx: *antenna_off_on_tx,
             },
             Endpoint::Hackrf {
                 address,
@@ -1302,6 +1322,8 @@ impl Endpoint {
                 ppm,
                 converter_hz,
                 follow,
+                antennas,
+                antenna_off_on_tx,
             } => Receiver {
                 address: address.as_deref(),
                 stick: Stick {
@@ -1313,6 +1335,8 @@ impl Endpoint {
                 },
                 gain_db: *gain_db,
                 follow: follow.as_deref(),
+                antennas,
+                antenna_off_on_tx: *antenna_off_on_tx,
             },
             _ => return None,
         })
@@ -2190,6 +2214,13 @@ impl Profile {
                     errors.push(format!(
                         "endpoint {name}: converter_hz must be 0..1700000000"
                     ));
+                }
+                for band in r.antennas.keys() {
+                    if band != "other" && !crate::engine::is_band(band) {
+                        errors.push(format!(
+                            "endpoint {name}: antennas: there is no band '{band}'"
+                        ));
+                    }
                 }
                 if let Some(f) = r.follow {
                     let radio = matches!(
