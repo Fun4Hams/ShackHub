@@ -887,6 +887,11 @@ const panels = (() => {
         heard.append(m, t);
       }
     }
+    heard.addEventListener("contextmenu", (ev) => {
+      if (!ev.target.spot || editor) return;
+      ev.preventDefault();
+      lookUp(ev.target.spot.call, rx()?.[1] ?? "", ev.target);
+    });
     const fits = (cv, w, h) => { if (cv.width === w && cv.height === h) return false; cv.width = w; cv.height = h; return true; };
     function row(data) {
       const [a, b, lo, hi] = new Float64Array(data, 0, 4), bins = new Uint8Array(data, 32), n = bins.length;
@@ -1541,7 +1546,7 @@ const panels = (() => {
       send.classList.toggle("on", !!q?.active || onAir());
       now.replaceChildren(...(q?.qsos || []).map((x) => {
         const row = el("div", q.sending.includes(x.text) ? "on" : ""), drop = btn("×", "Give up this station", () => tell({ t: "drop", call: x.call }));
-        row.append(el("span", "", `${q.sending.includes(x.text) ? "Sending" : "Next"} · ${Math.round(x.hz)} Hz · ${Math.min(x.tries + 1, x.of)} of ${x.of}`), el("b", "", x.text));
+        row.append(el("span", "", `${q.sending.includes(x.text) ? "Sending" : "Next"} · ${Math.round(x.hz)} Hz · ${Math.min(x.tries + 1, x.of)} of ${x.of}`), el("b", "", x.text), whoButton(x.call, who));
         if (can) row.append(drop);
         return row;
       }));
@@ -1552,7 +1557,7 @@ const panels = (() => {
       }
       logs.replaceChildren(...(q?.done || []).map((x) => {
         const row = el("div"), n = (v) => (v < 0 ? "−" : "+") + String(Math.abs(v)).padStart(2, "0");
-        row.append(el("b", "", x.call), el("span", x.why ? "bad" : "", [x.grid, x.locators ? "locators exchanged" : `sent ${n(x.sent)}, received ${n(x.rcvd)}`, x.busy ? "logging…" : x.why ? `not logged: ${x.why}` : "not logged yet"].filter(Boolean).join(" · ")));
+        row.append(el("b", "", x.call), whoButton(x.call, who), el("span", x.why ? "bad" : "", [x.grid, x.locators ? "locators exchanged" : `sent ${n(x.sent)}, received ${n(x.rcvd)}`, x.busy ? "logging…" : x.why ? `not logged: ${x.why}` : "not logged yet"].filter(Boolean).join(" · ")));
         if (can && !x.busy) row.append(
           btn("Log", "Log this QSO", () => tell({ t: "log", id: x.id, to: logTargets(sender() ?? "") })),
           btn("×", "Do not log it", () => tell({ t: "forget", id: x.id })));
@@ -1642,7 +1647,9 @@ const panels = (() => {
       });
       const where = to.map((t) => t.endpoint).join(", ");
       says.textContent = where ? `Goes to ${where}` : "No logbook is set up for this radio, see Devices";
-      box.append(el("h2", "", `Log QSO with ${x.call}`), el("p", "", `${(x.freq / 1e6).toFixed(6)} MHz · ${x.mode.toUpperCase()} · ${utc(x.began)} to ${utc(x.ended)} UTC`), form, says, foot);
+      const title = el("h2", "", `Log QSO with ${x.call} `);
+      title.append(whoButton(x.call, who));
+      box.append(title, el("p", "", `${(x.freq / 1e6).toFixed(6)} MHz · ${x.mode.toUpperCase()} · ${utc(x.began)} to ${utc(x.ended)} UTC`), form, says, foot);
       ft8Ask = {
         x,
         show(now) {
@@ -1740,6 +1747,7 @@ const panels = (() => {
     const two = (n) => String(n).padStart(2, "0");
     const time = (ms) => { const t = new Date(ms); return [t.getUTCHours(), t.getUTCMinutes(), t.getUTCSeconds()].map(two).join(":"); };
 
+    const who = () => sender() ?? rx()?.[1] ?? "";
     function line(r) {
       const mine = app.profile?.station?.call, seen = r.cq && ft8Worked.get(`${r.call} ${state("band") ?? ""} ${kept.mode}`);
       if (r.over) {
@@ -1762,6 +1770,7 @@ const panels = (() => {
         tell({ t: "answer", text: r.text, snr: r.snr, start: r.start });
       });
       d.append(el("span", "t", time(r.start)), el("span", "", (r.snr > 0 ? "+" : "") + r.snr), el("span", "dt", (Math.round(r.dt * 10) / 10 || 0).toFixed(1)), el("span", "", Math.round(r.hz)), text);
+      if (r.call && r.call !== mine) d.append(whoButton(r.call, who));
       return d;
     }
     // Follows the latest, unless you have scrolled back to read.
@@ -1934,6 +1943,7 @@ const panels = (() => {
         text.append(last);
         d.append(el("span", "", (s.hz / 1000).toFixed(2)), el("b", s.call ? "" : "none", s.call || "no call"), ...(rtty ? [] : [el("span", "", `${s.wpm}`)]), el("span", "", `${s.snr}`), text);
         if (how) d.append(el("em", "", how));
+        if (s.call && !mine(s)) d.children[1].append(whoButton(s.call, () => rx()?.[1] ?? ""));
         if (mine(s)) d.classList.add("mine"); else d.addEventListener("click", () => tune(s));
         return d;
       }));
@@ -2086,7 +2096,9 @@ const panels = (() => {
     nr.title = "The exchange you send in a contest, {nr} in a message. A number goes up with each logged QSO";
     nr.value = contest.sent;
     nr.addEventListener("change", async () => { const no = await contestSet({ sent: nr.value.trim().toUpperCase() }); if (no) tell(no, true); });
-    row.append(callBox, rstBox, nrBox, ...(rtty ? [] : [wpmBox]), log, stop);
+    const ask = el("button", "", "Look up");
+    Object.assign(ask, { type: "button", title: "Who is this station?" });
+    row.append(callBox, ask, rstBox, nrBox, ...(rtty ? [] : [wpmBox]), log, stop);
     line.append(textBox, send);
     const past = el("div", "cw-past");
     past.setAttribute("aria-label", "Sent before");
@@ -2226,6 +2238,7 @@ const panels = (() => {
     if (rtty) tools.after(heard.level, heard.setup);
     const why = (r) => (r?.status === 403 ? "Your account may not transmit" : r?.data?.message || "No answer from ShackHub");
     const his = () => call.value.trim().toUpperCase();
+    ask.addEventListener("click", () => { if (editor) return; if (his()) return lookUp(his(), radio(), ask); tell("Type a callsign first", true); call.focus(); });
 
     // What was sent, the latest first, each text once. Kept in this browser.
     const PAST = "shackhub.cw." + key;
@@ -3120,6 +3133,103 @@ const panels = (() => {
     return { el: e, show: draw, watches: (k) => k.startsWith("var.") || k.endsWith(".rx1.vfo.a.freq"), again: draw };
   }
   // The same from the QSO form.
+  // ------------------------------------------------------- who is that?
+  // The page of a station abroad or portable is the one of its own callsign.
+  const homeCall = (call) => {
+    const parts = call.split("/"), own = parts.filter((p) => /\d[A-Z]+$/.test(p));
+    return (own.length ? own : parts).reduce((a, b) => (b.length > a.length ? b : a));
+  };
+  // The middle of a locator, as [latitude, longitude].
+  function gridPlace(grid) {
+    const m = /^([A-R])([A-R])(\d)(\d)(?:([A-X])([A-X]))?/.exec(String(grid ?? "").toUpperCase());
+    if (!m) return null;
+    const n = (c, from) => c.charCodeAt(0) - from.charCodeAt(0);
+    const lon = n(m[1], "A") * 20 + +m[3] * 2 - 180 + (m[5] ? (n(m[5], "A") + 0.5) / 12 : 1);
+    const lat = n(m[2], "A") * 10 + +m[4] - 90 + (m[6] ? (n(m[6], "A") + 0.5) / 24 : 0.5);
+    return [lat, lon];
+  }
+  // "1234 km, 87°", the short way.
+  function wayTo(grid) {
+    const a = gridPlace(app.profile?.station?.grid), b = gridPlace(grid), r = Math.PI / 180;
+    if (!a || !b) return "";
+    const [f, g, l] = [a[0] * r, b[0] * r, (b[1] - a[1]) * r];
+    const h = Math.sin((g - f) / 2) ** 2 + Math.cos(f) * Math.cos(g) * Math.sin(l / 2) ** 2, km = Math.round(2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h))));
+    const at = Math.round(Math.atan2(Math.sin(l) * Math.cos(g), Math.cos(f) * Math.sin(g) - Math.sin(f) * Math.cos(g) * Math.cos(l)) / r + 360) % 360;
+    return km ? `${km} km, ${at}°` : "";
+  }
+  // A card about a station, with links to its pages. It leaves the rest of the
+  // page usable, above all what stops the transmitter. It does not close by a
+  // click beside it: that click could call a station.
+  let whoCard = null;
+  function lookUp(call, radio, from) {
+    whoCard?.close();
+    const box = el("dialog", "who-card"), about = el("p", "", ""), more = el("p", "muted", ""), links = el("div", "who-links"), close = el("button", "", "×");
+    Object.assign(close, { type: "button", title: "Close" });
+    close.setAttribute("aria-label", "Close");
+    const top = el("div", "who-top"), home = encodeURIComponent(homeCall(call));
+    top.append(el("b", "", call), close);
+    const place = logPlace(radio), url = app.profile?.endpoints?.[place?.endpoint]?.url;
+    for (const [name, to] of [["QRZ.com", "https://www.qrz.com/db/" + home], ["HamQTH", "https://www.hamqth.com/" + home],
+      ...(/^https?:\/\//.test(url ?? "") ? [["Wavelog", wavelogPage(url) + "qso/log_qso?callsign=" + encodeURIComponent(call)]] : [])]) {
+      const a = el("a", "button", name);
+      Object.assign(a, { href: to, target: "_blank", rel: "noopener noreferrer" });
+      links.append(a);
+    }
+    box.append(top, about, more, links);
+    const had = document.activeElement, away = (ev) => { if (ev.key === "Escape") box.close(); };
+    // Over a dialog that blocks the page only what is in it can be used.
+    (from?.closest("dialog") ?? document.body).append(box);
+    box.show();
+    had?.focus?.({ preventScroll: true });
+    const r = from?.getBoundingClientRect() ?? { left: 0, bottom: 0, top: 0 }, fit = (v, size, room) => Math.max(8, Math.min(v, room - size - 8)) + "px";
+    const put = () => {
+      const below = r.bottom + 6 + box.offsetHeight < innerHeight;
+      box.style.left = fit(r.left, box.offsetWidth, innerWidth);
+      box.style.top = fit(below ? r.bottom + 6 : r.top - 6 - box.offsetHeight, box.offsetHeight, innerHeight);
+    };
+    put();
+    whoCard = box;
+    document.addEventListener("keydown", away);
+    addEventListener("resize", put);
+    close.addEventListener("click", () => box.close());
+    box.addEventListener("close", () => { document.removeEventListener("keydown", away); removeEventListener("resize", put); if (whoCard === box) whoCard = null; box.remove(); });
+    // What Wavelog and QRZ.com know, as far as they are set up.
+    (async () => {
+      const band = String(app.state.get(`radio.${radio}.rx1.band`) ?? ""), found = {};
+      const ask = async (to) => (await api("GET", to).catch(() => null)) ?? { data: { message: "No answer from ShackHub" } };
+      let bad = "";
+      const say = (wait) => {
+        const away = call.includes("/") ? "" : wayTo(found.grid);
+        about.textContent = [found.name, found.country, found.grid].filter(Boolean).join(" · ") || (wait ? "Looking…" : "");
+        more.textContent = [away, found.worked, bad].filter(Boolean).join(" · ");
+        for (const p of [about, more]) p.classList.toggle("hidden", !p.textContent);
+        put();
+      };
+      say(place || app.profile?.qrz);
+      if (place) {
+        const q = new URLSearchParams({ account: place.account, radio, mode: "", call, callbook: true });
+        const a = await ask(`/api/qsos/${encodeURIComponent(place.endpoint)}/lookup?${q}`), k = a.data;
+        if (a.ok) Object.assign(found, { name: k.name, grid: k.grid, country: k.country && country(k.country),
+          worked: k.worked_band ? `worked on ${band}` : k.worked ? `worked before, new on ${band || "this band"}` : "not worked yet" });
+        else bad = k?.message ?? "";
+      }
+      if (app.profile?.qrz && !(found.name && found.grid)) {
+        const a = await ask("/api/callbook?call=" + encodeURIComponent(call));
+        if (a.ok) for (const k of ["name", "grid", "country"]) found[k] ||= a.data[k];
+        else bad = [bad, a.data?.message].filter(Boolean).join(" · ");
+      }
+      if (box.isConnected) say(false);
+    })();
+  }
+  // Beside a callsign in a list, where a click on the line does something else.
+  function whoButton(call, radio) {
+    const b = el("button", "who-ask", "i");
+    Object.assign(b, { type: "button", title: `Who is ${call}?` });
+    b.setAttribute("aria-label", b.title);
+    b.addEventListener("click", (ev) => { ev.stopPropagation(); if (!editor) lookUp(call, radio(), b); });
+    return b;
+  }
+
   function spotDialog(call, radio) {
     const box = el("dialog", "voice qsos"), close = el("button", "", "Close"), form = spotForm({ call }, () => radio, true);
     close.type = "button";
@@ -3179,6 +3289,7 @@ const panels = (() => {
       if (r?.ok) keepPlaces(n, r.data);
     }
   }
+  const wavelogPage = (url) => url.trim().replace(/\/+$/, "").replace(/\/index\.php$/, "") + "/index.php/";
   // GERMANY, from Wavelog, as it is written.
   const country = (t) => t.toLowerCase().replace(/(^|[\s(\-.])(?!(?:of|and|the)\b)\p{L}/gu, (m) => m.toUpperCase());
   // The contest and its number. ShackHub keeps them, the same for every page,
@@ -3284,6 +3395,9 @@ const panels = (() => {
     spot.title = "Send this station to a DX cluster";
     spot.disabled = !ctx.enabled;
     spot.addEventListener("click", () => { if (!editor) spotDialog(call() || d.last || "", radio()); });
+    const ask = el("button", "", "Look up");
+    Object.assign(ask, { type: "button", title: "Who is this station?" });
+    ask.addEventListener("click", () => { const who = call() || d.last; if (editor) return; if (who) return lookUp(who, radio(), ask); tell("Type a callsign first", true); fields.call.focus(); });
     const compete = el("button", "", "Contest");
     Object.assign(compete, { type: "button", disabled: !ctx.enabled, title: "Fields for a contest: its name and the exchange" });
     compete.addEventListener("click", () => { if (!editor) contestHere({ on: !contest.on }); });
@@ -3295,7 +3409,7 @@ const panels = (() => {
       counts.checked = contest.count;
       for (const [k, v] of [["contest", contest.name], ["exch_sent", contest.sent]]) if (document.activeElement !== fields[k] && !(d.id && k === "exch_sent")) fields[k].value = v;
     }
-    foot.append(send, clear, spot, compete, open, late);
+    foot.append(send, clear, ask, spot, compete, open, late);
     head.append(el("span", "pc-label", c.label ?? id), now);
     e.append(head, rows, says, foot);
     const tell = (text, bad = false) => { says.textContent = says.title = text; says.classList.toggle("bad", bad); };
@@ -3398,7 +3512,7 @@ const panels = (() => {
       const url = app.profile?.endpoints?.[target()?.endpoint ?? logs()[0]?.[0]]?.url;
       open.classList.toggle("hidden", !/^https?:\/\//.test(url ?? ""));
       if (!url) return;
-      const base = url.trim().replace(/\/+$/, "").replace(/\/index\.php$/, "") + "/index.php/";
+      const base = wavelogPage(url);
       open.href = base + (call() ? "qso/log_qso?callsign=" + encodeURIComponent(call()) : "qso?manual=0");
     }
     let asked = 0, timer = 0;

@@ -609,6 +609,13 @@ reports; ShackHub adds frequency, band, mode, power and the time in UTC.
 - **Open Wavelog** opens Wavelog's own entry page in a new tab with the call
   filled in.
 
+**Who is that station?** The button **Look up** in **Log QSO**, **CW** and **RTTY**, and the small
+**i** beside each callsign in the FT8 list and in the skimmers, open a card with links to the
+station's page at QRZ.com and HamQTH, and to your Wavelog. The links need no login in ShackHub. If
+Wavelog or a login for QRZ.com is set up, the card also shows name, country, locator, distance and
+direction, and Wavelog adds whether you worked the station before. For a callsign in the spectrum, use the right mouse button,
+or keep your finger on it. A plain click in the lists stays as it was: it tunes the radio or answers the station.
+
 ShackHub can also ask QRZ.com itself, for what Wavelog does not know or when you
 log without Wavelog. Enter your login under **Settings → QRZ.com**, or as
 `qrz: { username: DL1ABC, password: "…" }` in the profile. QRZ.com gives most
