@@ -121,10 +121,18 @@ impl PanelClients {
         }
         let release = input == PanelInput::Press(false);
         engine.take_refusal(); // of somebody else
+        let waited: Vec<String> = engine.waiting_tx().map(String::from).collect();
         let (new, refused) =
             engine.with_tx_right(tx, |e| e.handle_panel(panel, control, input, now));
         let refused = refused && !release;
         self.note(client, &new, now);
+        // It goes on a moment later, and off with the page all the same.
+        if let Some(c) = self.clients.get_mut(&client) {
+            let begun = engine
+                .waiting_tx()
+                .filter(|k| !waited.iter().any(|w| w == k));
+            c.keyed.extend(begun.map(|k| (k.to_string(), now)));
+        }
         fx.extend(new);
         let r = if refused {
             Err("this account may not transmit".into())
@@ -184,7 +192,9 @@ impl PanelClients {
         for (id, c) in &mut self.clients {
             // Released by someone else: no longer this page's business.
             c.keyed.retain(|k, since| {
-                now - *since < KEYED_GRACE_MS || engine.state().get(k).is_some_and(Value::as_bool)
+                now - *since < KEYED_GRACE_MS
+                    || engine.waiting_tx().any(|w| w == k)
+                    || engine.state().get(k).is_some_and(Value::as_bool)
             });
             if (!c.held.is_empty() || !c.keyed.is_empty()) && now - c.seen > SILENCE_MS {
                 silent.push(*id);
@@ -607,6 +617,28 @@ feedback:
         );
         assert_eq!(sets(&p.gone(&mut e, 1, 100.0)), [ptt("sdr", false)]);
         assert!(p.gone(&mut e, 1, 101.0).is_empty());
+    }
+
+    #[test]
+    fn ptt_that_waits_does_not_go_on_after_the_page_went_away() {
+        let more = r#"
+  stick: { kind: rtl_tcp, address: "x:1" }
+  sw: { kind: antenna_switch, url: "http://x", antennas: [A], ports: [stick], set: "/{antenna}" }
+selectors:"#;
+        let y = PROFILE.replacen("\nselectors:", more, 1);
+        let mut e = Engine::new(Profile::from_yaml(&y).unwrap());
+        e.seed_state("var.shift", Value::Bool(true));
+        e.handle_state("radio.sw.port.1.at", Value::Number(1.0), 0.0);
+        let mut p = PanelClients::default();
+        for control in ["ptt", "tune"] {
+            let off = [("radio.sw.port.1.ant".to_string(), Value::Number(0.0))];
+            let first = control == "ptt";
+            let fx = press(&mut p, &mut e, 1, ALL, control, true, 0.0).0;
+            assert_eq!(fx, if first { &off[..] } else { &[] });
+            assert_eq!(e.waiting_tx().count(), 1);
+            p.gone(&mut e, 1, 100.0);
+            assert_eq!(e.waiting_tx().count(), 0, "{control}");
+        }
     }
 
     #[test]

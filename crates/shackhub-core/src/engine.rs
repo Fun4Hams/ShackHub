@@ -23,6 +23,7 @@ use crate::expr::{
 };
 use crate::ft8_bands;
 use crate::midi::MidiMessage;
+use crate::receiver_antenna::{self, ReceiverAntennas};
 use crate::rtty;
 use crate::state::{StateStore, Value};
 use crate::streamdeck;
@@ -174,6 +175,13 @@ pub struct Engine {
     late_filters: HashMap<String, (String, f64)>,
     /// Keeps transmitters and antenna switches apart.
     antennas: Lock,
+    receivers: ReceiverAntennas,
+    /// Setting the key of a receiver's port for `receivers`.
+    receiver_moves: bool,
+    /// Transmissions that wait until the receivers are off their antennas.
+    waiting_tx: Vec<WaitingTx>,
+    /// The last key set waits.
+    waits: bool,
     /// Why the last key was not set, for whoever asked.
     refusal: Option<String>,
 }
@@ -270,6 +278,10 @@ pub fn band_of(hz: f64) -> &'static str {
     band(hz).map_or("", |b| b.2)
 }
 
+pub fn is_band(name: &str) -> bool {
+    BANDS.iter().any(|b| b.2 == name)
+}
+
 /// From where to where that band goes, in Hz.
 pub fn band_edges(hz: f64) -> Option<(f64, f64)> {
     band(hz).map(|b| (b.0, b.1))
@@ -295,6 +307,21 @@ const RELEASE_AGAIN_MS: f64 = 700.0;
 const RELEASE_WATCH_MS: f64 = 60_000.0;
 /// Reports this soon after a release may still be from before it.
 const RELEASE_SETTLE_MS: f64 = 300.0;
+
+#[derive(Debug, Clone)]
+enum What {
+    /// The key itself goes on.
+    Key,
+    Text(String),
+}
+
+/// A transmission that waits for `ReceiverAntennas`.
+#[derive(Debug, Clone)]
+struct WaitingTx {
+    key: String,
+    what: What,
+    since: f64,
+}
 
 /// A transmit key that was switched off, until the radio confirms it.
 #[derive(Debug, Clone, Copy)]
@@ -325,6 +352,7 @@ fn is_drive_key(key: &str) -> bool {
 impl Engine {
     pub fn new(profile: Profile) -> Self {
         let antennas = Lock::new(&profile);
+        let receivers = ReceiverAntennas::new(&profile);
         let rt = profile
             .mappings
             .iter()
@@ -426,6 +454,10 @@ impl Engine {
             keyed_since: HashMap::new(),
             released: HashMap::new(),
             cw_until: HashMap::new(),
+            receivers,
+            receiver_moves: false,
+            waiting_tx: Vec::new(),
+            waits: false,
             cw_on_air: HashSet::new(),
             tx_allowed: true,
             tx_refused: false,
@@ -1031,6 +1063,7 @@ impl Engine {
         self.tick_released(now, &mut fx);
         self.tick_cw(now, &mut fx);
         self.tick_antennas(now, &mut fx);
+        self.tick_receivers(now, &mut fx);
         self.tick_bridges(now, &mut fx);
         self.set_late_filters(now, &mut fx);
         self.widen_for_ft8(now, &mut fx);
@@ -1155,6 +1188,68 @@ impl Engine {
             }
         }
         self.show_locks(now, fx);
+    }
+
+    /// Another antenna for a receiver, and transmissions that waited for it.
+    fn tick_receivers(&mut self, now: f64, fx: &mut Vec<Effect>) {
+        let on_air = self.state.iter().any(|(k, v)| is_tx_key(k) && v.as_bool());
+        let sets = self.receivers.tick(now, on_air, &self.state);
+        self.move_receivers(sets, now, fx);
+        let Some(first) = self.waiting_tx.first() else {
+            return;
+        };
+        let still = self.receivers.in_danger(now, &self.state, &self.antennas);
+        if let Some(receiver) = still {
+            if now - first.since >= receiver_antenna::WAIT_MS {
+                fx.push(Effect::Log(format!(
+                    "safety: {} refused: the antenna switch does not take {receiver} off its antenna",
+                    first.key
+                )));
+                self.waiting_tx.clear();
+                self.receivers.calm(now);
+            }
+            return;
+        }
+        for w in std::mem::take(&mut self.waiting_tx) {
+            let (allowed, untouched) = (self.tx_allowed, self.tx_untouched);
+            (self.tx_allowed, self.tx_untouched) = (true, false);
+            match &w.what {
+                What::Key => self.set_key(&w.key, Value::Bool(true), now, fx),
+                What::Text(text) => {
+                    let radio = keyed_radio(&w.key).unwrap_or_default().to_string();
+                    let cw = w.key.ends_with(".cw");
+                    self.send_text(&radio, if cw { "CW" } else { "RTTY" }, text, now, fx);
+                }
+            }
+            (self.tx_allowed, self.tx_untouched) = (allowed, untouched);
+        }
+    }
+
+    fn move_receivers(&mut self, sets: Vec<(String, Value)>, now: f64, fx: &mut Vec<Effect>) {
+        for (key, value) in sets {
+            self.receiver_moves = true;
+            self.set_key(&key, value, now, fx);
+            self.receiver_moves = false;
+        }
+    }
+
+    /// The transmit keys that go on as soon as the receivers are off.
+    pub fn waiting_tx(&self) -> impl Iterator<Item = &str> {
+        self.waiting_tx.iter().map(|w| w.key.as_str())
+    }
+
+    /// Whether this transmit key has just begun to wait. It does so no more:
+    /// the caller asks again, until `receiver_in_danger` has gone.
+    pub fn take_waiting(&mut self, key: &str) -> bool {
+        let n = self.waiting_tx.len();
+        self.waiting_tx.retain(|w| w.key != key);
+        self.waiting_tx.len() < n
+    }
+
+    /// The receiver that is still on an antenna, so that no radio may
+    /// transmit yet.
+    pub fn receiver_in_danger(&self, now: f64) -> Option<&str> {
+        self.receivers.in_danger(now, &self.state, &self.antennas)
     }
 
     /// The switch moved, on our command or at the box itself.
@@ -1771,7 +1866,27 @@ impl Engine {
                 self.refusal = Some(why);
                 return;
             }
+            let transmits = self.radio_transmits(radio);
+            if !transmits && self.receiver_in_danger(now).is_some() {
+                let sets = self.receivers.leave(now, &self.state);
+                self.move_receivers(sets, now, fx);
+                if !self.waiting_tx().any(|k| k == key) {
+                    self.waiting_tx.push(WaitingTx {
+                        key: key.to_string(),
+                        what: What::Key,
+                        since: now,
+                    });
+                }
+                self.waits = true;
+                return;
+            }
         } else {
+            if !self.receiver_moves {
+                if let Err(why) = self.receivers.chosen(key, &value) {
+                    self.refusal = Some(why);
+                    return;
+                }
+            }
             let later = self.sync_depth > 0;
             match self.antennas.may_switch(key, later, now, &self.state) {
                 Verdict::Go => {}
@@ -1791,6 +1906,20 @@ impl Engine {
                     return;
                 }
             }
+        }
+        if is_tx_key(key) && !value.as_bool() && !self.waiting_tx.is_empty() {
+            let radio = keyed_radio(key);
+            self.waiting_tx.retain(|w| {
+                // PTT off stops everything.
+                w.key != key && !(key.ends_with(".ptt") && keyed_radio(&w.key) == radio)
+            });
+            if self.waiting_tx.is_empty() {
+                self.receivers.calm(now);
+            }
+        }
+        if !self.receiver_moves {
+            let sets = self.receivers.make_room(key, &value, &self.state);
+            self.move_receivers(sets, now, fx);
         }
         if is_tx_key(key) {
             if value.as_bool() {
@@ -2049,6 +2178,7 @@ impl Engine {
             return Err(format!("{name} transmits already"));
         }
         let mut keyed = Vec::new();
+        self.waits = false;
         self.set_key(
             &format!("{radio}.tx.ptt"),
             Value::Bool(true),
@@ -2058,6 +2188,11 @@ impl Engine {
         if let Some(why) = self.refusal.take() {
             fx.append(&mut keyed);
             return Err(why);
+        }
+        if std::mem::take(&mut self.waits) {
+            fx.append(&mut keyed);
+            self.text_waits(&format!("{radio}.tx.ptt"), text, now);
+            return Ok(());
         }
         // The radio has to know about the sound before PTT.
         fx.push(Effect::Set {
@@ -2106,9 +2241,14 @@ impl Engine {
         let wpm = get(speed).and_then(Value::as_f64).filter(|n| *n > 0.0);
         let long = cw_keyer::duration_ms(&text, wpm.unwrap_or(12.0));
         // The same checks as for PTT.
+        self.waits = false;
         self.set_key(&on, Value::Bool(true), now, fx);
         if let Some(why) = self.refusal.take() {
             return Err(why);
+        }
+        if std::mem::take(&mut self.waits) {
+            self.text_waits(&on, text, now);
+            return Ok(());
         }
         self.released.remove(&format!("{radio}.tx.ptt"));
         if !sending {
@@ -2131,6 +2271,20 @@ impl Engine {
             value: Value::Text(text),
         });
         Ok(())
+    }
+
+    /// The key waits for the receivers: it brings this text then.
+    fn text_waits(&mut self, key: &str, text: String, now: f64) {
+        let what = What::Text(text);
+        let mut mine = self.waiting_tx.iter_mut().filter(|w| w.key == key);
+        match mine.find(|w| matches!(w.what, What::Key)) {
+            Some(w) => w.what = what,
+            None => self.waiting_tx.push(WaitingTx {
+                key: key.to_string(),
+                what,
+                since: now,
+            }),
+        }
     }
 
     /// What the CW control has to say about the last text.
@@ -2389,6 +2543,7 @@ impl Engine {
     pub fn continue_from(&mut self, old: &mut Engine) {
         self.band_spots = std::mem::take(&mut old.band_spots);
         self.antennas.continue_from(&mut old.antennas);
+        self.receivers.continue_from(&mut old.receivers);
         self.keyed_since = std::mem::take(&mut old.keyed_since);
         self.released = std::mem::take(&mut old.released);
     }

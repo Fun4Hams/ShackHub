@@ -231,6 +231,8 @@ A receiver behind an `rtl_tcp` server, or a HackRF One at the USB. ShackHub does
 | `rx1.vfo.a.freq` | Hz; the stick itself is only tuned when this gets near the edge of its signal, or to another band |
 | `rx1.mode` | how the sound is made: `LSB`, `USB`, `CWU`, `AM`, `FM` (from 87.5 to 108 MHz wide, for broadcast) and the names other radios use. The skimmers and FT8 do not depend on it |
 | `rx1.filter.low`, `rx1.filter.high` | edges of the filter for listening, in Hz beside the frequency, up to 10 kHz; a new mode brings its own |
+| `rx1.nr` | on: noise reduction, only for listening; not on VHF broadcast |
+| `rx1.squelch` | 0 to 40 dB: mute the sound unless a signal is so far above the noise; 0 is off |
 | `rx1.dds` | the middle of the signal, read only |
 | `rx1.gain_db` | dB, or `auto`; no effect with direct sampling. A HackRF takes 0 to 102; `auto` is 24 there |
 | `rx1.level`, `rx1.overload` | the strongest signal in dB below full scale, and whether it is too much; read only, while the stick is used |

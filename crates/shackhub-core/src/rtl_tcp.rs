@@ -9,6 +9,8 @@
 //! - `rx1.mode`: how the sound is made (`demod.rs`)
 //! - `rx1.filter.low`, `rx1.filter.high`: its filter, in Hz beside the
 //!   frequency; a new mode brings its own
+//! - `rx1.nr`: less noise in the sound; `rx1.squelch`: silence below so many dB
+//!   over the noise of the band, 0 is off
 //! - `rx1.dds`: the middle of the signal (read only)
 //! - `rx1.gain_db`: in dB, or `auto`; no effect with direct sampling
 //! - `rx1.level`: the strongest moment lately, in dB below full scale (read

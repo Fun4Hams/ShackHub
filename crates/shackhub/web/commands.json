@@ -134,7 +134,9 @@
 "tci",
 "kenwood",
 "rigctld",
-"icom"
+"icom",
+"rtl_tcp",
+"hackrf"
 ]
 },
 {
@@ -1248,6 +1250,15 @@
 "key": "rx1.dds",
 "desc": "RTL-SDR stick, HackRF: the middle of the signal it sends (read only)",
 "values": "Hz",
+"kinds": [
+"rtl_tcp",
+"hackrf"
+]
+},
+{
+"key": "rx1.squelch",
+"desc": "RTL-SDR stick, HackRF: silence unless a station is so much above the noise of the band",
+"values": "0..40 dB, 0 = off",
 "kinds": [
 "rtl_tcp",
 "hackrf"

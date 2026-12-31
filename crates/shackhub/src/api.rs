@@ -2188,7 +2188,8 @@ struct Ft8Query {
 /// `{"psk": …}` is what went to PSK Reporter (`pskreporter_client::Status`).
 ///
 /// `{"qso": …}` is the transmit side of the radio (`ft8_qso::Status`), on
-/// the first receiver. Whoever may transmit sends `ft8_qso::Command`s.
+/// the first receiver. Whoever may transmit sends `ft8_qso::Command`s. For a
+/// receiver of its own it is that of the radio it goes along with.
 async fn ft8(
     State(api): State<Api>,
     Path((endpoint, rx)): Path<(String, u32)>,
@@ -2224,8 +2225,9 @@ async fn ft8_session(
     let dial = format!("radio.{endpoint}.rx{}.vfo.a.freq", receiver + 1);
     let state = api.ask(ApiRequest::GetState).await.unwrap_or_default();
     // The radio transmits on its first receiver's frequency.
-    let sends = receiver == 0 && !matches!(source, Source::Stick(..));
-    let operator = sends.then(|| api.ft8_tx.of(&endpoint, || ft8_env(&api, &endpoint)));
+    let own = matches!(source, Source::Stick(..));
+    let radio = ft8_radio(&api, &endpoint, receiver).await;
+    let operator = (radio.as_ref()).map(|radio| api.ft8_tx.of(radio, || ft8_env(&api, radio)));
     let watch = |state: &BTreeMap<String, Value>| {
         let hz = match state.get(&dial) {
             Some(Value::Number(hz)) => Some(*hz),
@@ -2319,7 +2321,7 @@ async fn ft8_session(
                 // The clock of the page may be wrong.
                 let left = (s.until as f64 - crate::ft8_stream::unix_ms()).max(0.0);
                 m["qso"]["left"] = serde_json::json!(left);
-                m["qso"]["levels"] = serde_json::json!(api.levels.of(&endpoint));
+                m["qso"]["levels"] = serde_json::json!(api.levels.of(radio.as_deref().unwrap_or_default()));
                 Message::Text(m.to_string().into())
             }
             Ok(()) = psk.changed() => {
@@ -2330,6 +2332,7 @@ async fn ft8_session(
             _ = check.tick() => {
                 if api.auth.who(token.as_deref()).is_none()
                     || audio_source(&api, &endpoint, receiver).await.map(Source::for_ft8).as_ref() != Ok(&source)
+                    || ft8_radio(&api, &endpoint, receiver).await != radio
                 {
                     return;
                 }
@@ -2365,6 +2368,7 @@ async fn ft8_session(
                         decodes: watch(&state),
                         late: late.clone(),
                         last: last.clone(),
+                        ears: own.then(|| endpoint.clone()),
                     })
                     .await;
                     continue;
@@ -2376,6 +2380,21 @@ async fn ft8_session(
             return;
         }
     }
+}
+
+/// The radio that answers what this receiver hears: itself, or the one it
+/// goes along with.
+async fn ft8_radio(api: &Api, endpoint: &str, receiver: u32) -> Option<String> {
+    let e = radio_config(api, endpoint).await.ok()?;
+    if receiver != 0 {
+        return None;
+    }
+    if !matches!(e["kind"].as_str(), Some("rtl_tcp" | "hackrf")) {
+        return Some(endpoint.to_string());
+    }
+    let radio = e["follow"].as_str()?;
+    radio_config(api, radio).await.ok()?;
+    Some(radio.to_string())
 }
 
 /// Whether what this radio hears goes to PSK Reporter, and under which name.

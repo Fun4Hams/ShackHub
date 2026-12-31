@@ -1395,7 +1395,7 @@ const panels = (() => {
     for (const n of [1, 2, 3, 4]) { const o = el("option", "", n > 1 ? `${n} QSOs at once, each −${Math.round(20 * Math.log10(n))} dB` : "1 QSO, full power"); o.value = n; most.append(o); }
     most.value = kept.most ?? 1;
     most.title = "Each QSO is a signal of its own. They share the power: with 100 W, two at once have 25 W each, and four have 6 W. Weak stations then hear you no longer";
-    const own = el("label", "", "TX"), cq = btn("Call CQ", "Calls CQ until someone answers, at most 10 times", () => { settings(); tell({ t: "cq" }); });
+    const via = el("span", "ft8-via hidden"), own = el("label", "", "TX"), cq = btn("Call CQ", "Calls CQ until someone answers, at most 10 times", () => { settings(); tell({ t: "cq" }); });
     own.append(hz, "Hz");
     const free = btn("Free", "Look for a free frequency", () => { hz.value = quiet(); settings(); });
     for (const [n, t] of [[30, "30 min"], [60, "1 hour"], [120, "2 hours"], [240, "4 hours"]]) alone.append(new Option(`Stop after ${t}`, n));
@@ -1447,7 +1447,7 @@ const panels = (() => {
         settings();
       });
     }
-    send.append(own, free, cq, race, most, calls, ...Object.values(boxes).map((b) => b.parentElement), alone, left, halt);
+    send.append(via, own, free, cq, race, most, calls, ...Object.values(boxes).map((b) => b.parentElement), alone, left, halt);
     drawContest();
     // ------------------------------------------------ levels
     // What comes from the radio, on the scale of WSJT-X, and how loud the
@@ -1463,7 +1463,7 @@ const panels = (() => {
     levels.append(heardBox, sentBox, meters);
     let hot = 0, held = 0, waiting = 0;
     const band = () => state("band") ?? "";
-    const onAir = () => app.state.get(`radio.${rx()?.[1]}.tx.ptt`) === true;
+    const onAir = () => app.state.get(`radio.${sender()}.tx.ptt`) === true;
     function drawHeard() {
       const d = decoders.get(id), l = d?.level;
       if (d) d.loud = () => { if (e.isConnected) drawHeard(); };
@@ -1479,7 +1479,7 @@ const panels = (() => {
     loud.addEventListener("input", () => { held = Date.now(); say(); if (!waiting) waiting = setTimeout(sendLevel, 150); });
     loud.addEventListener("change", () => { held = Date.now(); say(); sendLevel(); });
     function drawLevels() {
-      const d = decoders.get(id), q = d?.qso, can = target() && !!d, on = can && onAir(), at = (k) => app.state.get(`radio.${rx()?.[1]}.tx.meter.${k}`);
+      const d = decoders.get(id), q = d?.qso, can = target() && !!d, on = can && onAir(), at = (k) => app.state.get(`radio.${sender()}.tx.meter.${k}`);
       levels.classList.toggle("hidden", !d);
       sentBox.classList.toggle("hidden", !can || !q);
       if (q && Date.now() - held > 1000) { loud.value = q.levels?.[band()] ?? q.levels?.[""] ?? -6; say(); }
@@ -1492,16 +1492,21 @@ const panels = (() => {
       meters.classList.toggle("bad", alc > 30);
       drawHeard();
     }
-    // A stick only listens, and always in the upper sideband.
+    // A stick only listens, and always in the upper sideband. The radio it
+    // goes along with answers what it hears.
     const isStick = () => OWN_RECEIVERS.includes(app.profile?.endpoints?.[rx()?.[1]]?.kind);
-    const target = () => rx()?.[2] === "1" && !isStick() && ctx.enabled && app.me?.tx !== false && app.me?.role !== "viewer";
+    const sender = () => {
+      const r = rx()?.[1], to = isStick() ? app.profile.endpoints[r].follow : r;
+      return to && app.profile?.endpoints?.[to] && !app.profile.disabled?.includes(to) ? to : undefined;
+    };
+    const target = () => rx()?.[2] === "1" && !!sender() && ctx.enabled && app.me?.tx !== false && app.me?.role !== "viewer";
     function settings(t = "set") {
       kept.hz = Math.min(2900, Math.max(200, Math.round(+hz.value) || 1500));
       kept.most = +most.value;
       kept.alone = +alone.value;
       kept.calls = +calls.value;
       ft8Kept.set(key, kept);
-      tell({ t, set: { hz: kept.hz, most: kept.most, alone: kept.alone, calls: kept.calls, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(rx()?.[1] ?? "") } });
+      tell({ t, set: { hz: kept.hz, most: kept.most, alone: kept.alone, calls: kept.calls, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(sender() ?? "") } });
     }
     hz.addEventListener("change", () => { settings(); hz.value = kept.hz; });
     for (const s of [most, alone, calls]) s.addEventListener("change", () => settings());
@@ -1522,6 +1527,8 @@ const panels = (() => {
         fill();
       }
       send.classList.toggle("hidden", !can);
+      via.textContent = can && isStick() ? `${sender()} transmits` : "";
+      via.classList.toggle("hidden", !via.textContent);
       list.classList.toggle("can", !!can);
       for (const k of Object.keys(auto)) {
         // ShackHub may have switched them off.
@@ -1547,12 +1554,12 @@ const panels = (() => {
         const row = el("div"), n = (v) => (v < 0 ? "−" : "+") + String(Math.abs(v)).padStart(2, "0");
         row.append(el("b", "", x.call), el("span", x.why ? "bad" : "", [x.grid, x.locators ? "locators exchanged" : `sent ${n(x.sent)}, received ${n(x.rcvd)}`, x.busy ? "logging…" : x.why ? `not logged: ${x.why}` : "not logged yet"].filter(Boolean).join(" · ")));
         if (can && !x.busy) row.append(
-          btn("Log", "Log this QSO", () => tell({ t: "log", id: x.id, to: logTargets(rx()?.[1] ?? "") })),
+          btn("Log", "Log this QSO", () => tell({ t: "log", id: x.id, to: logTargets(sender() ?? "") })),
           btn("×", "Do not log it", () => tell({ t: "forget", id: x.id })));
         return row;
       }));
       if (can) {
-        const r = rx()[1], late = logbooks(r).reduce((sum, n) => sum + (Number(app.state.get(`radio.${n}.qso.waiting`)) || 0), 0);
+        const r = sender(), late = logbooks(r).reduce((sum, n) => sum + (Number(app.state.get(`radio.${n}.qso.waiting`)) || 0), 0);
         if (!logTargets(r).length) now.append(el("p", "bad", logbooks(r).length ? "QSOs can't be logged: no station location from Wavelog yet"
           : `QSOs can't be logged: “${r}” does not report to a logbook. Choose it under Devices`));
         const wrong = notMine(logPlace(r));
@@ -1571,7 +1578,7 @@ const panels = (() => {
     function tellDone(q) {
       const old = !heard.told;
       heard.told = true;
-      const r = rx()?.[1] ?? "", n = (v) => (v < 0 ? "−" : "+") + String(Math.abs(v)).padStart(2, "0");
+      const r = sender() ?? "", n = (v) => (v < 0 ? "−" : "+") + String(Math.abs(v)).padStart(2, "0");
       const about = (x) => `${(x.freq / 1e6).toFixed(3)} MHz · ${x.mode.toUpperCase()} · ${x.locators ? "locators exchanged" : `sent ${n(x.sent)}, received ${n(x.rcvd)}`}`;
       const show = (x, stage, cls, title, detail, ms) => {
         const k = `${r} ${x.id} ${x.began}`, was = ft8Told.get(k);
@@ -1608,7 +1615,7 @@ const panels = (() => {
     }
     function logWindow(x) {
       const box = el("dialog", "voice ft8-ask"), form = el("form", "form-grid"), says = el("p", "muted"), foot = el("div", "voice-foot"), f = {};
-      const r = rx()?.[1] ?? "", to = logTargets(r), utc = (ms) => time(ms).slice(0, 5);
+      const r = sender() ?? "", to = logTargets(r), utc = (ms) => time(ms).slice(0, 5);
       ft8Asked.add(`${x.id} ${x.began}`);
       for (const [k, label, type] of [["grid", "Locator", "text"], ["name", "Name", "text"], ["sent", "Report sent", "number"], ["rcvd", "Report received", "number"], ["comment", "Comment", "text"]]) {
         const l = el("label", "", label), i = f[k] = el("input");
@@ -1684,7 +1691,7 @@ const panels = (() => {
       }
       const v = [...went.options].some((o) => hz && +o.value === hz) ? String(hz) : "";
       if (went.value !== v) went.value = v;
-      went.disabled = !ctx.enabled || !!decoders.get(id)?.qso?.active || app.state.get(`radio.${rx()?.[1]}.tx.ptt`) === true;
+      went.disabled = !ctx.enabled || !!decoders.get(id)?.qso?.active || app.state.get(`radio.${sender()}.tx.ptt`) === true;
     }
     async function goTo(hz) {
       const r = rx();
@@ -1702,7 +1709,7 @@ const panels = (() => {
     went.addEventListener("change", () => { if (!editor) goTo(+went.value); });
     // Which stations that call CQ were worked before, from the logbook.
     async function worked(rows) {
-      const r = rx()?.[1], t = logTargets(r).find((x) => x.station), band = state("band") ?? "";
+      const r = sender(), t = logTargets(r).find((x) => x.station), band = state("band") ?? "";
       if (!t || !target()) return;
       for (const x of rows) {
         const k = `${x.call} ${band} ${kept.mode}`;
@@ -1792,7 +1799,8 @@ const panels = (() => {
       run.setAttribute("aria-pressed", !!d);
       dial.textContent = [hz && fmtFreq(hz), m].filter(Boolean).join(" ");
       const side = m && !isStick() && !UPPER.test(m) ? `${kept.mode.toUpperCase()} needs USB or DIGU, the radio is on ${m}` : "";
-      const bad = d ? d.says || side || clock() : "";
+      // The receiver is paused then, that is right.
+      const bad = d ? (isStick() && onAir() ? "" : d.says) || side || clock() : "";
       says.textContent = says.title = bad;
       says.classList.toggle("bad", !!bad);
       const p = d?.psk;
@@ -1850,7 +1858,7 @@ const panels = (() => {
       opened() {
         // A new connection knows no settings. What runs keeps its own: this
         // page or another one may have started it.
-        if (target()) loadPlaces(rx()?.[1] ?? "").then(() => settings("open"));
+        if (target()) loadPlaces(sender() ?? "").then(() => settings("open"));
       },
       changed: draw,
       show() { decoders.get(id)?.check(); draw(); },

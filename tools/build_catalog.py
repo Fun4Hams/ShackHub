@@ -208,7 +208,7 @@ ICOM_KEYS = {
     "rx1.split", "tx.ptt", "tx.drive", "rx1.meter.s", "tx.meter.power", "tx.meter.swr",
 }
 # Keys of radios that an RTL-SDR stick and a HackRF have too.
-STICK_KEYS = {"rx1.vfo.a.freq", "rx1.mode", "rx1.filter.low", "rx1.filter.high"}
+STICK_KEYS = {"rx1.vfo.a.freq", "rx1.mode", "rx1.nr", "rx1.filter.low", "rx1.filter.high"}
 # Raw CI-V commands (hex: command, sub-command, data), as on the IC-7300,
 # IC-705, IC-9700 and IC-7610. ShackHub adds FE FE <radio> E0 … FD.
 ICOM = [
@@ -460,6 +460,7 @@ AG_KEYS = [
     ('qso.problem', 'Wavelog: why QSOs are waiting; empty when all is well (read only)', 'text', ['wavelog']),
     ('qso.last', 'Wavelog: the last QSO logged (read only)', 'text', ['wavelog']),
     ('rx1.dds', 'RTL-SDR stick, HackRF: the middle of the signal it sends (read only)', 'Hz', ['rtl_tcp', 'hackrf']),
+    ('rx1.squelch', 'RTL-SDR stick, HackRF: silence unless a station is so much above the noise of the band', '0..40 dB, 0 = off', ['rtl_tcp', 'hackrf']),
     ('rx1.gain_db', 'RTL-SDR stick, HackRF: gain; no effect on a stick with direct sampling', '0..50 dB (HackRF: 0..102), or auto', ['rtl_tcp', 'hackrf']),
     ('rx1.level', 'RTL-SDR stick, HackRF: the strongest signal lately, below what it can take; while it is used (read only)', 'dB, 0 = full', ['rtl_tcp', 'hackrf']),
     ('rx1.overload', 'RTL-SDR stick, HackRF: the signals are too strong for it (read only)', 'true/false', ['rtl_tcp', 'hackrf']),
