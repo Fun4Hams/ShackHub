@@ -51,7 +51,7 @@ const panels = (() => {
   // The key a control sets, or else the one it shows.
   const keyShown = (maps, feedback, control) => maps[0]?.action?.set?.key
     ?? (feedback || []).find((f) => f.output.control === control && f.key)?.key ?? "";
-  const transmits = (maps) => /\.tx\.(ptt|tune|cw)"|\.cw\.send"/.test(JSON.stringify(maps.map((m) => m.action ?? m)));
+  const transmits = (maps) => /\.tx\.(ptt|tune|cw)"|\.((cw|rtty|text)\.send|sound\.play)"/.test(JSON.stringify(maps.map((m) => m.action ?? m)));
 
   // ---------------------------------------------------------- the screen
   function screenKind() {
@@ -1232,6 +1232,8 @@ const panels = (() => {
     for (const [id, p] of [...players]) if (!keep(id)) p.stop();
     if (mic && !keep(mic.id)) mic.stop();
     for (const [id, d] of [...decoders]) if (!keep(id)) d.stop();
+    for (const [id, d] of [...recordings]) if (!keep(id)) d.stop();
+    if (![...views.values()].some((v) => v.tapes)) deck?.stop();
   };
 
   // -50 dB to full scale.
@@ -2420,26 +2422,109 @@ const panels = (() => {
     NotFoundError: "This device has no microphone",
     NotReadableError: "The microphone can't be opened. Does another program use it?",
   };
-  async function microphoneOn(id, radio, codec, changed) {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      return problem("Browsers allow the microphone only over HTTPS, or on the computer ShackHub runs on (http://localhost)");
-    }
+  const noMic = () => !navigator.mediaDevices?.getUserMedia && "Browsers allow the microphone only over HTTPS, or on the computer ShackHub runs on (http://localhost)";
+  // The sound of the microphone, shaped, 20 ms at a time. `gone` is told why
+  // it ended; whoever started it then calls `stop`.
+  function capture(each, gone) {
     const Context = window.AudioContext || window.webkitAudioContext;
     const ctx = new Context({ latencyHint: "interactive" }), shape = shaper(ctx);
-    let stream = null, heard = false, quiet = 0, over = false, encoder = null, stamp = 0;
-    let slow = 0;
+    let stream = null, over = false, slow = 0;
+    const c = {
+      ctx, shape,
+      stop() {
+        if (over) return;
+        over = true;
+        clearTimeout(slow);
+        stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+        ctx.close();
+      },
+    };
+    async function open() {
+      ctx.resume();
+      const want = { echoCancellation: false, noiseSuppression: voice.noise, autoGainControl: false };
+      if (voice.device) want.deviceId = { ideal: voice.device };
+      const got = await navigator.mediaDevices.getUserMedia({ audio: want });
+      if (over) return got.getTracks().forEach((t) => t.stop());
+      stream = got;
+      stream.getTracks().forEach((t) => { t.onended = () => gone("The microphone is gone"); });
+      // The question for the permission, or the start of the microphone, can
+      // put the audio on hold.
+      const wake = () => { if (!over && ctx.state !== "running") ctx.resume().catch(() => {}); };
+      ctx.onstatechange = wake;
+      wake();
+      slow = setTimeout(() => gone("The microphone delivers no sound. Try another one, or allow it in the computer's privacy settings"), 8000);
+      const url = URL.createObjectURL(new Blob([CUT], { type: "text/javascript" }));
+      await ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+      if (over) return;
+      const cut = new AudioWorkletNode(ctx, "cut", { numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" });
+      ctx.createMediaStreamSource(stream).connect(shape.in);
+      shape.out.connect(cut);
+      cut.port.onmessage = ({ data }) => { if (over) return; clearTimeout(slow); each(data); };
+    }
+    c.ready = open().catch((e) => { if (!over) gone(NO_MIC[e.name] || "The microphone does not work: " + e.message); });
+    return c;
+  }
+  // Sound on its way to ShackHub, compressed if `small()`. Each message
+  // stands for itself, so it may `end` and start again at any time.
+  function packer(small, post) {
+    let encoder = null, stamp = 0;
+    const out = (rate, bytes) => {
+      const b = new Uint8Array(4 + bytes.byteLength);
+      new DataView(b.buffer).setUint32(0, rate, true);
+      b.set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), 4);
+      post(b);
+    };
+    const compress = () => {
+      const e = new AudioEncoder({
+        output(c) { if (e !== encoder) return; const b = new Uint8Array(c.byteLength); c.copyTo(b); out(0, b); },
+        error() { if (e === encoder) encoder = null; },
+      });
+      e.configure({ ...OPUS, bitrate: 24000 });
+      return e;
+    };
+    return {
+      push(data) {
+        if (!small()) return out(48000, Int16Array.from(data, (v) => Math.max(-1, Math.min(1, v)) * 32767));
+        encoder ||= compress();
+        const a = new AudioData({ format: "f32-planar", sampleRate: 48000, numberOfFrames: data.length, numberOfChannels: 1, timestamp: stamp, data });
+        stamp += 20000;
+        encoder.encode(a);
+        a.close();
+      },
+      end() { if (encoder?.state === "configured") encoder.close(); encoder = null; },
+    };
+  }
+  // Recordings of the microphone, while it may be in use for transmitting. A
+  // second capture would silence the first on an iPhone, so they share it.
+  const taps = new Set();
+  function tap(each, gone) {
+    let own = null;
+    const end = () => { own?.stop(); own = null; };
+    const t = {
+      hear(data) { end(); each(data); },
+      check() { if (!mic && !own && taps.has(t)) own = capture(each, gone); },
+      stop() { taps.delete(t); end(); },
+    };
+    taps.add(t);
+    t.check();
+    return t;
+  }
+
+  async function microphoneOn(id, radio, codec, changed) {
+    if (noMic()) return problem(noMic());
+    let heard = false, quiet = 0, over = false, small = false;
     const m = mic = {
       id, radio: radio(), on: false, live: false, level: 0,
-      volume(v) { shape.level.gain.value = (v / 50) ** 2; },
-      shape: () => shape.set(voice),
+      volume(v) { cap.shape.level.gain.value = (v / 50) ** 2; },
+      shape: () => cap.shape.set(voice),
       again() { m.stop(); return microphoneOn(id, radio, codec, changed); },
       // Hear yourself as the radio would, without transmitting.
       test: null,
       play(parts) {
-        const b = ctx.createBuffer(1, parts.length * 960, 48000), s = ctx.createBufferSource();
+        const b = cap.ctx.createBuffer(1, parts.length * 960, 48000), s = cap.ctx.createBufferSource();
         parts.forEach((p, i) => b.copyToChannel(p, 0, i * 960));
         s.buffer = b;
-        s.connect(ctx.destination);
+        s.connect(cap.ctx.destination);
         s.start();
         return s;
       },
@@ -2455,84 +2540,39 @@ const panels = (() => {
         over = true;
         mic = null;
         if (heard) send({ t: "mic" });
-        clearTimeout(slow);
-        stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
-        if (encoder?.state === "configured") encoder.close();
-        ctx.close();
+        out.end();
+        cap.stop();
         if (why) problem(why);
         changed();
+        for (const t of [...taps]) t.check();
       },
     };
+    const out = packer(() => small, (b) => {
+      // A slow network: a gap is better than a late release of PTT.
+      if (m.live && app.ws?.readyState === 1 && app.ws.bufferedAmount < 30000) app.ws.send(b);
+    });
+    const cap = capture((data) => {
+      // Only now is it really on: before, ShackHub would miss the sound
+      // and switch it off again.
+      if (!heard) {
+        heard = true;
+        if (m.radio) send({ t: "mic", radio: m.radio });
+      }
+      let top = 0;
+      for (const v of data) top = Math.max(top, Math.abs(v));
+      m.level = Math.max(top, m.level * 0.9);
+      m.test?.(data);
+      for (const t of [...taps]) t.hear(data);
+      if (over) return;
+      const ws = app.ws;
+      if (!m.live) out.end();
+      if (ws?.readyState === 1 && m.live) out.push(data);
+      else if (ws?.readyState === 1 && m.on && ++quiet % 10 === 0) ws.send(new ArrayBuffer(0));
+      changed(true);
+    }, (why) => m.stop(why));
     changed();
-    try {
-      ctx.resume();
-      const want = { echoCancellation: false, noiseSuppression: voice.noise, autoGainControl: false };
-      if (voice.device) want.deviceId = { ideal: voice.device };
-      const got = await navigator.mediaDevices.getUserMedia({ audio: want });
-      if (over) return got.getTracks().forEach((t) => t.stop());
-      stream = got;
-      stream.getTracks().forEach((t) => { t.onended = () => m.stop("The microphone is gone"); });
-      // The question for the permission, or the start of the microphone, can
-      // put the audio on hold.
-      const wake = () => { if (!over && ctx.state !== "running") ctx.resume().catch(() => {}); };
-      ctx.onstatechange = wake;
-      wake();
-      slow = setTimeout(() => m.stop("The microphone delivers no sound. Try another one, or allow it in the computer's privacy settings"), 8000);
-      const url = URL.createObjectURL(new Blob([CUT], { type: "text/javascript" }));
-      await ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
-      if (over) return;
-      // Each message stands for itself, so a new transmission may start with
-      // a fresh encoder.
-      const post = (rate, bytes) => {
-        const b = new Uint8Array(4 + bytes.byteLength);
-        new DataView(b.buffer).setUint32(0, rate, true);
-        b.set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), 4);
-        // A slow network: a gap is better than a late release of PTT.
-        if (m.live && app.ws?.readyState === 1 && app.ws.bufferedAmount < 30000) app.ws.send(b);
-      };
-      const small = await opus("AudioEncoder", codec);
-      if (over) return;
-      const compress = () => {
-        const e = new AudioEncoder({
-          output(c) { if (e !== encoder) return; const b = new Uint8Array(c.byteLength); c.copyTo(b); post(0, b); },
-          error() { if (e === encoder) encoder = null; },
-        });
-        e.configure({ ...OPUS, bitrate: 24000 });
-        return e;
-      };
-      const cut = new AudioWorkletNode(ctx, "cut", { numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" });
-      ctx.createMediaStreamSource(stream).connect(shape.in);
-      shape.out.connect(cut);
-      cut.port.onmessage = ({ data }) => {
-        if (over) return;
-        // Only now is it really on: before, ShackHub would miss the sound
-        // and switch it off again.
-        if (!heard) {
-          heard = true;
-          clearTimeout(slow);
-          if (m.radio) send({ t: "mic", radio: m.radio });
-        }
-        let top = 0;
-        for (const v of data) top = Math.max(top, Math.abs(v));
-        m.level = Math.max(top, m.level * 0.9);
-        m.test?.(data);
-        if (over) return;
-        const ws = app.ws;
-        if (!m.live && encoder) { if (encoder.state === "configured") encoder.close(); encoder = null; }
-        if (ws?.readyState === 1 && m.live) {
-          if (small) {
-            encoder ||= compress();
-            const a = new AudioData({ format: "f32-planar", sampleRate: 48000, numberOfFrames: data.length, numberOfChannels: 1, timestamp: stamp, data });
-            stamp += 20000;
-            encoder.encode(a);
-            a.close();
-          } else post(48000, Int16Array.from(data, (v) => Math.max(-1, Math.min(1, v)) * 32767));
-        } else if (ws?.readyState === 1 && m.on && ++quiet % 10 === 0) ws.send(new ArrayBuffer(0));
-        changed(true);
-      };
-    } catch (e) {
-      m.stop(NO_MIC[e.name] || "The microphone does not work: " + e.message);
-    }
+    small = await opus("AudioEncoder", codec);
+    await cap.ready;
   }
 
   // The settings of the microphone. `start` switches it on.
@@ -2667,6 +2707,336 @@ const panels = (() => {
       show() { mine()?.check(); draw(); },
       watches: (k) => k.startsWith("var."),
       again() { mine()?.check(); draw(); },
+    };
+  }
+
+  // ---------------------------------------------------------- recordings
+  // ShackHub has them, for all pages alike.
+  const tapes = { list: null, folder: "", why: "", asked: false };
+  const tapeName = (n) => "api/recordings/" + encodeURIComponent(n);
+  const recorders = () => [...views.values()].filter((v) => v.tapes);
+  async function loadTapes() {
+    tapes.asked = true;
+    const r = await api("GET", "/api/recordings").catch(() => null);
+    if (r?.ok) Object.assign(tapes, { list: r.data.recordings, folder: r.data.folder, why: "" });
+    else tapes.why = r?.data?.message || "The recordings can't be loaded";
+    for (const v of recorders()) v.tapes();
+    editor?.tapes?.();
+  }
+  // The one that plays in this browser: one at a time for the page.
+  let deck = null;
+  function playHere(name, seconds, volume, changed) {
+    deck?.stop();
+    const Context = window.AudioContext || window.webkitAudioContext;
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* only on Apple's */ }
+    const ctx = new Context(), gain = ctx.createGain(), a = new Audio(new URL(tapeName(name), document.baseURI).href);
+    // Radio on the left and microphone on the right: both ears get both.
+    Object.assign(gain, { channelCount: 1, channelCountMode: "explicit" });
+    ctx.createMediaElementSource(a).connect(gain);
+    gain.connect(ctx.destination);
+    ctx.resume();
+    const both = tapes.list?.find((t) => t.name === name)?.sides.length === 2 ? 2 : 1;
+    let over = false;
+    const d = deck = {
+      name, seconds,
+      at: () => a.currentTime,
+      seek(t) { a.currentTime = t; },
+      volume(v) { gain.gain.value = both * (v / 50) ** 2; },
+      stop(why) {
+        if (over) return;
+        over = true;
+        a.pause();
+        a.removeAttribute("src");
+        ctx.close();
+        if (deck === d) deck = null;
+        if (why) problem(why);
+        changed();
+      },
+    };
+    d.volume(volume);
+    a.onended = () => d.stop();
+    a.onerror = () => d.stop(`“${name}” can't be played`);
+    a.ontimeupdate = changed;
+    a.play().catch((e) => d.stop(`“${name}” can't be played: ${e.message}`));
+    changed();
+  }
+  // Any sound file the browser can read, as a WAV file with 16 bit.
+  async function toWav(file) {
+    const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const b = await new Offline(1, 1, 48000).decodeAudioData(await file.arrayBuffer());
+    const all = Array.from({ length: Math.min(2, b.numberOfChannels) }, (_, i) => b.getChannelData(i)), n = b.length;
+    const v = new DataView(new ArrayBuffer(44 + 2 * n)), text = (at, t) => [...t].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+    text(0, "RIFF"); v.setUint32(4, 36 + 2 * n, true); text(8, "WAVEfmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 48000, true); v.setUint32(28, 96000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    text(36, "data"); v.setUint32(40, 2 * n, true);
+    for (let i = 0; i < n; i++) v.setInt16(44 + 2 * i, Math.max(-1, Math.min(1, all.reduce((m, c) => m + c[i], 0) / all.length)) * 32767, true);
+    return new Blob([v.buffer], { type: "audio/wav" });
+  }
+  async function importTape(file) {
+    const put = async (name, body) => {
+      const r = await fetch(tapeName(name), { method: "PUT", body }).catch(() => null);
+      return { ok: r?.ok, why: (await r?.json().catch(() => null))?.message || "ShackHub does not answer" };
+    };
+    const name = file.name.replace(/\.[^.]+$/, "") || "Recording";
+    if (/\.wav$/i.test(file.name)) {
+      const r = await put(name, file);
+      if (r.ok || !/16 bit/.test(r.why)) return r;
+    }
+    const wav = await toWav(file).catch(() => null);
+    return wav ? put(name, wav) : { ok: false, why: "This browser can't read the file. WAV, MP3 and M4A usually work" };
+  }
+
+  const recordings = new Map(); // control -> what is being recorded
+  const clock = (t) => { t = Math.max(0, Math.floor(t)); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = String(t % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`; };
+  // Records until stopped, or until the page is gone. `to` is the receiver.
+  function startRecording(id, to, sides, codec, changed) {
+    let ws = null, ear = null, small = false, over = false, last = false;
+    const out = packer(() => small, (b) => { if (ws?.readyState === 1 && ws.bufferedAmount < 500000) ws.send(b); });
+    const d = {
+      sides, seconds: 0, radio: 0, microphone: 0, says: "", waiting: true,
+      stop(why) {
+        if (over) return;
+        over = true;
+        ear?.stop();
+        out.end();
+        if (ws?.readyState === 1) ws.send("stop"); else ws?.close();
+        recordings.delete(id);
+        if (why) problem(why);
+        changed();
+      },
+    };
+    recordings.set(id, d);
+    function connect() {
+      const url = new URL(`api/record/${encodeURIComponent(to[1])}/${to[2]}`, document.baseURI);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      for (const s of sides) url.searchParams.set(s, "true");
+      ws = new WebSocket(url);
+      ws.onmessage = (e) => {
+        const m = JSON.parse(e.data);
+        if ("done" in m) {
+          last = true;
+          ws.close();
+          if (m.why) problem(m.why);
+          else if (!m.done) problem("Nothing was recorded: no sound came");
+          return d.stop();
+        }
+        if ("says" in m) { d.says = m.says; if (m.says && !m.says.startsWith("Waiting")) problem(m.says); } else Object.assign(d, m, { waiting: !m.seconds });
+        changed();
+      };
+      ws.onclose = () => { if (!last) d.stop("The connection to ShackHub was lost. What was recorded until then is kept"); };
+    }
+    if (sides.includes("microphone")) {
+      opus("AudioEncoder", codec).then((v) => { small = v; });
+      // First the microphone: the browser may ask whether it may be used.
+      ear = tap((data) => { if (over) return; if (!ws) connect(); out.push(data); }, (why) => d.stop(why));
+    } else connect();
+    changed();
+  }
+
+  const recorderKept = {
+    get() { try { return JSON.parse(localStorage.getItem("shackhub.recorder")) || {}; } catch { return {}; } },
+    set(v) { try { localStorage.setItem("shackhub.recorder", JSON.stringify({ ...recorderKept.get(), ...v })); } catch { /* private mode */ } },
+  };
+  function recorder(id, c, ctx) {
+    const e = el("div", "pc pc-recorder"), info = el("span", "pc-value"), head = el("div", "pc-head"), list = el("div", "pc-list"), says = el("p", "pc-says");
+    const kept = recorderKept.get(), may = ctx.enabled, mayTx = may && (!app.me?.auth || app.me.tx);
+    const button = (text, run, cls = "", title = "") => { const b = el("button", cls, text); Object.assign(b, { type: "button", title, disabled: !may }); if (title) b.setAttribute("aria-label", title); b.addEventListener("click", () => { if (!editor) run(b); }); return b; };
+    const check = (text, on, run, title) => {
+      const l = el("label", "", text), i = el("input");
+      Object.assign(i, { type: "checkbox", checked: on, disabled: !may });
+      l.title = title;
+      i.addEventListener("change", () => run(i));
+      l.prepend(i);
+      return [l, i];
+    };
+    head.append(el("span", "pc-label", c.label ?? id), info);
+    says.setAttribute("aria-live", "polite");
+    const rx = () => ctx.key.replace(/\$(\w+)/g, (_, v) => app.state.get("var." + v) ?? "").match(/^radio\.([^.]+)\.rx(\d)\./);
+    const state = (k) => app.state.get(`radio.${rx()?.[1]}.${k}`);
+    const set = (k, v) => api("PUT", "/api/state/" + encodeURIComponent(`radio.${rx()?.[1]}.${k}`), v).catch(() => null);
+    const tell = (t, bad = false) => { says.textContent = t; says.classList.toggle("bad", bad); says.classList.toggle("hidden", !t); };
+    const refused = (r, what) => tell(`${what}: ${r?.data?.message || (r?.status === 403 ? "your account may not do this" : "ShackHub does not answer")}`, true);
+
+    // ---- recording
+    const rec = button("● Record", () => {
+      const d = recordings.get(id);
+      if (d) return d.stop();
+      const sides = [["radio", radio], ["microphone", voiceOn]].filter(([, i]) => i.checked).map(([s]) => s);
+      if (!sides.length) return tell("Choose what to record: the radio, the microphone or both", true);
+      if (!rx()) return tell("Choose the receiver for this recorder in the panel editor", true);
+      if (sides.includes("microphone") && noMic()) return tell(noMic(), true);
+      tell("");
+      startRecording(id, rx(), sides, c.codec, () => views.get(id)?.changed?.());
+    }, "rec-start");
+    const keep = () => recorderKept.set({ radio: radio.checked, microphone: voiceOn.checked });
+    const [radioBox, radio] = check("Radio", kept.radio ?? true, keep, "What the receiver hears");
+    const [voiceBox, voiceOn] = check("Microphone", kept.microphone ?? true, keep, "The microphone of this browser, also while you don't transmit");
+    const meters = { radio: el("i"), microphone: el("i") };
+    radioBox.append(meters.radio);
+    voiceBox.append(meters.microphone);
+    const row = el("div", "rec-tools");
+    row.append(rec, radioBox, voiceBox);
+
+    // ---- playing
+    const out = el("div", "rec-tools"), vol = el("input"), level = el("input");
+    const [hereBox, here] = check("Play here", kept.here ?? true, () => { recorderKept.set({ here: here.checked }); draw(); }, "Play in this browser");
+    // Not kept: whoever opens the page should not transmit by accident.
+    const [airBox, air] = check("On air", false, () => draw(), "Transmit it: PTT goes on for as long as it plays");
+    air.disabled = !mayTx;
+    if (!mayTx) airBox.title = "Your account may not transmit";
+    Object.assign(vol, { type: "range", min: 0, max: 100, step: 1, value: loudness.get("tape." + id), title: "Volume in this browser" });
+    Object.assign(level, { type: "range", min: -30, max: 0, step: 1, disabled: !mayTx });
+    vol.setAttribute("aria-label", vol.title);
+    vol.addEventListener("input", () => { loudness.set("tape." + id, vol.value); deck?.volume(+vol.value); });
+    let waiting = 0;
+    const sendLevel = () => { clearTimeout(waiting); waiting = 0; set("sound.level", +level.value); };
+    level.addEventListener("input", () => { showLevel(); waiting ||= setTimeout(sendLevel, 150); });
+    level.addEventListener("change", sendLevel);
+    const showLevel = () => { level.title = `Level on air: ${level.value} dB`; level.setAttribute("aria-label", level.title); };
+    const file = el("input", "hidden");
+    Object.assign(file, { type: "file", accept: "audio/*,.wav,.mp3,.m4a,.ogg,.flac", multiple: true });
+    const bring = async (files) => {
+      for (const f of files) {
+        tell(`Importing “${f.name}”…`);
+        const r = await importTape(f);
+        if (!r.ok) return tell(`“${f.name}” was not imported: ${r.why}`, true);
+      }
+      tell("");
+    };
+    file.addEventListener("change", async () => { await bring([...file.files]); file.value = ""; });
+    const load = button("Import", () => file.click(), "", "Add sound files: WAV, MP3 and others");
+    hereBox.append(vol);
+    airBox.append(level);
+    out.append(hereBox, airBox, load, file);
+    if (may) {
+      e.addEventListener("dragover", (ev) => { if (!editor && ev.dataTransfer?.types.includes("Files")) ev.preventDefault(); });
+      e.addEventListener("drop", (ev) => { if (editor || !ev.dataTransfer?.files.length) return; ev.preventDefault(); bring([...ev.dataTransfer.files]); });
+    }
+    e.append(head, row, out, says, list);
+
+    async function play(t) {
+      if (deck?.name === t.name || state("sound.playing") === t.name) return stop(t);
+      if (!here.checked && !air.checked) return tell("Choose where to play it: here, on air or both", true);
+      tell("");
+      const start = () => playHere(t.name, t.seconds, +vol.value, () => views.get(id)?.changed?.());
+      if (!air.checked) return start();
+      // The browser wants to be asked for sound in the click.
+      if (here.checked) start();
+      const r = await set("sound.play", t.name);
+      if (!r?.ok) { deck?.stop(); refused(r, "Not transmitted"); }
+    }
+    function stop(t) {
+      if (deck?.name === t.name) deck.stop();
+      if (state("sound.playing") === t.name) set("tx.stop", true);
+    }
+
+    // ---- the list
+    const rows = new Map(); // name -> what changes in its row
+    const about = (t) => [new Date(t.time * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }), clock(t.seconds), t.sides.map((s) => (s === "radio" ? "radio" : "mic")).join(" + "), ...(/^\d{4}-\d\d-\d\d \d{4}Z /.test(t.name) ? [] : [t.hz && fmtFreq(t.hz), t.mode, t.radio])].filter(Boolean).join(" · ");
+    function rename(t, box) {
+      const i = el("input");
+      Object.assign(i, { value: t.name, maxLength: 90, autocomplete: "off", spellcheck: false });
+      i.setAttribute("aria-label", "New name");
+      let over = false;
+      const end = async (save) => {
+        if (over) return;
+        over = true;
+        const to = i.value.trim();
+        if (save && to && to !== t.name) {
+          const r = await api("POST", "/" + tapeName(t.name), { name: to }).catch(() => null);
+          if (r?.ok) return; // the new list draws it
+          refused(r, "Not renamed");
+        }
+        show(true);
+      };
+      i.addEventListener("keydown", (ev) => { if (ev.key === "Enter") end(true); else if (ev.key === "Escape") end(false); });
+      i.addEventListener("blur", () => end(true));
+      box.replaceChildren(i);
+      i.focus();
+      i.select();
+    }
+    let shown = null;
+    function show(again) {
+      if (!again && shown === tapes.list && !tapes.why) return;
+      // Not while a name is typed.
+      if (!again && list.contains(document.activeElement) && document.activeElement.matches("input:not([type=range])")) return;
+      shown = tapes.list;
+      rows.clear();
+      list.textContent = "";
+      list.title = tapes.folder && "The files are in " + tapes.folder;
+      if (tapes.why) return list.append(el("p", "bad", tapes.why));
+      if (!tapes.list) return;
+      if (!tapes.list.length) return list.append(el("p", "muted", "No recordings yet. Press Record, or import a sound file."));
+      for (const t of tapes.list) {
+        const r = el("div", "rec-row"), b = button("▶", () => play(t), "rec-play", `Play “${t.name}”`), text = el("div", "rec-text"), title = el("b", "", t.name), more = el("small", "muted", about(t)), seek = el("input", "hidden");
+        title.title = t.name;
+        Object.assign(seek, { type: "range", min: 0, max: Math.ceil(t.seconds), step: 0.1 });
+        seek.setAttribute("aria-label", "Position");
+        seek.addEventListener("input", () => { if (deck?.name === t.name) deck.seek(+seek.value); });
+        text.append(title, more, seek);
+        const save = el("a", "button", "⤓");
+        Object.assign(save, { href: tapeName(t.name), download: t.name + ".wav", title: "Export: save as a WAV file" });
+        save.setAttribute("aria-label", save.title);
+        save.addEventListener("click", (ev) => { if (editor) ev.preventDefault(); });
+        const edit = button("✎", () => rename(t, text), "", "Rename");
+        const gone = button("✕", async () => {
+          if (gone.textContent !== "Delete?") {
+            gone.textContent = "Delete?";
+            gone.classList.add("danger");
+            return setTimeout(() => { gone.textContent = "✕"; gone.classList.remove("danger"); }, 3000);
+          }
+          stop(t);
+          const x = await api("DELETE", "/" + tapeName(t.name)).catch(() => null);
+          if (!x?.ok) refused(x, "Not deleted");
+        }, "", "Delete");
+        r.append(b, text, edit, save, gone);
+        list.append(r);
+        rows.set(t.name, { r, b, more, seek, t });
+      }
+    }
+    let noted = "", airName = "";
+    function draw() {
+      const d = recordings.get(id), airs = state("sound.playing") || "";
+      e.classList.toggle("on", !!d);
+      rec.textContent = d ? "■ Stop" : "● Record";
+      radio.disabled = voiceOn.disabled = !!d || !may;
+      for (const k of ["radio", "microphone"]) bar(meters[k], d?.[k] || 0);
+      info.textContent = d ? (d.waiting ? "Waiting for sound" : "● " + clock(d.seconds)) : airs ? "On air" : "";
+      info.classList.toggle("bad", !d && !!airs);
+      vol.classList.toggle("hidden", !here.checked);
+      level.classList.toggle("hidden", !air.checked);
+      if (document.activeElement !== level && !waiting) level.value = state("sound.level") ?? -6;
+      showLevel();
+      e.classList.toggle("airs", air.checked);
+      for (const [n, x] of rows) {
+        const mine = deck?.name === n, sent = airs === n;
+        x.b.textContent = mine || sent ? "■" : "▶";
+        x.r.classList.toggle("on", mine || sent);
+        x.r.classList.toggle("sent", sent);
+        x.seek.classList.toggle("hidden", !mine || sent);
+        if (mine) { if (!x.seek.matches(":active")) x.seek.value = deck.at(); x.more.textContent = `${sent ? "On air · " : ""}${clock(deck.at())} of ${clock(x.t.seconds)}`; }
+        else x.more.textContent = sent ? `On air · ${clock(x.t.seconds)}` : about(x.t);
+      }
+      const note = state("sound.note") || "";
+      if (note !== noted) { noted = note; if (note) { deck?.stop(); tell("Not transmitted: " + note, true); } }
+    }
+    noted = state("sound.note") || "";
+    tell("");
+    if (!editor && !tapes.asked) loadTapes();
+    show(true);
+    draw();
+    return {
+      el: e,
+      show() { show(); draw(); },
+      changed: draw,
+      tapes() { show(true); draw(); },
+      watches: (k) => k.startsWith("var.") || /\.sound\.(playing|note|level)$/.test(k),
+      again(k) {
+        // Stopped on air: here as well.
+        if (/\.sound\.playing$/.test(k || "") && airName && !state("sound.playing") && deck?.name === airName) deck.stop();
+        airName = state("sound.playing") || "";
+        draw();
+      },
     };
   }
 
@@ -3598,7 +3968,7 @@ const panels = (() => {
     };
   }
 
-  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: skimmer, rtty_skimmer: skimmer, cw_keyer: cwKeyer, rtty_keyer: cwKeyer, memories, rotator, antenna_switch: antennaSwitch, display, led };
+  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, recorder, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: skimmer, rtty_skimmer: skimmer, cw_keyer: cwKeyer, rtty_keyer: cwKeyer, memories, rotator, antenna_switch: antennaSwitch, display, led };
 
   // ---------------------------------------------------------- the keyboard
   // Controls can have keys of their own (`hotkey`, `key_up`, `key_down`).
@@ -3818,7 +4188,7 @@ const panels = (() => {
         lost.push({ label: c.label || id, device });
         v.el.classList.add("no-device");
       }
-      if (!ctx.enabled && ["button", "switch", "knob", "fader", "selector", "band_map", "spectrum", "memories", "rotator", "antenna_switch", "microphone", "cw_keyer", "rtty_keyer", "log_qso", "send_spot"].includes(c.type)) {
+      if (!ctx.enabled && ["button", "switch", "knob", "fader", "selector", "band_map", "spectrum", "memories", "rotator", "antenna_switch", "microphone", "recorder", "cw_keyer", "rtty_keyer", "log_qso", "send_spot"].includes(c.type)) {
         v.el.classList.add("locked");
         v.el.title = ctx.why;
         if (c.type === "microphone") v.el.querySelectorAll("button, input").forEach((x) => { x.disabled = true; });
@@ -3835,7 +4205,7 @@ const panels = (() => {
   return {
     contest: contestShow,
     operator,
-    hello(p) { shows = p; online = true; $("#panel").classList.remove("offline"); note(); draw(); },
+    hello(p) { shows = p; online = true; if (["operator", "admin"].includes(app.me?.role)) loadTapes(); $("#panel").classList.remove("offline"); note(); draw(); },
     update() { dxNews++; if (online) draw(); },
     show(panel, control, s) {
       (shows[panel] ||= {})[control] = s;
@@ -3847,6 +4217,8 @@ const panels = (() => {
       for (const v of views.values()) if (v.watches?.(key)) v.again(key);
     },
     spots,
+    recordings: loadTapes,
+    tapes: () => { if (!tapes.asked) loadTapes(); return tapes.list || []; },
     cwMessages,
     rttyMessages,
     mic(m) {

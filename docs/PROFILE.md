@@ -256,7 +256,7 @@ surfaces:
 - `at` is column and row from 0, `size` width and height in grid cells.
 - `type` is one of `button`, `switch`, `knob`, `fader`, `selector`, `frequency`,
   `display`, `led`, `meter`, `analog_meter`, `band_map`, `memories`, `rotator`,
-  `antenna_switch`, `spectrum`, `audio`, `microphone`, `log_qso`, `send_spot`,
+  `antenna_switch`, `spectrum`, `audio`, `microphone`, `recorder`, `log_qso`, `send_spot`,
   `ft8`, `cw_skimmer`, `cw_keyer`, `rtty_skimmer` and `rtty_keyer`.
 - `range` is the value at both ends of a knob, fader or meter, `warn` where a
   meter turns red. A meter with `unit: dBm` shows S units.

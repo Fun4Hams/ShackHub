@@ -202,6 +202,11 @@ impl Hub {
         self.send(j);
     }
 
+    /// The list of recordings changed.
+    pub fn recordings(&self) {
+        self.send(json!({ "t": "recordings" }));
+    }
+
     pub fn traffic(&self, text: &str) {
         if self.listening() {
             self.send(json!({ "t": "traffic", "text": text }));

@@ -2,12 +2,13 @@
 //! The bridge service: wires MIDI surfaces and endpoints to the engine.
 
 use crate::hub::Hub;
-use crate::mic::{By, Line, Mics, Play, Players, Route, READY_RATE};
+use crate::mic::{By, Line, Mics, Play, Players, Route, PTT_RELEASED, READY_RATE};
+use crate::recorder::Shelf;
 use crate::tx_level::Book;
 use anyhow::{Context, Result};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use shackhub_core::config::{Endpoint, Profile, Surface};
-use shackhub_core::cw_keyer::{rtty_sender, would_transmit};
+use shackhub_core::cw_keyer::{rtty_sender, sound_player, would_transmit};
 use shackhub_core::engine::{band_of, Effect, Engine, PanelInput};
 use shackhub_core::midi::MidiMessage;
 use shackhub_core::panel::{PanelClients, Rights};
@@ -561,6 +562,7 @@ struct Ctx {
     mics: Mics,
     players: Players,
     levels: Book,
+    shelf: Shelf,
     start: Instant,
     mtime: Option<std::time::SystemTime>,
 }
@@ -579,6 +581,18 @@ impl Ctx {
                 gen.observe(key, value);
             }
             dispatch(e, &gen.outputs, &gen.endpoints, self.verbose, &self.hub);
+        }
+    }
+
+    /// How loud recordings go out, as it was set last.
+    fn tell_sound_levels(&self) {
+        for name in self.engine.profile().endpoints.keys() {
+            if let Some(db) = self.levels.of(&sound_level(name)).get("") {
+                let _ = self.ev_tx.send(Event::State {
+                    key: format!("radio.{name}.sound.level"),
+                    value: Value::Number(*db as f64),
+                });
+            }
         }
     }
 
@@ -661,6 +675,7 @@ impl Ctx {
             fx.extend(self.engine.bridge_snapshot(&name, now));
         }
         self.dispatch_all(fx);
+        self.tell_sound_levels();
         Ok(if restart {
             "profile reloaded, connections restarted".into()
         } else {
@@ -694,6 +709,7 @@ async fn serve(
     let (ev_tx, mut ev_rx) = unbounded_channel::<Event>();
     let hub = Hub::new();
     let levels = Book::new(&path);
+    let shelf = Shelf::beside(&path);
     let flag = listen.clone();
     let listen = listen
         .or_else(|| profile.server.as_ref().map(|s| s.listen.clone()))
@@ -707,6 +723,7 @@ async fn serve(
             hub.clone(),
             path.clone(),
             levels.clone(),
+            shelf.clone(),
         ));
     }
 
@@ -724,10 +741,12 @@ async fn serve(
         mics: Mics::default(),
         players: Players::default(),
         levels,
+        shelf,
         start: Instant::now(),
     };
     let fx = ctx.engine.refresh_all(None, ctx.now());
     ctx.dispatch_all(fx);
+    ctx.tell_sound_levels();
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     let mut file_check = tokio::time::interval(Duration::from_secs(2));
     // Surfaces that connected recently get their LEDs, faders and displays
@@ -890,7 +909,11 @@ async fn serve(
         for k in ctx.engine.waiting_tx() {
             waiting_by.entry(k.to_string()).or_insert(by);
         }
-        for (radio, text) in take_rtty(&mut fx) {
+        for (radio, title) in take_text(&mut fx, sound_player) {
+            play_recording(&ctx, radio, title);
+        }
+        keep_sound_levels(&ctx, &fx);
+        for (radio, text) in take_text(&mut fx, rtty_sender) {
             send_rtty(&mut ctx, &radio, text, now);
             // No microphone goes on air with this PTT.
             by = By::Other;
@@ -936,21 +959,96 @@ fn take_halts(fx: &mut Vec<Effect>) -> Vec<String> {
     radios
 }
 
-/// The same for `radio.<name>.rtty.send`: the radio and the text.
-fn take_rtty(fx: &mut Vec<Effect>) -> Vec<(String, String)> {
+/// The same for `radio.<name>.rtty.send` and the like: the radio and the text.
+fn take_text(fx: &mut Vec<Effect>, is: impl Fn(&str) -> Option<&str>) -> Vec<(String, String)> {
     let mut texts = Vec::new();
     fx.retain(|e| match e {
         Effect::Set {
             endpoint,
             key,
             value,
-        } if rtty_sender(key).is_some() => {
+        } if is(key).is_some() => {
             texts.push((endpoint.clone(), value.to_string()));
             false
         }
         _ => true,
     });
     texts
+}
+
+/// The page of the level book for a radio's recordings.
+fn sound_level(radio: &str) -> String {
+    format!("{radio}/recordings")
+}
+
+fn keep_sound_levels(ctx: &Ctx, fx: &[Effect]) {
+    for e in fx {
+        let Effect::Local {
+            key,
+            value: Value::Number(db),
+        } = e
+        else {
+            continue;
+        };
+        let radio = key.strip_suffix(".sound.level");
+        if let Some(radio) = radio.and_then(|r| r.strip_prefix("radio.")) {
+            if let Err(e) = ctx.levels.set(&sound_level(radio), "", *db as f32) {
+                ctx.log(&format!("The level of recordings was not saved: {e}"));
+            }
+        }
+    }
+}
+
+/// Transmit a recording. The engine has checked the radio.
+fn play_recording(ctx: &Ctx, radio: String, title: String) {
+    /// The radio may still have some of the sound when it took the last.
+    const TAIL_MS: f64 = 150.0;
+    /// Until PTT is on and the radio asks for the first.
+    const SPARE_MS: f64 = 10_000.0;
+    let (events, shelf) = (ctx.ev_tx.clone(), ctx.shelf.clone());
+    let gain = ctx.levels.gain(&sound_level(&radio), "");
+    let tell = move |radio: &str, key: &str, text: &str| {
+        let _ = events.send(Event::State {
+            key: format!("radio.{radio}.sound.{key}"),
+            value: Value::Text(text.into()),
+        });
+    };
+    let events = ctx.ev_tx.clone();
+    tokio::spawn(async move {
+        tell(&radio, "note", "");
+        let name = title.clone();
+        let sound = tokio::task::spawn_blocking(move || shelf.for_air(&name)).await;
+        let sound = sound.unwrap_or_else(|_| Err("The recording can't be read".into()));
+        let over = match sound {
+            Ok(sound) => {
+                let (done, over) = oneshot::channel();
+                let ms = sound.len() as f64 * 1000.0 / READY_RATE as f64 + SPARE_MS;
+                tell(&radio, "playing", &title);
+                let _ = events.send(Event::Play(Play {
+                    radio: radio.clone(),
+                    line: Line::ready(sound, None, gain),
+                    ms,
+                    tail: Some(TAIL_MS),
+                    done,
+                }));
+                let r = over.await;
+                tell(&radio, "playing", "");
+                r.unwrap_or(Ok(()))
+            }
+            Err(why) => Err(why),
+        };
+        // Whoever released PTT knows.
+        if let Err(why) = over.or_else(|why| {
+            if why == PTT_RELEASED {
+                Ok(())
+            } else {
+                Err(why)
+            }
+        }) {
+            let _ = events.send(Event::Log(format!("“{title}” was not transmitted: {why}")));
+            tell(&radio, "note", &why);
+        }
+    });
 }
 
 /// Make the sound of a text in RTTY for a radio whose PTT is about to go on.

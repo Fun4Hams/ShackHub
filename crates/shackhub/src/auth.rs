@@ -169,6 +169,8 @@ pub fn needed_role(method: &Method, path: &str) -> Role {
         // Logging QSOs too, and it uses the callbook accounts.
         (_, "qsos" | "contest" | "operator") | (true, "callbook") => Role::Operator,
         (_, "spots") => Role::Operator,
+        // They have what other people said, and take up disk space.
+        (_, "recordings") | (true, "record") => Role::Operator,
         // POST /api/mappings/{name} presses a mapped button.
         (false, "mappings") if *method == Method::POST && rest.contains('/') => Role::Operator,
         _ => Role::Admin,

@@ -923,6 +923,8 @@ changes until you press **Save**.
 - **Antenna switch:** radios against antennas, for any number of both; a click
   connects. An antenna goes to one radio at a time. Add the switch under
   **Devices** first, see [Antenna switches](#antenna-switches).
+- **Recorder:** records QSOs and plays announcements on air, see
+  [Recordings and announcements](#recordings-and-announcements).
 - **Log QSO:** logs a contact in Wavelog, N1MM Logger+, Log4OM and others, see [Log a QSO](#log-a-qso).
 - **Send spot:** sends a spot to a DX cluster, see [Send spots](#send-spots).
 
@@ -1307,6 +1309,50 @@ down. The settings are kept in this browser.
 - Your microphone is not used when another page or program (WSJT-X, MQTT)
   keys the radio.
 
+### Recordings and announcements
+
+Record whole QSOs, or announcements such as a CQ call that go on air at the press of a button.
+Add **Recorder** to a panel: **Panels → Edit**, it is in the list.
+
+![The recorder, and a button with an announcement](docs/images/panel-recorder.png)
+
+**Record:** choose **Radio** (what the receiver hears), **Microphone** (that of this browser) or
+both, and press **Record**. With both, the microphone is recorded all the time, not only while you transmit.
+The recording gets the time (UTC), radio, frequency and mode as its name; ✎ gives it another one.
+
+**Play:** choose **Play here**, **On air** or both, and press ▶. **On air** switches PTT on, transmits
+the recording and switches PTT off again; ■ stops it. It is off again whenever you load the page. The slider beside
+it sets the level for this radio: watch the ALC. What goes on air may take up to 5 minutes. The radio
+needs sound from ShackHub, as for [Transmit audio](#transmit-audio), has to be in a voice mode or DIGU/DIGL,
+and in an amateur band. The account needs the TX right.
+
+**A button for an announcement:**
+
+1. Record it with **Microphone** alone, and give it a short name with ✎, such as `CQ 40m`.
+2. **Panels → Edit**: recordings of up to a minute are in the list, such as **Transmit “CQ 40m”**. The button
+   can have a key on the keyboard, and is lit while on air. Press it again to stop.
+
+For a MIDI controller or a Stream Deck, set `radio.<name>.sound.play` to the name of the recording:
+
+```yaml
+- input: { surface: pads, note: 4 }
+  control: { kind: button }
+  action: { set: { key: radio.sdr.sound.play, value: "CQ 40m" } }
+```
+
+If you rename a recording, change its buttons too. A new announcement under the old name works
+at once: delete the old one first.
+
+**Import and export:** ⤓ saves a recording as a WAV file. **Import** takes WAV, MP3, M4A and whatever else your
+browser can read; you can also drop files on the recorder.
+
+- Recordings are on the computer ShackHub runs on, in the folder `profile.recordings` next to the profile, for
+  all operators. An hour takes 170 MB, or 350 MB with both sides: the radio is on the left channel
+  and the microphone on the right.
+- A recording goes on while you look at another tab. It ends when you choose another panel or close the page, and after 4 hours. What was recorded is kept.
+- For the microphone the browser needs HTTPS or `http://localhost`, as for [Transmit audio](#transmit-audio).
+- In some countries you have to ask the other station before you record it, or play it on air.
+
 ### Audio over a slow connection
 
 Over [HTTPS](#remote-access-and-https), audio is compressed with Opus in both directions: about 26 kbit/s
@@ -1314,7 +1360,7 @@ instead of 390 (receive) and 770 (transmit). This needs Chrome or Edge 94,
 Firefox 130 (not on Android) or Safari 26, or newer; others get the
 uncompressed sound. Without HTTPS browsers offer no Opus. On the ShackHub
 computer itself the sound stays uncompressed. To choose yourself, set **Sound**
-of the **Receive audio** or **Microphone** control in the panel editor to *Opus*
+of the **Receive audio**, **Microphone** or **Recorder** control in the panel editor to *Opus*
 or *Uncompressed*.
 
 ### Antenna switches
