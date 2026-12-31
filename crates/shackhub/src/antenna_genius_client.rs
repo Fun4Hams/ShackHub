@@ -92,6 +92,7 @@ async fn session(
     // switches with its protocol may have more.
     let mut ports: Vec<usize> = (1..=ag::PORTS.len()).collect();
     tx.ports(&ports, rep).await?;
+    let mut trouble = String::new();
     let mut poll = tokio::time::interval(Duration::from_millis(poll_ms.max(200)));
     poll.tick().await;
     loop {
@@ -111,6 +112,19 @@ async fn session(
                 if let Some((seq, code)) = ag::answer_of(line) {
                     let cmd = tx.sent.get(&seq).cloned().unwrap_or_default();
                     let port = cmd.strip_prefix("port get ").and_then(|p| p.parse::<usize>().ok());
+                    if port.is_some() && code == 0 {
+                        trouble.clear();
+                    }
+                    // The switch is there, its relays do not answer: said
+                    // once, and not for every port and every poll.
+                    if port.is_some() && code == ag::RELAYS_SILENT {
+                        let why = ag::refusal(line);
+                        if trouble != why {
+                            rep.log(format!("the Antenna Genius reports: {why}"));
+                            trouble = why;
+                        }
+                        continue;
+                    }
                     if let Some(port) = port.filter(|p| code != 0 && *p > 2) {
                         ports.retain(|p| *p != port);
                         continue;

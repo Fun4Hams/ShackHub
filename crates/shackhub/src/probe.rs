@@ -4,6 +4,7 @@
 
 use futures_util::StreamExt;
 use serde::Serialize;
+use shackhub_core::antenna_genius as ag;
 use shackhub_core::config::{Endpoint, KenwoodDialect};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -226,25 +227,40 @@ async fn rigctld(address: &str) -> Result<ProbeResult, String> {
     }
 }
 
-/// Read the Antenna Genius greeting (`V4.0.22 AG`).
+/// Read the Antenna Genius greeting (`V4.0.22 AG`), and ask for a port:
+/// a switch may answer although its relays do not work.
 async fn antenna_genius(address: &str) -> Result<ProbeResult, String> {
     let s = tokio::net::TcpStream::connect(address)
         .await
         .map_err(|e| explain(address, e))?;
+    let (r, mut w) = s.into_split();
+    let mut r = BufReader::new(r);
     let mut line = String::new();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        BufReader::new(s).read_line(&mut line),
-    )
-    .await
-    .map_err(|_| format!("{address} accepted the connection but sent no greeting"))?
-    .map_err(|e| e.to_string())?;
+    tokio::time::timeout(Duration::from_secs(2), r.read_line(&mut line))
+        .await
+        .map_err(|_| format!("{address} accepted the connection but sent no greeting"))?
+        .map_err(|e| e.to_string())?;
     let line = line.trim();
     match line.strip_prefix('V').and_then(|v| v.split_once(' ')) {
-        Some((version, kind)) if kind.starts_with("AG") => Ok(ok(
-            format!("Antenna Genius answers (firmware {version})"),
-            None,
-        )),
+        Some((version, kind)) if kind.starts_with("AG") => {
+            let found = format!("Antenna Genius answers (firmware {version})");
+            let _ = w.write_all(b"C1|port get 1\r").await;
+            let asked = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.ok()? == 0 {
+                        return None;
+                    }
+                    if let Some((1, code)) = ag::answer_of(&line) {
+                        return (code != 0).then(|| ag::refusal(&line));
+                    }
+                }
+            });
+            match asked.await {
+                Ok(Some(why)) => Err(format!("{found}, but reports: {why}")),
+                _ => Ok(ok(found, None)),
+            }
+        }
         _ => Err(format!(
             "{address} answered '{line}', not like an Antenna Genius (port 9007)"
         )),
@@ -597,6 +613,37 @@ mod tests {
         let r = probe(&ep).await;
         assert!(r.ok, "{}", r.detail);
         assert_eq!(r.freq, Some(14_074_000));
+    }
+
+    #[tokio::test]
+    async fn antenna_genius_with_an_error() {
+        for (answer, good) in [
+            (
+                "R1|0|port 1 auto=0 band=0 rxant=1 txant=1 tx=0 inhibit=0\n",
+                true,
+            ),
+            ("R1|42|the relay board does not answer\n", false),
+        ] {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = l.local_addr().unwrap().to_string();
+            tokio::spawn(async move {
+                let (s, _) = l.accept().await.unwrap();
+                let (r, mut w) = s.into_split();
+                w.write_all(b"V1.0.0 AG\n").await.unwrap();
+                let mut cmd = Vec::new();
+                BufReader::new(r).read_until(b'\r', &mut cmd).await.unwrap();
+                assert_eq!(cmd, b"C1|port get 1\r");
+                w.write_all(answer.as_bytes()).await.unwrap();
+            });
+            let r = antenna_genius(&address).await;
+            match good {
+                true => assert!(r.unwrap().ok),
+                false => assert_eq!(
+                    r.err().unwrap(),
+                    "Antenna Genius answers (firmware 1.0.0), but reports: the relay board does not answer"
+                ),
+            }
+        }
     }
 
     #[tokio::test]

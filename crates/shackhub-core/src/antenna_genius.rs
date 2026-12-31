@@ -16,6 +16,10 @@
 use crate::state::Value;
 use std::collections::BTreeMap;
 
+/// The error code of an antenna matrix whose relay modules do not answer. An
+/// Antenna Genius does not have it.
+pub const RELAYS_SILENT: u32 = 0x42;
+
 /// Band id → name, from `band list`.
 pub type Bands = BTreeMap<u32, String>;
 
@@ -67,6 +71,17 @@ pub fn answer_of(line: &str) -> Option<(u32, u32)> {
     let seq = parts.next()?.parse().ok()?;
     let code = u32::from_str_radix(parts.next()?.trim(), 16).ok()?;
     Some((seq, code))
+}
+
+/// Why a command was refused: the text of the answer, or the code if there
+/// is none.
+pub fn refusal(line: &str) -> String {
+    let mut parts = line.trim().splitn(3, '|').skip(1);
+    let code = parts.next().unwrap_or("").trim();
+    match parts.next().map(str::trim) {
+        Some(text) if !text.is_empty() => text.to_string(),
+        _ => format!("error {code}"),
+    }
 }
 
 /// State from a message: a `port …` line, a `band …` line (stored in
@@ -185,6 +200,8 @@ mod tests {
         assert!(decode(m, &mut b).contains(&("port.b.band".into(), Value::Text(String::new()))));
         assert_eq!(message("R3|31|unknown command"), None);
         assert_eq!(answer_of("R3|31|x"), Some((3, 0x31)));
+        assert_eq!(refusal("R3|31|x y\r"), "x y");
+        assert_eq!(refusal("R3|FF|"), "error FF");
     }
 
     #[test]
