@@ -298,8 +298,8 @@ in one of them takes the radio there. ShackHub only receives with it; it has no 
   of one. Choose a smaller width on a slow computer.
 - **Range:** 1 MHz to 4.2 GHz.
 
-Not tested with a real HackRF yet, only with a simulated one: `cargo run --release --example rtl_stick`,
-with the address `127.0.0.1:1234`.
+Tried with a real HackRF One. To try it without one, start `cargo run --release --example rtl_stick`
+and use the address `127.0.0.1:1234`.
 
 ## Formulas
 
