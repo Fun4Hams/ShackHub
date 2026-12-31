@@ -135,6 +135,7 @@ pub fn watch(
     let sound = match source {
         Source::Tci((url, receiver)) => format!("{url} {receiver}"),
         Source::Device(name) => name.clone(),
+        Source::Stick(name, _) => format!("stick {name}"),
     };
     streams.watch(
         (sound, mode, dial.key.clone(), us.mine.clone()),

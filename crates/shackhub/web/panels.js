@@ -1479,7 +1479,9 @@ const panels = (() => {
       meters.classList.toggle("bad", alc > 30);
       drawHeard();
     }
-    const target = () => rx()?.[2] === "1" && ctx.enabled && app.me?.tx !== false && app.me?.role !== "viewer";
+    // A stick only listens, and always in the upper sideband.
+    const isStick = () => app.profile?.endpoints?.[rx()?.[1]]?.kind === "rtl_tcp";
+    const target = () => rx()?.[2] === "1" && !isStick() && ctx.enabled && app.me?.tx !== false && app.me?.role !== "viewer";
     function settings(t = "set") {
       kept.hz = Math.min(2900, Math.max(200, Math.round(+hz.value) || 1500));
       kept.most = +most.value;
@@ -1774,7 +1776,7 @@ const panels = (() => {
       run.textContent = d ? "Stop" : "Decode";
       run.setAttribute("aria-pressed", !!d);
       dial.textContent = [hz && fmtFreq(hz), m].filter(Boolean).join(" ");
-      const side = m && !UPPER.test(m) ? `${kept.mode.toUpperCase()} needs USB or DIGU, the radio is on ${m}` : "";
+      const side = m && !isStick() && !UPPER.test(m) ? `${kept.mode.toUpperCase()} needs USB or DIGU, the radio is on ${m}` : "";
       const bad = d ? d.says || side || clock() : "";
       says.textContent = says.title = bad;
       says.classList.toggle("bad", !!bad);

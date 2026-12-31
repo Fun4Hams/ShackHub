@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! An RTL-SDR stick that is not there, with CW and RTTY stations on several
-//! bands and a broadcast station: to try a receiver without hardware.
+//! An RTL-SDR stick that is not there, with CW, RTTY and FT8 stations on
+//! several bands and a broadcast station: to try a receiver without hardware.
 //!
 //! ```text
 //! cargo run --release --example rtl_stick            # or: … rtl_stick -- 1235 loud
@@ -10,6 +10,7 @@
 //! `loud` turns the broadcast station up until the stick is overloaded. It
 //! prints the commands it gets. Like the real `rtl_tcp` it takes one client.
 
+use mfsk_core::prelude::{encode, Mode, TxAudio};
 use shackhub_core::{cw, rtty};
 use std::f64::consts::TAU;
 use std::time::Duration;
@@ -106,6 +107,50 @@ fn stations(loud: bool) -> Vec<Station> {
     all
 }
 
+/// A station that sends FT8 in every second period.
+struct Ft8 {
+    hz: f64,
+    odd: bool,
+    /// 500 times a second, from the start of the period.
+    wave: Vec<(f32, f32)>,
+}
+
+fn ft8() -> Vec<Ft8> {
+    let mut all = Vec::new();
+    for (dial, n) in [(7_074_000.0, 1), (14_074_000.0, 2), (28_074_000.0, 3)] {
+        for (i, (text, hz)) in [
+            ("CQ DL#ABC JN58", 700.0),
+            ("K1ABC OK#XYZ -12", 1200.0),
+            ("CQ DX JA#XYZ PM95", 2100.0),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let text = text.replace('#', &n.to_string());
+            println!("{:.2} kHz, FT8: {text}", (dial + hz) / 1000.0);
+            let tx = encode(Mode::Ft8, &text).unwrap();
+            let sound = tx.synthesize_i16(&TxAudio::new(12_000, 1500.0), 20_000);
+            let mut wave = vec![(0.0, 0.0); tx.tx_buffer_start(12_000) / 24];
+            // The tone at 1500 Hz comes to 0, and its mirror goes out.
+            wave.extend(sound.chunks(24).enumerate().map(|(at, part)| {
+                let mut sum = (0f32, 0f32);
+                for (k, s) in part.iter().enumerate() {
+                    let (y, x) = (-TAU * ((at * 24 + k) as f64 / 8.0).fract()).sin_cos();
+                    sum.0 += *s as f32 / 20_000.0 * x as f32 / 12.0;
+                    sum.1 += *s as f32 / 20_000.0 * y as f32 / 12.0;
+                }
+                sum
+            }));
+            all.push(Ft8 {
+                hz: dial + hz,
+                odd: i == 1,
+                wave,
+            });
+        }
+    }
+    all
+}
+
 fn random(seed: &mut u32) -> f32 {
     *seed ^= *seed << 13;
     *seed ^= *seed >> 17;
@@ -120,8 +165,8 @@ struct Voice {
     level: f32,
 }
 
-async fn client(mut socket: TcpStream, all: &[Station]) -> std::io::Result<()> {
-    socket.write_all(b"RTL0\0\0\0\x05\0\0\0\x1d").await?;
+async fn client(mut socket: TcpStream, all: &[Station], ft8: &[Ft8]) -> std::io::Result<()> {
+    socket.write_all(b"RTL0\0\0\xDE\x40\0\0\0\x1d").await?;
     let (mut r, mut w) = socket.into_split();
     let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
     let reader = tokio::spawn(async move {
@@ -139,6 +184,7 @@ async fn client(mut socket: TcpStream, all: &[Station]) -> std::io::Result<()> {
         };
         all.len()
     ];
+    let mut turns = vec![(1.0f64, 0.0f64); ft8.len()];
     let (mut began, mut sent) = (Instant::now(), 0.0f64);
     while !reader.is_finished() {
         while let Ok((what, value)) = commands.try_recv() {
@@ -183,6 +229,32 @@ async fn client(mut socket: TcpStream, all: &[Station]) -> std::io::Result<()> {
                 v.turn = (v.turn.0 / size, v.turn.1 / size);
             }
         }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        for (s, turn) in ft8.iter().zip(&mut turns) {
+            let sends = (now / 15.0) as u64 % 2 == s.odd as u64;
+            if !sends || (s.hz - center).abs() > rate * 0.49 {
+                continue;
+            }
+            let (y, x) = (TAU * (s.hz - center) / rate).sin_cos();
+            let from = (now % 15.0) * 500.0;
+            for (i, out) in sum.iter_mut().enumerate() {
+                let at = from + i as f64 * 500.0 / rate;
+                let (k, part) = (at as usize, at.fract() as f32);
+                let (Some(a), Some(b)) = (s.wave.get(k), s.wave.get(k + 1)) else {
+                    break;
+                };
+                let (p, q) = (a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part);
+                let (c, d) = (turn.0 as f32, turn.1 as f32);
+                out.0 += (p * c - q * d) * 0.004;
+                out.1 += (p * d + q * c) * 0.004;
+                *turn = (turn.0 * x - turn.1 * y, turn.0 * y + turn.1 * x);
+            }
+            let size = turn.0.hypot(turn.1);
+            *turn = (turn.0 / size, turn.1 / size);
+        }
         let bytes: Vec<u8> = sum
             .iter()
             .flat_map(|(a, b)| [*a, *b])
@@ -201,11 +273,12 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let port = args.iter().find_map(|a| a.parse().ok()).unwrap_or(1234u16);
     let all = stations(args.iter().any(|a| a == "loud"));
+    let ft8 = ft8();
     let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     println!("simulated stick at 127.0.0.1:{port}");
     while let Ok((socket, _)) = listener.accept().await {
         println!("connected");
-        let _ = client(socket, &all).await;
+        let _ = client(socket, &all, &ft8).await;
         println!("disconnected");
     }
 }

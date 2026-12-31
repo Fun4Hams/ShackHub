@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A radio's receive audio for web pages: over TCI, or from a sound device
-//! on this computer (the USB port of a transceiver). It is only fetched while
+//! A radio's receive audio for web pages: over TCI, from a sound device on
+//! this computer (the USB port of a transceiver), or made from the signal of a
+//! stick. It is only fetched while
 //! a page listens.
 
 use crate::live_stream::{self, Feed, TciReader, TciSource, Watching};
 use crate::mic::Line;
+use crate::rtl_tcp_client::{self, Signals};
+use crate::spectrum_stream::IqUse;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, SampleFormat};
 use shackhub_core::audio::{AudioFrame, Packer};
+use shackhub_core::demod::{Demod, Listen};
+use shackhub_core::spectrum::Complex32;
+use std::collections::VecDeque;
 use std::hash::Hash;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -22,12 +28,35 @@ pub enum Source {
     Tci(TciSource),
     /// The name or ID of a sound device.
     Device(String),
+    /// Made from the signal of this receiver, see `rtl_tcp_client`.
+    Stick(String, For),
+}
+
+/// Who listens to a stick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum For {
+    /// People: in the mode and with the filter of the receiver.
+    Ears,
+    /// FT8 and FT4: always the upper sideband.
+    Ft8,
+}
+
+impl Source {
+    /// The same for the FT8 decoder.
+    pub fn for_ft8(self) -> Self {
+        match self {
+            Source::Stick(name, _) => Source::Stick(name, For::Ft8),
+            other => other,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct Streams {
     tci: live_stream::Streams<TciSource, Packet>,
     devices: live_stream::Streams<String, Packet>,
+    sticks: live_stream::Streams<(String, For), Packet>,
+    signals: Signals,
 }
 
 /// Packets a page may be late, about half a second.
@@ -36,6 +65,13 @@ const NO_AUDIO: &str =
     "The radio sends no audio over TCI. Is it switched on, and does its software support it?";
 
 impl Streams {
+    pub fn new(signals: Signals) -> Self {
+        Streams {
+            signals,
+            ..Default::default()
+        }
+    }
+
     pub fn watch(&self, source: &Source) -> Watching<Packet> {
         match source {
             Source::Tci(s) => {
@@ -55,7 +91,54 @@ impl Streams {
                 let name = name.clone();
                 std::thread::spawn(move || record(&name, &Arc::new(feed)));
             }),
+            Source::Stick(name, to) => self.sticks.watch((name.clone(), *to), BACKLOG, |feed| {
+                let user = Receiver {
+                    listen: match to {
+                        For::Ears => Box::new(self.signals.listening(name)),
+                        For::Ft8 => Box::new(Listen::digital),
+                    },
+                    demod: None,
+                    ready: VecDeque::new(),
+                };
+                tokio::spawn(rtl_tcp_client::stream(
+                    feed,
+                    self.signals.clone(),
+                    name.clone(),
+                    user,
+                ));
+            }),
         }
+    }
+}
+
+/// Makes the sound of a stick.
+struct Receiver {
+    listen: Box<dyn Fn() -> Listen + Send>,
+    demod: Option<Demod>,
+    /// About one packet comes from each block, but not always.
+    ready: VecDeque<Packet>,
+}
+
+impl IqUse<Packet> for Receiver {
+    fn rate(&self) -> Option<u32> {
+        self.demod.as_ref().map(Demod::rate)
+    }
+
+    fn push(
+        &mut self,
+        rate: u32,
+        samples: &[Complex32],
+        center: f64,
+        dial: Option<f64>,
+    ) -> Option<Packet> {
+        let listen = (self.listen)();
+        if self.rate() != Some(rate) {
+            self.demod = Some(Demod::new(rate, listen));
+        }
+        let (d, ready) = (self.demod.as_mut()?, &mut self.ready);
+        d.listen(listen);
+        d.push(samples, dial? - center, |p| ready.push_back(Arc::new(p)));
+        ready.pop_front()
     }
 }
 

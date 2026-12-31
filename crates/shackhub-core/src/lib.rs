@@ -17,6 +17,7 @@ pub mod cw_keyer;
 pub mod cw_skimmer;
 mod cw_words;
 pub mod default_panel;
+pub mod demod;
 pub mod dxcluster;
 pub mod encoder;
 pub mod engine;

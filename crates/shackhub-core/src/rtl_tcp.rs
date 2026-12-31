@@ -6,7 +6,9 @@
 //!
 //! Keys of the endpoint (`radio.<endpoint>.…`):
 //! - `rx1.vfo.a.freq`: where one listens, in Hz
-//! - `rx1.mode`: only kept, the stick sends everything there is
+//! - `rx1.mode`: how the sound is made (`demod.rs`)
+//! - `rx1.filter.low`, `rx1.filter.high`: its filter, in Hz beside the
+//!   frequency; a new mode brings its own
 //! - `rx1.dds`: the middle of the signal (read only)
 //! - `rx1.gain_db`: in dB, or `auto`; no effect with direct sampling
 //! - `rx1.level`: the strongest moment lately, in dB below full scale (read
@@ -47,6 +49,8 @@ pub fn hello(b: &[u8; HELLO]) -> Option<&'static str> {
         4 => "FC2580",
         5 => "R820T",
         6 => "R828D",
+        // The simulated one: PSK Reporter must not hear of its stations.
+        0xDE40 => "Demo",
         _ => "unknown tuner",
     })
 }

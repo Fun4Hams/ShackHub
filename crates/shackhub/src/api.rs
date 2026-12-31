@@ -45,7 +45,7 @@
 //! - `GET  /api/ws`                 WebSocket with live events (see `hub.rs`)
 //! - `GET  /`                       the web UI
 
-use crate::audio_stream::Source;
+use crate::audio_stream::{For, Source};
 use crate::auth::{self, Auth, Who};
 use crate::endpoint_util::json_to_value;
 use crate::ft8_qso::{Command, Env, Operators, Settings, Start};
@@ -290,10 +290,10 @@ pub async fn serve(
     let api = Api {
         events: events.clone(),
         contest: std::sync::Arc::new(crate::contest::Counter::beside(&path, hub.clone())),
-        hub,
         auth: Auth::new(path.clone()),
         streams: Default::default(),
-        sounds: Default::default(),
+        sounds: crate::audio_stream::Streams::new(hub.signals()),
+        hub,
         ft8: Default::default(),
         ft8_tx: Default::default(),
         skimmers: Default::default(),
@@ -1752,9 +1752,7 @@ async fn audio_source(api: &Api, endpoint: &str, receiver: u32) -> Result<Source
     match (e["kind"].as_str(), e["url"].as_str(), e["audio"].as_str()) {
         (Some("tci"), Some(url), _) => Ok(Source::Tci((url.to_string(), receiver))),
         (_, _, Some(device)) => Ok(Source::Device(device.to_string())),
-        (Some("rtl_tcp"), ..) => Err(format!(
-            "ShackHub makes no sound from “{endpoint}” yet, only a spectrum and lists of CW and RTTY stations"
-        )),
+        (Some("rtl_tcp"), ..) => Ok(Source::Stick(endpoint.to_string(), For::Ears)),
         _ => Err(format!(
             "“{endpoint}” has no sound device yet. Choose one under Devices, with Edit"
         )),
@@ -1888,7 +1886,7 @@ async fn ft8_session(
 ) {
     let says = |s: &str| Message::Text(serde_json::json!({ "says": s }).to_string().into());
     let source = match audio_source(&api, &endpoint, receiver).await {
-        Ok(s) => s,
+        Ok(s) => s.for_ft8(),
         Err(why) => {
             let _ = socket.send(says(&why)).await;
             return;
@@ -1897,7 +1895,8 @@ async fn ft8_session(
     let dial = format!("radio.{endpoint}.rx{}.vfo.a.freq", receiver + 1);
     let state = api.ask(ApiRequest::GetState).await.unwrap_or_default();
     // The radio transmits on its first receiver's frequency.
-    let operator = (receiver == 0).then(|| api.ft8_tx.of(&endpoint, || ft8_env(&api, &endpoint)));
+    let sends = receiver == 0 && !matches!(source, Source::Stick(..));
+    let operator = sends.then(|| api.ft8_tx.of(&endpoint, || ft8_env(&api, &endpoint)));
     let watch = |state: &BTreeMap<String, Value>| {
         let hz = match state.get(&dial) {
             Some(Value::Number(hz)) => Some(*hz),
@@ -2001,7 +2000,7 @@ async fn ft8_session(
             // The login may have ended, or the sound come from elsewhere.
             _ = check.tick() => {
                 if api.auth.who(token.as_deref()).is_none()
-                    || audio_source(&api, &endpoint, receiver).await.as_ref() != Ok(&source)
+                    || audio_source(&api, &endpoint, receiver).await.map(Source::for_ft8).as_ref() != Ok(&source)
                 {
                     return;
                 }

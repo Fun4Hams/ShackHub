@@ -205,7 +205,7 @@ ICOM_KEYS = {
     "rx1.split", "tx.ptt", "tx.drive", "rx1.meter.s", "tx.meter.power", "tx.meter.swr",
 }
 # Keys of radios that an RTL-SDR stick has too.
-STICK_KEYS = {"rx1.vfo.a.freq", "rx1.mode"}
+STICK_KEYS = {"rx1.vfo.a.freq", "rx1.mode", "rx1.filter.low", "rx1.filter.high"}
 # Raw CI-V commands (hex: command, sub-command, data), as on the IC-7300,
 # IC-705, IC-9700 and IC-7610. ShackHub adds FE FE <radio> E0 … FD.
 ICOM = [
