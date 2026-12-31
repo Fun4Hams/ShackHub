@@ -537,7 +537,8 @@ reports; ShackHub adds frequency, band, mode, power and the time in UTC.
   set them up in Wavelog's `config.php` (`$config['callbook'] = 'qrz';` with
   `qrz_username` and `qrz_password`).
 - **Station location** lists all locations of all your Wavelog accounts. The
-  browser remembers your choice for each radio.
+  browser remembers your choice for each radio and operator. If the location has another callsign than
+  the operator, the panel warns you, because the QSO would go into the log of somebody else.
 - **Mode** is taken from the radio. For a data mode the radio does not say
   which one it is, so choose FT8, RTTY and so on yourself.
 - **Time:** the QSO begins when you type the call and ends when you log it.
@@ -586,6 +587,10 @@ of each panel opened alone, says who operates now, and switches it for every win
 Everyone with the role operator or admin can switch. It is refused while the radio transmits, while
 FT8 is running, and as long as an FT8 QSO is not logged yet. QSOs that wait for Wavelog still go to
 the station location they were logged for.
+
+If each operator has a Wavelog account of their own, enter both accounts under **Devices** in the same
+Wavelog entry, and both names, separated by a comma, as **Accounts** of the radio. The names of the accounts are up to you; what counts is the callsign of the
+station locations in Wavelog. The radio then appears live in both accounts, whoever operates.
 
 ### Switching something over HTTP
 
