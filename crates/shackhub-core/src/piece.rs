@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Cuts a narrow piece out of a wide signal, for the skimmers: they need a
-//! part of one band, and a stick sends 2.4 MHz.
+//! Cuts a narrow piece out of a wide signal, for the skimmers and the
+//! sound: they need a part of one band, and a stick sends 2.4 MHz.
 
 use rustfft::num_complex::{Complex32, Complex64};
 
@@ -74,7 +74,12 @@ pub struct Cutter {
 
 impl Cutter {
     pub fn new(rate: u32) -> Self {
-        let by = (rate as f64 / RATE as f64).round().max(1.0) as usize;
+        Self::to(rate, RATE)
+    }
+
+    /// To about `out` samples a second.
+    pub fn to(rate: u32, out: u32) -> Self {
+        let by = (rate as f64 / out as f64).round().max(1.0) as usize;
         // From 0.4 to 0.6 of the new rate; what is folded back by that stays
         // outside of the clean part. Blackman-Harris: 92 dB.
         let n = 40 * by + 1;

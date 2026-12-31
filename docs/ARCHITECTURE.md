@@ -381,7 +381,9 @@ the converter and the correction of the clock. With `follow`, the engine adds sy
 between the two (`SyncRule::following`), on while `radio.<stick>.follow` is. The
 skimmers get a piece of 240 kHz around the part of the band they need
 (`piece.rs`), as reading 2.4 MHz would take ten times the work.
-`examples/rtl_stick.rs` is a stick to test with.
+`demod.rs` makes the sound from it, one for listening and, always in USB with a steady level, one
+for FT8. `examples/rtl_stick.rs` is a stick to test with; its tuner is called Demo, which keeps
+its stations from PSK Reporter.
 
 Spots from `dx_cluster` endpoints are not state: the hub keeps the latest one
 per cluster, call and band (at most 2000) and sends them to pages as `spots`

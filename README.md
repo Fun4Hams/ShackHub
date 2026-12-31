@@ -48,7 +48,7 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
   switches over MQTT or HTTP, N1MM Logger+ / DXLog.net, DX clusters,
   Wavelog, MQTT and HTTP (e.g. smart-home switches).
 - **A second receiver:** an RTL-SDR stick gives any radio a waterfall, and CW and
-  RTTY skimmers for the whole band.
+  RTTY skimmers for the whole band, FT8 decodes and a second receiver to listen to.
 - **Several radios:** a selector button moves one set of controls to the
   next radio; `sync` keeps radios on the same frequency and mode.
 - **Automation:** macros, formulas, band-dependent automations.
@@ -225,8 +225,8 @@ a Yaesu FTX-1 in step with it. Details:
 
 A radio such as the FTX-1 does not send its signal to the computer, so ShackHub can't show
 a waterfall of it. An RTL-SDR stick beside it can: it gives the radio a spectrum up to
-2.4 MHz wide, and [CW](#cw-skimmer) and [RTTY](#rtty-skimmer) skimmers that go on reading the
-band while you work on the radio.
+2.4 MHz wide, [CW](#cw-skimmer) and [RTTY](#rtty-skimmer) skimmers and [FT8](#ft8-and-ft4)
+decodes that go on while you work on the radio, and a second receiver to listen to.
 
 > **Protect the stick.** The power of a transmitter destroys it. Give it an antenna of its own,
 > away from the transmitting one, or a switch that takes it off the antenna while you transmit.
@@ -238,8 +238,8 @@ band while you work on the radio.
    only use it in your own network.
 2. **Devices → Add radio or service → RTL-SDR stick**. Enter the address, for example
    `192.168.1.50:1234`, and choose the radio it goes along with.
-3. **Panels → Edit**: add **Spectrum**, **CW skimmer** or **RTTY skimmer**; those of the stick have
-   its name.
+3. **Panels → Edit**: add **Spectrum**, **CW skimmer**, **RTTY skimmer**, **FT8 decodes** or
+   **Receive audio**; those of the stick have its name.
 
 ![Spectrum, CW and RTTY stations from an RTL-SDR stick beside an FTX-1](docs/images/panel-rtl-stick.png)
 
@@ -255,10 +255,13 @@ band while you work on the radio.
 - **Frequency:** if stations are a little off, enter the **Frequency correction**. 1 ppm is 14 Hz on 20 m.
 - **One program at a time:** `rtl_tcp` serves only one. ShackHub connects while a page shows the
   spectrum or a skimmer runs, and lets go a few seconds later.
-- **No sound yet:** listening and FT8 with a stick are not possible yet.
+- **Listening:** SSB, CW, AM and FM, also broadcast stations on VHF. **Modes** sets the mode while the
+  stick is on its own; otherwise it has that of the radio. There is no squelch or noise reduction.
+- **FT8 and FT4:** the stick decodes what is up to 4.8 kHz above its frequency, whatever the
+  mode is. It only listens: to call a station, use an FT8 control of the radio.
 - **Network:** 2.4 MHz takes about 40 Mbit/s. Choose a smaller width on Wi-Fi.
 
-This is tested with a simulated stick only. To try it without one, start
+Tested with a Nooelec NESDR SMArt and an FTX-1. To try it without a stick, start
 `cargo run --release --example rtl_stick` and use the address `127.0.0.1:1234`.
 
 ## Formulas

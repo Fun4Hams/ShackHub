@@ -9,6 +9,7 @@ use crate::endpoint_util::{drain, Batch, Reporter};
 use crate::live_stream::{Feed, Says, CONNECTING};
 use crate::runtime::{EndpointCmd, Event};
 use crate::spectrum_stream::IqUse;
+use shackhub_core::demod::Listen;
 use shackhub_core::rtl_tcp::{hello, Samples, Stick, HELLO, HIGHEST, LOWEST};
 use shackhub_core::spectrum::Complex32;
 use shackhub_core::state::Value;
@@ -47,6 +48,9 @@ struct Signal {
     /// Kept when the profile is loaded again: then the engine knows what is
     /// tuned to and does not tell it again.
     dial: Mutex<Option<f64>>,
+    mode: Mutex<Option<String>>,
+    /// How its sound is made.
+    listen: Mutex<Listen>,
 }
 
 /// The signals of all receivers, by the name of the endpoint.
@@ -62,9 +66,17 @@ impl Signals {
                 says: watch::channel(CONNECTING.into()).0,
                 wanted: Notify::new(),
                 dial: Mutex::new(None),
+                mode: Mutex::new(None),
+                listen: Mutex::new(Listen::new("", 0.0)),
             })
         };
         all.entry(name.to_string()).or_insert_with(new).clone()
+    }
+
+    /// How the sound of the receiver `name` is made now.
+    pub fn listening(&self, name: &str) -> impl Fn() -> Listen + Send + 'static {
+        let signal = self.of(name);
+        move || *signal.listen.lock().unwrap()
     }
 }
 
@@ -122,6 +134,7 @@ struct Client {
     dial: Option<f64>,
     center: Option<f64>,
     gain: Option<f64>,
+    listen: Option<Listen>,
     hold: bool,
 }
 
@@ -140,10 +153,35 @@ impl Client {
         let c = self.cfg.stick.center(hz, self.center);
         let moved = self.center.replace(c) != Some(c);
         self.rep.state("rx1.vfo.a.freq", Value::Number(hz));
+        self.fit();
         if moved {
             self.rep.state("rx1.dds", Value::Number(c));
         }
         moved
+    }
+
+    fn mode(&mut self, mode: String) {
+        self.rep.state("rx1.mode", Value::Text(mode.clone()));
+        *self.signal.mode.lock().unwrap() = Some(mode);
+        self.fit();
+    }
+
+    /// Another kind of sound brings its own filter.
+    fn fit(&mut self) {
+        let Some(mode) = self.signal.mode.lock().unwrap().clone() else {
+            return;
+        };
+        let new = Listen::new(&mode, self.dial.unwrap_or_default());
+        if self.listen.map(|l| l.kind) != Some(new.kind) {
+            self.hear(new);
+        }
+    }
+
+    fn hear(&mut self, l: Listen) {
+        self.listen = Some(l);
+        *self.signal.listen.lock().unwrap() = l;
+        self.rep.state("rx1.filter.low", Value::Number(l.low));
+        self.rep.state("rx1.filter.high", Value::Number(l.high));
     }
 
     fn show_gain(&self) {
@@ -183,7 +221,17 @@ impl Client {
                     }
                     self.rep.state(&suffix, value);
                 }
-                "rx1.mode" => self.rep.state(&suffix, value),
+                "rx1.mode" => self.mode(value.to_string()),
+                "rx1.filter.low" | "rx1.filter.high" => {
+                    let now = self.listen.zip(value.as_f64());
+                    let new = now.and_then(|(l, hz)| match suffix.ends_with("low") {
+                        true => l.with_edges(hz, l.high),
+                        false => l.with_edges(l.low, hz),
+                    });
+                    if let Some(l) = new {
+                        self.hear(l);
+                    }
+                }
                 _ => {}
             }
         }
@@ -344,6 +392,7 @@ pub async fn run(
         signal,
         dial: None,
         center: None,
+        listen: None,
         hold: false,
     };
     c.say(CONNECTING);
@@ -355,9 +404,13 @@ pub async fn run(
         }
         None if !c.cfg.follow => {
             c.tune(START);
-            c.rep.state("rx1.mode", Value::Text("LSB".into()));
+            c.mode("LSB".into());
         }
         None => {}
+    }
+    let mode = c.signal.mode.lock().unwrap().clone();
+    if let (Some(mode), None) = (mode, c.listen) {
+        c.mode(mode);
     }
     c.show_gain();
     c.rep.state("rx1.hold", Value::Bool(false));
@@ -395,6 +448,8 @@ pub async fn run(
             Ok((stream, tuner)) => {
                 last.clear();
                 let address = &c.cfg.address;
+                // PSK Reporter leaves out what is only simulated.
+                c.rep.state("info.device", Value::Text(tuner.into()));
                 c.rep
                     .log(format!("connected to rtl_tcp at {address} ({tuner})"));
                 if !c.wanted() {

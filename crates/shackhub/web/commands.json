@@ -64,7 +64,8 @@
 "desc": "Lower filter edge",
 "values": "Hz",
 "kinds": [
-"tci"
+"tci",
+"rtl_tcp"
 ]
 },
 {
@@ -72,7 +73,8 @@
 "desc": "Upper filter edge",
 "values": "Hz",
 "kinds": [
-"tci"
+"tci",
+"rtl_tcp"
 ]
 },
 {
