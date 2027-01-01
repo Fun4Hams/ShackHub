@@ -25,8 +25,8 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
 > **Status:** 1.4, with [FT8 and FT4](#ft8-and-ft4), a [CW skimmer](#cw-skimmer),
 > [CW sending](#cw-sending) and [RTTY](#rtty-sending) in web panels. ShackHub is tested with
 > Thetis, an FTX-1 and the Behringer X-Touch One and Universal; rotators and
-> antenna switches so far with simulated devices only. RTTY sending is tested with an FTX-1 into a
-> dummy load.
+> antenna switches so far with simulated devices only. RTTY sending is tested with
+> Thetis and an FTX-1, but not yet in a QSO.
 > The profile format is
 > stable (`version: 1`); later releases update older profiles by themselves.
 > New here? Start with [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md).
@@ -632,7 +632,7 @@ RTTY Roundup, for example, choose `ARRL-RTTY`, type `001` and leave **Counts up*
 that [takes turns](#several-operators) here has its own number. The number is the same in
 [CW sending](#cw-sending) and [RTTY sending](#rtty-sending), where `{nr}` in a message sends it. If a received number has the short N and T from CW, they are logged as 9 and
 0: `2T` becomes 20. ShackHub checks no duplicates and writes no Cabrillo file; Wavelog
-does that. So far it has only been tested with a simulated Wavelog.
+does that. Logging with a number is tested with a real Wavelog, but not yet in a contest.
 
 Other logging programs, such as N1MM Logger+ and Log4OM, can get the QSO too,
 see [Send QSOs to a logging program](#send-qsos-to-a-logging-program).
@@ -1094,7 +1094,7 @@ Read the tuned station and answer it, with text and stored messages. ShackHub ma
 tones itself (AFSK, usually 2125 and 2295 Hz) and sends them as transmit audio, as for
 [FT8](#ft8-and-ft4). So the radio needs transmit audio in ShackHub: over TCI, or with a
 sound device chosen for it under **Devices**.
-So far it has only been tested with a simulated radio, not on the air.
+It is tested with Thetis and an FTX-1, but not yet in a QSO on the air.
 
 1. Add **RTTY sending** to a panel: **Panels → Edit**, it is in the list.
 2. Set the radio to DIGL or LSB (DATA-L with Yaesu), without speech processor.
