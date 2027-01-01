@@ -562,7 +562,10 @@ the screen gets the normal grid:
 ```
 
 `/panel/<name>` serves the same page with a `<base>`, and `panels.js` then
-shows that panel alone.
+shows that panel alone. It links a web app manifest of its own
+(`/panel/<name>/manifest.webmanifest`), so each panel can be installed as an
+app. There is no service worker: nothing works without ShackHub, and old files
+after an update would be worse than none.
 
 The panel editor (`web/panel-editor.js`) works on one panel at a time: its
 surface plus the mappings and feedback rules that belong to it alone. A rule

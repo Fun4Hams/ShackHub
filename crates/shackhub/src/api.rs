@@ -65,7 +65,7 @@ use crate::tx_level::Book;
 use crate::wavelog_client::{Answer, Ask};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::Response;
 use axum::response::{Html, IntoResponse};
@@ -173,10 +173,29 @@ pub async fn serve(
 ) {
     let (listen_tx, mut listen_rx) = watch::channel(listen);
     let app = Router::new()
-        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/", get(|| async { page(INDEX_HTML.to_string()) }))
+        // What a browser needs to install the page as an app.
+        .route(
+            "/manifest.webmanifest",
+            get(|| async { manifest("ShackHub", "") }),
+        )
+        .route(
+            "/icons/{file}",
+            get(|Path(f): Path<String>| async move { icon(&f) }),
+        )
         // One panel alone, for a bookmark on a tablet or phone.
-        .route("/panel/{name}", get(|| async { panel_page("../") }))
-        .route("/panel/{name}/", get(|| async { panel_page("../../") }))
+        .route(
+            "/panel/{name}",
+            get(|uri: Uri| async move { panel_page("../", &uri) }),
+        )
+        .route(
+            "/panel/{name}/",
+            get(|uri: Uri| async move { panel_page("../../", &uri) }),
+        )
+        .route(
+            "/panel/{name}/manifest.webmanifest",
+            get(|Path(n): Path<String>| async move { manifest(&n.replace('_', " "), "../../") }),
+        )
         .route(
             "/app.js",
             get(|| async { static_file("text/javascript", APP_JS) }),
@@ -432,13 +451,78 @@ const COMMANDS_JSON: &str = include_str!("../web/commands.json");
 /// The IARU band plans for the band maps.
 const BANDPLAN_JSON: &str = include_str!("../web/bandplan.json");
 
-/// The page, with links relative to where it really is.
-fn panel_page(base: &str) -> impl IntoResponse {
-    Html(INDEX_HTML.replacen("<head>", &format!("<head>\n<base href=\"{base}\">"), 1))
+/// Ask again each time, so that an update never mixes old and new files.
+const FRESH: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-cache");
+
+fn page(html: String) -> Response {
+    ([FRESH], Html(html)).into_response()
+}
+
+/// The page, with links relative to where it really is, and as an app of its
+/// own.
+fn panel_page(base: &str, uri: &Uri) -> Response {
+    let name = uri.path().trim_end_matches('/').rsplit('/').next();
+    // Still percent-encoded; these few may be in an address as they are.
+    let name = name
+        .unwrap_or_default()
+        .replace('&', "%26")
+        .replace('"', "%22")
+        .replace('<', "%3C");
+    let html = INDEX_HTML
+        .replacen("<head>", &format!("<head>\n<base href=\"{base}\">"), 1)
+        .replacen(
+            "href=\"manifest.webmanifest\"",
+            &format!("href=\"panel/{name}/manifest.webmanifest\""),
+            1,
+        );
+    page(html)
 }
 
 fn static_file(mime: &'static str, body: &'static str) -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, mime)], body)
+    ([(header::CONTENT_TYPE, mime), FRESH], body)
+}
+
+/// The web app manifest. All addresses are relative to the manifest's own, so
+/// they also fit behind a reverse proxy on a subpath.
+fn manifest(name: &str, root: &str) -> Response {
+    let icon = |file: &str, size: &str, purpose: &str| {
+        serde_json::json!({
+            "src": format!("{root}icons/{file}"),
+            "sizes": size,
+            "type": "image/png",
+            "purpose": purpose,
+        })
+    };
+    let m = serde_json::json!({
+        "name": name,
+        "short_name": name,
+        "start_url": "./",
+        "scope": "./",
+        "display": "standalone",
+        "background_color": "#0f1216",
+        "theme_color": "#171b21",
+        "icons": [
+            icon("icon-192.png", "192x192", "any"),
+            icon("icon-512.png", "512x512", "any"),
+            icon("maskable-512.png", "512x512", "maskable"),
+        ],
+    });
+    (
+        [(header::CONTENT_TYPE, "application/manifest+json"), FRESH],
+        m.to_string(),
+    )
+        .into_response()
+}
+
+fn icon(file: &str) -> Response {
+    let body: &'static [u8] = match file {
+        "icon-192.png" => include_bytes!("../web/icons/icon-192.png"),
+        "icon-512.png" => include_bytes!("../web/icons/icon-512.png"),
+        "maskable-512.png" => include_bytes!("../web/icons/maskable-512.png"),
+        "apple-touch-icon.png" => include_bytes!("../web/icons/apple-touch-icon.png"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, "image/png"), FRESH], body).into_response()
 }
 
 #[derive(serde::Serialize)]
@@ -3161,6 +3245,20 @@ mod starter_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_links_its_own_app() {
+        let links = |path: &str| {
+            let r = panel_page("../../", &path.parse().unwrap());
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX);
+            let html = futures_util::FutureExt::now_or_never(body)
+                .unwrap()
+                .unwrap();
+            String::from_utf8(html.to_vec()).unwrap()
+        };
+        assert!(links("/panel/My%20FT8/").contains("href=\"panel/My%20FT8/manifest.webmanifest\""));
+        assert!(links("/panel/a\"b&c/").contains("href=\"panel/a%22b%26c/manifest.webmanifest\""));
+    }
 
     #[test]
     fn band_plans_are_in_order() {

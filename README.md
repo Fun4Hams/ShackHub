@@ -1414,9 +1414,28 @@ lockout.
 screens an arrangement of their own, with fewer controls if you like. **Open
 alone** shows a panel at its own address, `/panel/<name>`, without the rest of
 the page: bookmark it on an old phone and use that as a small control unit.
-**Full screen** hides the browser as well (iPhones do not allow it). The
+**Full screen** hides the browser as well (iPhones do not allow it; install
+the panel there, see below). The
 screen stays on only over HTTPS; otherwise set that in the device. To reach
 ShackHub from another device, see **Settings → Web UI access**.
+
+**Install it as an app.** ShackHub, or a single panel with **Open alone**, can
+have its own icon and a window without the address bar:
+
+| Browser | How |
+|---|---|
+| Chrome or Edge on a computer | the install icon in the address bar, or **Install** in the browser's menu |
+| Chrome on Android | menu → **Add to Home screen** → **Install** |
+| Safari on iPhone and iPad | **Share** → **Add to Home Screen** |
+| Safari on a Mac | **File** → **Add to Dock** |
+
+This needs HTTPS, see [remote access](#remote-access-and-https), or the
+ShackHub computer itself (`http://localhost:8737`). Over plain HTTP you
+usually get only a bookmark. The app is the same page: ShackHub has to run
+and be reachable, and updating ShackHub updates the app. On an iPhone it asks
+you to log in once more. If you want both, install the panels first: once
+ShackHub itself is installed, some browsers open a panel in it instead of
+offering to install it.
 
 Panels are stored in the profile, see
 [web panels](docs/ARCHITECTURE.md#36-feedback-state--midi).
