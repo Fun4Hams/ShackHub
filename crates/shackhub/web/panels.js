@@ -21,6 +21,7 @@ const panels = (() => {
     ? decodeURIComponent(location.pathname.replace(/\/$/, "").split("/").pop()) : null;
   if (only) { name = only; document.body.classList.add("panel-only"); }
   const held = new Map(); // control -> function that lets go
+  let refusedWhy = ""; // why ShackHub closed the connection
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -4128,6 +4129,7 @@ const panels = (() => {
     const me = app.me || {};
     const tx = ["microphone", "cw_keyer", "rtty_keyer"].includes(type) || transmits(maps);
     if (!me.auth) return { tx, enabled: false, why: "Panels need a login" };
+    if (me.role === "listener") return { tx, enabled: false, why: "Only to watch and listen" };
     if (me.role !== "operator" && me.role !== "admin") return { tx, enabled: false, why: "Your account may only watch" };
     if (tx && !me.tx) return { tx, enabled: false, why: "Your account may not transmit" };
     return { tx, enabled: true };
@@ -4208,6 +4210,14 @@ const panels = (() => {
     }
     const a = el("a", "", "ShackHub");
     a.href = "./#panels";
+    if (app.me?.role === "listener") { // the rest is not for them
+      a.textContent = app.me.open ? "Log in" : "Log out";
+      a.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        await api("POST", "/api/logout");
+        location.href = new URL("./", document.baseURI);
+      });
+    }
     b.append(a);
   }
   let drawnFor = null;
@@ -4319,7 +4329,7 @@ const panels = (() => {
   return {
     contest: contestShow,
     operator,
-    hello(p) { shows = p; online = true; if (["operator", "admin"].includes(app.me?.role)) loadTapes(); $("#panel").classList.remove("offline"); note(); draw(); },
+    hello(p) { shows = p; online = true; refusedWhy = ""; if (["operator", "admin"].includes(app.me?.role)) loadTapes(); $("#panel").classList.remove("offline"); note(); draw(); },
     update() { dxNews++; if (online) draw(); },
     show(panel, control, s) {
       (shows[panel] ||= {})[control] = s;
@@ -4353,11 +4363,12 @@ const panels = (() => {
     },
     // Without a connection nothing on the panel is true any more. The
     // bridge has let go of everything by itself.
+    closed(why) { refusedWhy = why; },
     offline() { online = false;
       mic?.stop();
       letGo();
       $("#panel").classList.add("offline");
-      if (only) { $("#panel-note").textContent = "No connection to ShackHub. Trying again…"; $("#panel-note").classList.remove("hidden"); }
+      if (only) { $("#panel-note").textContent = refusedWhy || "No connection to ShackHub. Trying again…"; $("#panel-note").classList.remove("hidden"); }
     },
     // For the editor: draw a control that does nothing, and take over the grid.
     build(id, c, maps, feedback, kind, columns) {

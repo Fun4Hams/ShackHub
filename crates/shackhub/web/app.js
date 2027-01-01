@@ -54,8 +54,15 @@ async function api(method, path, body, text = false) {
 // ---------------------------------------------------------------- login
 app.me = { auth: false, user: null, role: "admin", tx: true };
 async function checkLogin() {
-  const r = await api("GET", "/api/me");
+  let r = await api("GET", "/api/me");
   if (!r.ok) return false;
+  // A panel that is open to everyone asks for no login.
+  if (r.data.auth && !r.data.user && panels.only && (await api("POST", "/api/visit", { panel: panels.only })).ok) r = await api("GET", "/api/me");
+  // A listener has one panel, and nothing else to see.
+  if (r.data.role === "listener" && panels.only !== r.data.panel) {
+    location.replace(new URL(`panel/${encodeURIComponent(r.data.panel)}/`, document.baseURI));
+    return false;
+  }
   app.me = r.data;
   document.body.dataset.role = r.data.role || "";
   const who = $("#who");
@@ -133,6 +140,9 @@ function onEvent(ev) {
       panels.contest(ev.contest || {});
       panels.spots(ev.spots || [], true);
       panels.hello(ev.panels || {});
+      break;
+    case "closed": // the connection ends after this
+      panels.closed(ev.message);
       break;
     case "panel":
       panels.show(ev.panel, ev.control, ev.show);
@@ -2513,31 +2523,52 @@ async function loadUsers() {
   if (!r.ok) { body.textContent = r.data.message || r.data; return; }
   const users = r.data;
   const rows = users.map((u) => `<div class="dev"><span class="dot ${u.role === "admin" ? "up" : ""}"></span>
-      <div><b>${esc(u.name)}</b> <span class="muted">${esc(u.role)}${u.tx ? " · may transmit" : ""}${app.me.user === u.name ? " · you" : ""}</span></div>
+      <div><b>${esc(u.name)}</b> <span class="muted">${esc(u.role)}${u.panel ? ` · panel “${esc(u.panel)}”` : ""}${u.open ? " · without login" : ""}${u.listening ? ` · ${u.listening} listening now` : ""}${u.tx ? " · may transmit" : ""}${app.me.user === u.name ? " · you" : ""}</span></div>
       <div class="dev-actions"><button data-user-edit="${esc(u.name)}">Edit</button><button data-user-del="${esc(u.name)}">Remove</button></div></div>`).join("");
   body.innerHTML = `${users.length ? `<div class="dev-list">${rows}</div>` : `<p class="note">No accounts: the web UI is open to everyone who can reach it. The first account you add must be an admin; after that everyone logs in.</p>`}
     <form id="user-form" class="form-grid" autocomplete="off">
       <label>Name <input name="name" required pattern="[A-Za-z0-9._\\-]+" placeholder="e.g. dl1abc"></label>
       <label>Role <select name="role">
+        <option value="listener">Listener: one panel, nothing else</option>
         <option value="viewer">Viewer: watch only</option>
         <option value="operator" ${users.length ? "selected" : ""}>Operator: operate the radios</option>
         <option value="admin" ${users.length ? "" : "selected"}>Admin: everything, incl. setup</option></select></label>
-      <label><input type="checkbox" name="tx" ${users.length ? "" : "checked"}> May transmit (PTT, tune)</label>
+      <label data-for-listener>Panel <select name="panel"></select></label>
+      <label data-for-listener><input type="checkbox" name="open"> Open to everyone, without a login</label>
+      <p class="note wide" data-for-listener id="user-listener"></p>
+      <label data-not-listener><input type="checkbox" name="tx" ${users.length ? "" : "checked"}> May transmit (PTT, tune)</label>
       <label>Password <input name="password" type="password" autocomplete="new-password" placeholder="at least 8 characters"></label>
       <div class="actions"><button type="submit" class="primary">Save account</button></div>
     </form>`;
   const f = $("#user-form");
+  const own = Object.entries(app.profile?.surfaces || {}).filter(([, s]) => s.kind === "web");
+  f.panel.append(...own.map(([n, s]) => new Option(s.title || n, n)));
+  const shape = () => {
+    const l = f.role.value === "listener";
+    f.querySelectorAll("[data-for-listener]").forEach((x) => x.classList.toggle("hidden", !l));
+    f.querySelectorAll("[data-not-listener]").forEach((x) => x.classList.toggle("hidden", l));
+    f.password.closest("label").classList.toggle("hidden", l && f.open.checked);
+    const n = $("#user-listener"), url = new URL(`panel/${encodeURIComponent(f.panel.value)}/`, document.baseURI).href;
+    if (!own.length) n.textContent = "Make a panel for listeners first: Panels → New panel.";
+    else n.replaceChildren("Their address: ", Object.assign(document.createElement("a"), { href: url, textContent: url, target: "_blank" }),
+      `. They see and hear what is on this panel and can't change anything.${f.open.checked ? " Everyone who knows the address hears whatever the radio is tuned to." : ""}`);
+  };
+  f.addEventListener("change", shape);
+  shape();
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = f.name.value.trim();
     const r = await api("PUT", "/api/users/" + encodeURIComponent(name),
-      { role: f.role.value, tx: f.tx.checked, password: f.password.value || null });
+      { role: f.role.value, tx: f.tx.checked, password: f.password.value || null, panel: f.panel.value || null, open: f.open.checked });
     setMsg($("#users-msg"), r.ok && r.data.ok, r.data.message || r.data);
     if (r.ok && r.data.ok) { f.password.value = ""; await checkLogin(); loadUsers(); loadServer(); }
   });
   body.querySelectorAll("[data-user-edit]").forEach((b) => b.addEventListener("click", () => {
     const u = users.find((x) => x.name === b.dataset.userEdit);
     f.name.value = u.name; f.role.value = u.role; f.tx.checked = u.tx;
+    if (u.panel) f.panel.value = u.panel;
+    f.open.checked = u.open;
+    shape();
     f.password.placeholder = "leave empty to keep the password";
     f.password.focus();
   }));

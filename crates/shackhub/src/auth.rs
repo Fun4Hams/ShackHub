@@ -5,7 +5,8 @@
 //! can reach it (as before). With accounts, every `/api/` request needs a
 //! session from `POST /api/login`, except the login itself and `/api/me`.
 //! Viewers may read, operators may also change radio values and press mapped
-//! buttons, admins may do everything. Keying the radio (PTT, tune) needs the
+//! buttons, admins may do everything. Listeners get one web panel only, see
+//! `listener.rs`. Keying the radio (PTT, tune) needs the
 //! account's TX right as well. Controllers on the computer are not affected.
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -29,6 +30,10 @@ pub struct Who {
     pub name: Option<String>,
     pub role: Role,
     pub tx: bool,
+    /// The one panel of a listener.
+    pub panel: Option<String>,
+    /// Anyone gets in as this listener.
+    pub open: bool,
 }
 
 impl Who {
@@ -37,6 +42,8 @@ impl Who {
             name: None,
             role: Role::Admin,
             tx: true,
+            panel: None,
+            open: false,
         }
     }
 }
@@ -108,7 +115,9 @@ impl Auth {
         Some(Who {
             name: Some(name.clone()),
             role: u.role,
-            tx: u.tx,
+            tx: u.tx && u.role != Role::Listener,
+            panel: u.panel.clone(),
+            open: u.open,
         })
     }
 
@@ -132,6 +141,23 @@ impl Auth {
             .sessions
             .insert(token.clone(), (name.to_string(), Instant::now()));
         token
+    }
+
+    /// The session of a listener whose panel is open to everyone. They all
+    /// share one, so that visitors don't pile up.
+    pub fn visit(&self, panel: &str) -> Option<String> {
+        let users = self.users();
+        let open = |u: &User| u.role == Role::Listener && u.open;
+        let (name, _) =
+            (users.iter()).find(|(_, u)| open(u) && u.panel.as_deref() == Some(panel))?;
+        let had = {
+            let g = self.inner.lock().unwrap();
+            let mut all = g.sessions.iter();
+            all.find(|(_, (n, _))| n == name).map(|(t, _)| t.clone())
+        };
+        // One that is too old is gone after this, and a new one starts.
+        let had = had.filter(|t| self.who(Some(t)).is_some());
+        Some(had.unwrap_or_else(|| self.start_session(name)))
     }
 
     pub fn logout(&self, token: &str) {
@@ -179,7 +205,11 @@ pub fn needed_role(method: &Method, path: &str) -> Role {
 
 /// Routes that work without a session.
 pub fn is_public(path: &str) -> bool {
-    !path.starts_with("/api/") || matches!(path, "/api/login" | "/api/logout" | "/api/me")
+    !path.starts_with("/api/")
+        || matches!(
+            path,
+            "/api/login" | "/api/logout" | "/api/me" | "/api/visit"
+        )
 }
 
 pub fn token_of(headers: &axum::http::HeaderMap) -> Option<String> {
@@ -244,6 +274,14 @@ pub fn check_accounts(users: &BTreeMap<String, User>) -> Result<(), String> {
             ));
         }
     }
+    for (name, u) in users {
+        let listener = u.role == Role::Listener;
+        if listener != u.panel.is_some() || (u.open && !listener) {
+            return Err(format!(
+                "'{name}': a listener needs a web panel, and only a listener has one"
+            ));
+        }
+    }
     if !users.is_empty() && !users.values().any(|u| u.role == Role::Admin) {
         return Err(
             "at least one account must be an admin, or nobody could manage the web UI".into(),
@@ -301,6 +339,7 @@ mod tests {
         assert_eq!(needed_role(&get, "/api/users"), Role::Admin);
         assert_eq!(needed_role(&put, "/api/server"), Role::Admin);
         assert!(Role::Admin > Role::Operator && Role::Operator > Role::Viewer);
+        assert!(Role::Viewer > Role::Listener);
     }
 
     #[test]
@@ -343,6 +382,25 @@ mod tests {
     }
 
     #[test]
+    fn only_an_open_panel_lets_visitors_in() {
+        let dir = std::env::temp_dir().join(format!("m2c-visit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.yaml");
+        let users = "users:\n  op: { password: x, role: admin }\n  \
+                     swl: { password: x, role: listener, tx: true, panel: swl, open: true }\n  \
+                     friend: { password: x, role: listener, panel: band }\n";
+        std::fs::write(&path, format!("name: t\n{users}")).unwrap();
+        let auth = Auth::new(path);
+        assert!(auth.visit("band").is_none() && auth.visit("shack").is_none());
+        let t = auth.visit("swl").unwrap();
+        assert_eq!(auth.visit("swl").as_ref(), Some(&t), "one for all");
+        let w = auth.who(Some(&t)).unwrap();
+        assert_eq!((w.role, w.tx), (Role::Listener, false));
+        assert_eq!(w.panel.as_deref(), Some("swl"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn an_admin_must_remain() {
         let mut u = BTreeMap::new();
         u.insert(
@@ -351,6 +409,8 @@ mod tests {
                 password: "x".into(),
                 role: Role::Operator,
                 tx: false,
+                panel: None,
+                open: false,
             },
         );
         assert!(check_accounts(&u).is_err());
@@ -362,9 +422,18 @@ mod tests {
                 password: "x".into(),
                 role: Role::Viewer,
                 tx: false,
+                panel: None,
+                open: false,
             },
         );
         assert!(check_accounts(&u).is_err());
+        u.remove("bad name");
+        let mut swl = u["op"].clone();
+        swl.role = Role::Listener;
+        u.insert("swl".into(), swl);
+        assert!(check_accounts(&u).is_err(), "without a panel");
+        u.get_mut("swl").unwrap().panel = Some("swl".into());
+        assert!(check_accounts(&u).is_ok());
         assert!(check_accounts(&BTreeMap::new()).is_ok());
     }
 }

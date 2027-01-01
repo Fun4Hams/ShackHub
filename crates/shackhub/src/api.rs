@@ -55,6 +55,7 @@ use crate::auth::{self, Auth, Who};
 use crate::endpoint_util::json_to_value;
 use crate::ft8_qso::{Command, Env, Operators, Settings, Start};
 use crate::hub::Hub;
+use crate::listener::{Allowed, Seat, Seats};
 use crate::opus::Compressor;
 use crate::pskreporter_client::{Reporter, Setup};
 use crate::recorder::{self, Recording, Shelf};
@@ -147,6 +148,7 @@ struct Api {
     qrz: crate::qrz_client::Client,
     psk: Reporter,
     contest: std::sync::Arc<crate::contest::Counter>,
+    seats: Seats,
 }
 
 impl Api {
@@ -316,6 +318,7 @@ pub async fn serve(
         .route("/api/rtty/{endpoint}/{rx}", get(rtty))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
+        .route("/api/visit", post(visit))
         .route("/api/me", get(me))
         .route("/api/users", get(list_users))
         .route(
@@ -338,6 +341,7 @@ pub async fn serve(
         skimmers: Default::default(),
         levels,
         shelf,
+        seats: Default::default(),
         qrz: Default::default(),
         psk,
         path,
@@ -656,7 +660,10 @@ async fn delete_mapping(State(api): State<Api>, Path(name): Path<String>) -> imp
     outcome(r)
 }
 
-async fn status(State(api): State<Api>) -> Json<serde_json::Value> {
+async fn status(State(api): State<Api>, Extension(who): Extension<Who>) -> Json<serde_json::Value> {
+    if who.role == Role::Listener {
+        return Json(serde_json::json!({}));
+    }
     Json(serde_json::to_value(api.hub.status_snapshot()).unwrap_or_default())
 }
 
@@ -1726,6 +1733,12 @@ impl PanelPage {
     }
 }
 
+/// Why a page gets nothing.
+fn closed(why: &str) -> Message {
+    let m = serde_json::json!({ "t": "closed", "message": why });
+    Message::Text(m.to_string().into())
+}
+
 async fn ws_session(api: Api, mut socket: WebSocket, page: PanelPage) {
     let (reply_tx, mut replies) = tokio::sync::mpsc::unbounded_channel::<String>();
     let mut rx = api.hub.subscribe();
@@ -1733,9 +1746,32 @@ async fn ws_session(api: Api, mut socket: WebSocket, page: PanelPage) {
     let mut profile = api.ask(ApiRequest::GetProfile).await.unwrap_or_default();
     // As for `/api/profile`.
     let who = api.auth.who(page.token.as_deref());
-    if who.is_none_or(|w| w.role < Role::Admin) {
+    if who.as_ref().is_none_or(|w| w.role < Role::Admin) {
         hide_secrets(&mut profile);
     }
+    let mut allowed = match &who {
+        None => return,
+        Some(w) => match api.listener(w).await {
+            None => None,
+            Some(Ok(a)) => Some(a),
+            Some(Err(why)) => {
+                let _ = socket.send(closed(why)).await;
+                return;
+            }
+        },
+    };
+    let account = who.as_ref().and_then(|w| w.name.clone());
+    let _seat = match &allowed {
+        None => None,
+        Some(_) => match api.seats.page(account.as_deref().unwrap_or("")) {
+            Some(s) => Some(s),
+            None => {
+                let why = "All places for listeners are taken at the moment";
+                let _ = socket.send(closed(why)).await;
+                return;
+            }
+        },
+    };
     let hello = serde_json::json!({
         "t": "hello",
         "version": env!("CARGO_PKG_VERSION"),
@@ -1748,6 +1784,11 @@ async fn ws_session(api: Api, mut socket: WebSocket, page: PanelPage) {
         "spots": api.hub.spots_snapshot(),
         "contest": api.contest.now(),
     });
+    let hello = match &allowed {
+        Some(a) => a.hello(hello),
+        None => hello,
+    };
+    let mut check = tokio::time::interval(std::time::Duration::from_secs(3));
     if socket
         .send(Message::Text(hello.to_string().into()))
         .await
@@ -1765,8 +1806,29 @@ async fn ws_session(api: Api, mut socket: WebSocket, page: PanelPage) {
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 };
+                let text = match &allowed {
+                    None => text,
+                    Some(a) => match a.event(&text) {
+                        Some(t) => t,
+                        None => continue,
+                    },
+                };
                 if socket.send(Message::Text(text.into())).await.is_err() {
                     return;
+                }
+            }
+            // The login may have ended or have other rights, and a listener's
+            // panel have changed.
+            _ = check.tick() => {
+                let now = api.auth.who(page.token.as_deref());
+                if now != who {
+                    return;
+                }
+                if let (Some(w), true) = (now, allowed.is_some()) {
+                    match api.listener(&w).await {
+                        Some(Ok(a)) => allowed = Some(a),
+                        _ => return,
+                    }
                 }
             }
             Some(text) = replies.recv() => {
@@ -1775,6 +1837,8 @@ async fn ws_session(api: Api, mut socket: WebSocket, page: PanelPage) {
                 }
             }
             msg = socket.recv() => match msg {
+                // Nothing a listener sends does anything.
+                Some(Ok(Message::Text(_) | Message::Binary(_))) if allowed.is_some() => {}
                 Some(Ok(Message::Text(t))) => {
                     if !page.message(&t, &reply_tx) {
                         return;
@@ -1823,6 +1887,53 @@ async fn spectrum(
     Ok(upgrade
         .max_message_size(1024)
         .on_upgrade(move |socket| spectrum_session(api, socket, token, endpoint, rx - 1)))
+}
+
+impl Api {
+    /// What a listener may have; None for the other accounts.
+    async fn listener(&self, who: &Who) -> Option<Result<Allowed, &'static str>> {
+        if who.role != Role::Listener {
+            return None;
+        }
+        let p = self.ask(ApiRequest::GetProfile).await.unwrap_or_default();
+        let a = who.panel.as_deref().and_then(|n| Allowed::new(&p, n));
+        Some(a.ok_or("This panel is not there any more"))
+    }
+
+    /// Whether a page may still have a receiver's signal or sound: its login
+    /// may have ended, and a listener gets only what is on the panel.
+    async fn may_hear(
+        &self,
+        token: &Option<String>,
+        what: &str,
+        endpoint: &str,
+        receiver: u32,
+    ) -> bool {
+        let Some(who) = self.auth.who(token.as_deref()) else {
+            return false;
+        };
+        match self.listener(&who).await {
+            None => true,
+            Some(a) => a.is_ok_and(|a| a.stream(what, endpoint, receiver + 1)),
+        }
+    }
+
+    /// The same at the start, with one of the places for listeners.
+    async fn seat(
+        &self,
+        token: &Option<String>,
+        what: &str,
+        endpoint: &str,
+        receiver: u32,
+    ) -> Option<Option<Seat>> {
+        if !self.may_hear(token, what, endpoint, receiver).await {
+            return None;
+        }
+        if self.auth.who(token.as_deref())?.role == Role::Listener {
+            return self.seats.stream().map(Some);
+        }
+        Some(None)
+    }
 }
 
 /// A radio's settings in the profile, if it is in use.
@@ -1899,6 +2010,9 @@ async fn audio_session(
     receiver: u32,
     mut opus: Option<Compressor>,
 ) {
+    let Some(_seat) = api.seat(&token, "audio", &endpoint, receiver).await else {
+        return;
+    };
     let source = match audio_source(&api, &endpoint, receiver).await {
         Ok(s) => s,
         Err(why) => {
@@ -1934,7 +2048,7 @@ async fn audio_session(
             }
             // The login may have ended, or the sound come from elsewhere.
             _ = check.tick() => {
-                if api.auth.who(token.as_deref()).is_none()
+                if !api.may_hear(&token, "audio", &endpoint, receiver).await
                     || audio_source(&api, &endpoint, receiver).await.as_ref() != Ok(&source)
                 {
                     return;
@@ -2298,6 +2412,9 @@ async fn ft8_session(
     receiver: u32,
     mode: shackhub_core::ft8::Mode,
 ) {
+    let Some(_seat) = api.seat(&token, "ft8", &endpoint, receiver).await else {
+        return;
+    };
     let says = |s: &str| Message::Text(serde_json::json!({ "says": s }).to_string().into());
     let source = match audio_source(&api, &endpoint, receiver).await {
         Ok(s) => s.for_ft8(),
@@ -2311,7 +2428,11 @@ async fn ft8_session(
     // The radio transmits on its first receiver's frequency.
     let own = matches!(source, Source::Stick(..));
     let radio = ft8_radio(&api, &endpoint, receiver).await;
-    let operator = (radio.as_ref()).map(|radio| api.ft8_tx.of(radio, || ft8_env(&api, radio)));
+    // The operator's QSOs and reports are not for listeners.
+    let who = api.auth.who(token.as_deref());
+    let listens = who.is_none_or(|w| w.role == Role::Listener);
+    let operator = (radio.as_ref().filter(|_| !listens))
+        .map(|radio| api.ft8_tx.of(radio, || ft8_env(&api, radio)));
     let watch = |state: &BTreeMap<String, Value>| {
         let hz = match state.get(&dial) {
             Some(Value::Number(hz)) => Some(*hz),
@@ -2408,13 +2529,13 @@ async fn ft8_session(
                 m["qso"]["levels"] = serde_json::json!(api.levels.of(radio.as_deref().unwrap_or_default()));
                 Message::Text(m.to_string().into())
             }
-            Ok(()) = psk.changed() => {
+            Ok(()) = psk.changed(), if !listens => {
                 let s = psk.borrow_and_update().clone();
                 Message::Text(serde_json::json!({ "psk": s }).to_string().into())
             }
             // The login may have ended, or the sound come from elsewhere.
             _ = check.tick() => {
-                if api.auth.who(token.as_deref()).is_none()
+                if !api.may_hear(&token, "ft8", &endpoint, receiver).await
                     || audio_source(&api, &endpoint, receiver).await.map(Source::for_ft8).as_ref() != Ok(&source)
                     || ft8_radio(&api, &endpoint, receiver).await != radio
                 {
@@ -2590,6 +2711,9 @@ async fn spectrum_session(
     endpoint: String,
     receiver: u32,
 ) {
+    let Some(_seat) = api.seat(&token, "spectrum", &endpoint, receiver).await else {
+        return;
+    };
     let source = match signal_source(&api, &endpoint, receiver).await {
         Ok(s) => s,
         Err(why) => {
@@ -2626,7 +2750,7 @@ async fn spectrum_session(
             }
             // The login may have ended, or the radio have another address.
             _ = check.tick() => {
-                if api.auth.who(token.as_deref()).is_none()
+                if !api.may_hear(&token, "spectrum", &endpoint, receiver).await
                     || signal_source(&api, &endpoint, receiver).await.as_ref() != Ok(&source)
                 {
                     return;
@@ -2722,7 +2846,20 @@ async fn skimmer_session(
     kind: Kind,
     q: SkimmerQuery,
 ) {
+    let what = match kind {
+        Kind::Cw | Kind::CwAlong => "cw",
+        Kind::Rtty { .. } => "rtty",
+    };
+    let Some(_seat) = api.seat(&token, what, &endpoint, receiver).await else {
+        return;
+    };
     let says = |s: &str| Message::Text(serde_json::json!({ "says": s }).to_string().into());
+    // Reading along belongs to sending.
+    let listens = |w: Who| w.role == Role::Listener;
+    let q = SkimmerQuery {
+        sound: q.sound && !api.auth.who(token.as_deref()).is_none_or(listens),
+        ..q
+    };
     let source = audio_source(&api, &endpoint, receiver).await;
     let signal = signal_source(&api, &endpoint, receiver).await;
     let sound = |source: &Source| {
@@ -2790,7 +2927,7 @@ async fn skimmer_session(
             }
             // The login may have ended, or the radio have another address.
             _ = check.tick() => {
-                if api.auth.who(token.as_deref()).is_none()
+                if !api.may_hear(&token, what, &endpoint, receiver).await
                     || audio_source(&api, &endpoint, receiver).await != source
                     || signal_source(&api, &endpoint, receiver).await != signal
                 {
@@ -2922,9 +3059,11 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
             .into_response();
     };
     let needed = auth::needed_role(req.method(), &path);
-    if who.role < needed {
+    let listens = who.role == Role::Listener && crate::listener::may_ask(req.method(), &path);
+    if who.role < needed && !listens {
         let what = match needed {
             Role::Admin => "an admin",
+            Role::Viewer => "a viewer, operator or admin",
             _ => "an operator or admin",
         };
         return (
@@ -2977,9 +3116,29 @@ async fn login(State(api): State<Api>, Json(b): Json<LoginBody>) -> Response {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct VisitBody {
+    panel: String,
+}
+
+/// Open a panel that is there for everyone.
+async fn visit(State(api): State<Api>, Json(b): Json<VisitBody>) -> Response {
+    match api.auth.visit(&b.panel) {
+        Some(t) => (
+            [(header::SET_COOKIE, auth::session_cookie(&t))],
+            StatusCode::NO_CONTENT,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn logout(State(api): State<Api>, headers: axum::http::HeaderMap) -> Response {
     if let Some(t) = auth::token_of(&headers) {
-        api.auth.logout(&t);
+        // The others who visit an open panel stay.
+        if !api.auth.who(Some(&t)).is_some_and(|w| w.open) {
+            api.auth.logout(&t);
+        }
     }
     (
         [(header::SET_COOKIE, auth::clear_cookie())],
@@ -2998,6 +3157,8 @@ async fn me(State(api): State<Api>, who: Option<Extension<Who>>) -> Json<serde_j
             "user": w.name,
             "role": w.role,
             "tx": w.tx,
+            "panel": w.panel,
+            "open": w.open,
         }),
         None => serde_json::json!({ "auth": enabled, "user": null }),
     })
@@ -3016,7 +3177,12 @@ async fn list_users(
     Ok(Json(serde_json::Value::Array(
         users
             .into_iter()
-            .map(|(n, u)| serde_json::json!({ "name": n, "role": u.role, "tx": u.tx }))
+            .map(|(n, u)| {
+                serde_json::json!({
+                    "name": n, "role": u.role, "tx": u.tx, "panel": u.panel, "open": u.open,
+                    "listening": api.seats.of(&n),
+                })
+            })
             .collect(),
     )))
 }
@@ -3028,6 +3194,10 @@ struct UserBody {
     role: Role,
     #[serde(default)]
     tx: bool,
+    #[serde(default)]
+    panel: Option<String>,
+    #[serde(default)]
+    open: bool,
 }
 
 /// Add an account or change one; a password left out keeps the old one.
@@ -3058,7 +3228,21 @@ async fn put_user(
             }
             None => None,
         };
-        let changed_password = password.is_some();
+        let listener = b.role == Role::Listener;
+        let panel = b.panel.filter(|p| listener && !p.is_empty());
+        if let Some(n) = &panel {
+            let p = api.ask(ApiRequest::GetProfile).await.unwrap_or_default();
+            if Allowed::new(&p, n).is_none() {
+                return Err(format!("there is no panel “{n}”, or it is switched off"));
+            }
+        }
+        // Nobody needs the password of a panel that is open to everyone.
+        let password = match password {
+            None if listener && b.open && !users.contains_key(&name) => Some("-".to_string()),
+            p => p,
+        };
+        // Listeners start again with what they may have now.
+        let changed_password = password.is_some() || listener;
         let hash = match (password, users.get(&name)) {
             (Some(h), _) => h,
             (None, Some(u)) => u.password.clone(),
@@ -3067,7 +3251,9 @@ async fn put_user(
         let user = User {
             password: hash,
             role: b.role,
-            tx: b.tx,
+            tx: b.tx && !listener,
+            panel,
+            open: b.open && listener,
         };
         users.insert(name.clone(), user.clone());
         auth::check_accounts(&users)?;
@@ -3130,6 +3316,11 @@ async fn profile(
     State(api): State<Api>,
     Extension(who): Extension<Who>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    if let Some(a) = api.listener(&who).await {
+        return a
+            .map(|a| Json(a.profile))
+            .map_err(|_| StatusCode::NOT_FOUND);
+    }
     let mut p = api.ask(ApiRequest::GetProfile).await?;
     if who.role < Role::Admin {
         hide_secrets(&mut p);

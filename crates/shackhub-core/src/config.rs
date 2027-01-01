@@ -217,12 +217,20 @@ pub struct User {
     /// May key the radio (PTT, tune) from the web UI and the REST API.
     #[serde(default)]
     pub tx: bool,
+    /// The web panel a listener gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
+    /// A listener's panel opens without a login.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
 }
 
 /// What a web UI account may do.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
+    /// One web panel to watch and listen to, and nothing else.
+    Listener,
     /// Watch only: state, meters, the live monitor.
     Viewer,
     /// Operate: change radio values and press mapped buttons.
