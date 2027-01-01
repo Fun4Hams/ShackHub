@@ -193,7 +193,7 @@ pub fn needed_role(method: &Method, path: &str) -> Role {
         // Storing a frequency or a direction is part of operating a radio.
         (false, "memories" | "directions") => Role::Operator,
         // Logging QSOs too, and it uses the callbook accounts.
-        (_, "qsos" | "contest" | "operator") | (true, "callbook") => Role::Operator,
+        (_, "qsos" | "contest" | "operator") | (true, "callbook" | "places") => Role::Operator,
         (_, "spots") => Role::Operator,
         // They have what other people said, and take up disk space.
         (_, "recordings") | (true, "record") => Role::Operator,

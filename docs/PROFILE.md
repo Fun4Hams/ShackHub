@@ -460,6 +460,7 @@ operators: [{ call: DL2XYZ, grid: JN58 }]    # others who take turns with it
 psk_reporter: { enabled: true, antenna: "Dipole, 10 m up" }   # public website
 qrz: { username: DL1ABC, password: "secret" }                 # callsign lookup
 iaru_region: 1                               # band plan: 1 (default), 2 or 3
+place_search: https://nominatim.example.org/search   # rotator: own Nominatim server instead of OpenStreetMap's
 memories:
   FT8 20 m: { freq: 14074000, mode: DIGU, filter: 3000 }
 directions: { Japan: 40, USA East: 297 }     # favorites of the rotator compass, in degrees

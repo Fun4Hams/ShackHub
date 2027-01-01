@@ -599,6 +599,17 @@ dialog.qsos { width: min(560px, calc(100vw - 24px)); }
 .pc-chips.changing button:not(.quiet) { border-style: dashed; }
 .pc-rotator form { display: flex; flex-direction: column; gap: 8px; justify-content: center; flex: 1; }
 .pc-rotator form.hidden { display: none; }
+.pc-rotator { position: relative; }
+.pc-rotator form.pc-where { flex: none; display: flex; }
+.pc-where input { width: 100%; min-width: 0; padding: 6px 10px; font-size: 14px; }
+.pc-places { display: flex; flex-direction: column; flex: none; max-height: 60%; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+.pc-places button { display: flex; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 0; border-radius: 0; background: none; text-align: left; font-size: 13px; }
+.pc-places button:hover, .pc-places button:focus-visible { background: var(--line); }
+.pc-places span, .pc-way > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-places p { margin: 0; padding: 7px 10px; font-size: 12px; color: var(--muted); }
+.pc-places b, .pc-way b { font-family: var(--mono); }
+.pc-way { display: flex; flex-direction: column; gap: 4px; flex: none; font-size: 13px; }
+.pc-way .pc-actions button { padding: 5px 10px; font-size: 13px; }
 .pc-rotator form label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .pc-rotator form input[type=number] { width: 5.5em; }
 .pc-says { font-size: 13px; color: var(--muted); }

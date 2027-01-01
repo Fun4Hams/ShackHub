@@ -3151,14 +3151,48 @@ const panels = (() => {
     const lat = n(m[2], "A") * 10 + +m[4] - 90 + (m[6] ? (n(m[6], "A") + 0.5) / 24 : 0.5);
     return [lat, lon];
   }
-  // "1234 km, 87°", the short way.
-  function wayTo(grid) {
-    const a = gridPlace(app.profile?.station?.grid), b = gridPlace(grid), r = Math.PI / 180;
-    if (!a || !b) return "";
+  // The short way from the own station to [latitude, longitude].
+  function bearing(b) {
+    const a = gridPlace(app.profile?.station?.grid), r = Math.PI / 180;
+    if (!a || !b) return null;
     const [f, g, l] = [a[0] * r, b[0] * r, (b[1] - a[1]) * r];
     const h = Math.sin((g - f) / 2) ** 2 + Math.cos(f) * Math.cos(g) * Math.sin(l / 2) ** 2, km = Math.round(2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h))));
     const at = Math.round(Math.atan2(Math.sin(l) * Math.cos(g), Math.cos(f) * Math.sin(g) - Math.sin(f) * Math.cos(g) * Math.cos(l)) / r + 360) % 360;
-    return km ? `${km} km, ${at}°` : "";
+    return { km, at };
+  }
+  // "1234 km, 87°"
+  function wayTo(grid) {
+    const w = bearing(gridPlace(grid));
+    return w?.km ? `${w.km} km, ${w.at}°` : "";
+  }
+
+  // ---------------------------------------------------------- places
+  // Countries and cities by their English and German names, loaded when they
+  // are needed.
+  let atlas = null;
+  const plain = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ß/g, "ss").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  // München is also typed as Muenchen.
+  const typed = (s) => plain(s.toLowerCase().replace(/[äöü]/g, (c) => ({ ä: "ae", ö: "oe", ü: "ue" })[c]));
+  const loadAtlas = () => atlas ??= fetch("places.json").then((r) => r.json()).then(({ countries, places: all }) => {
+    const words = (...n) => [...new Set(n.filter(Boolean).flatMap((x) => [plain(x), typed(x)]))];
+    const c = countries.map(([en, de, lat, lon, also = ""]) => ({ name: de && de !== en ? `${en} (${de})` : en, at: [lat, lon], names: words(en, de, ...also.split(" ")), in: [] }));
+    return [...c, ...all.map(([en, de, region, n, lat, lon]) => ({
+      name: `${de ? `${en} (${de})` : en}, ${region && plain(region) !== plain(en) ? region + ", " : ""}${countries[n][0]}`, at: [lat, lon], names: words(en, de), in: [...words(region), ...c[n].names],
+    }))];
+  }).catch((e) => { atlas = null; throw e; });
+  // The best ones for what was typed: "paris", "paris, texas", "jn58".
+  function findPlaces(all, text) {
+    const grid = /^[A-R]{2}\d\d([A-X]{2})?$/i.test(text.trim()) && gridPlace(text.trim());
+    if (grid) return [{ name: `Locator ${text.trim().slice(0, 4).toUpperCase()}${text.trim().slice(4).toLowerCase()}`, at: grid }];
+    const [what, ...rest] = text.split(",").map(plain).filter(Boolean), found = [];
+    if (!what) return [];
+    const within = (names, w) => names.some((n) => n.startsWith(w) || n.includes(" " + w));
+    for (const p of all) {
+      if (!rest.every((w) => within(p.in, w))) continue;
+      const how = p.names.includes(what) ? 0 : p.names.some((n) => n.startsWith(what)) ? 1 : within(p.names, what) ? 2 : p.in.some((n) => n.startsWith(what)) ? 3 : 4;
+      if (how < 4) found.push([how, p]);
+    }
+    return found.sort((a, b) => a[0] - b[0]).slice(0, 6).map(([, p]) => p);
   }
   // A card about a station, with links to its pages. It leaves the rest of the
   // page usable, above all what stops the transmitter. It does not close by a
@@ -3853,12 +3887,12 @@ const panels = (() => {
       b.addEventListener("click", run);
       return b;
     };
-    const close = () => { form.classList.add("hidden"); for (const n of [svg, foot, chips]) n.classList.remove("hidden"); };
-    function ask(name) { // no name: store a new one
+    const close = () => { form.classList.add("hidden"); for (const n of [svg, foot, chips, where]) n.classList.remove("hidden"); way.classList.toggle("hidden", !goal); };
+    function ask(name, place) { // no name: store a new one
       const old = name !== undefined, title = el("input"), to = el("input"), bad = el("small", "bad"), line = el("div", "pc-actions");
-      Object.assign(title, { maxLength: 40, value: name ?? "", placeholder: "Name, such as Japan", autocomplete: "off" });
+      Object.assign(title, { maxLength: 40, value: name ?? place?.name ?? "", placeholder: "Name, such as Japan", autocomplete: "off" });
       title.setAttribute("aria-label", "Name of the direction");
-      Object.assign(to, { type: "number", min: 0, max: 360, step: 1, value: old ? app.profile.directions[name] : heading === undefined ? "" : Math.round(heading) % 360 });
+      Object.assign(to, { type: "number", min: 0, max: 360, step: 1, value: old ? app.profile.directions[name] : place ? place.at : heading === undefined ? "" : Math.round(heading) % 360 });
       to.setAttribute("aria-label", "Heading in degrees");
       const act = async (method, n, body) => {
         const r = await api(method, "/api/directions/" + encodeURIComponent(n), body);
@@ -3878,7 +3912,7 @@ const panels = (() => {
       pair.append(to);
       form.replaceChildren(title, pair, line, bad);
       form.classList.remove("hidden");
-      for (const n of [svg, foot, chips]) n.classList.add("hidden");
+      for (const n of [svg, foot, chips, where, way, list]) n.classList.add("hidden");
       title.focus();
       title.select();
     }
@@ -3907,7 +3941,80 @@ const panels = (() => {
         chips.append(change);
       }
     }
-    e.append(head, svg, foot, ...(chips.childElementCount ? [chips] : []), form);
+    // ------------------------------------------ the way to a place
+    const where = el("form", "pc-where"), to = el("input"), list = el("div", "pc-places hidden"), way = el("div", "pc-way hidden");
+    let goal = null; // { name, km, at } of the place chosen
+    Object.assign(to, { type: "search", placeholder: "City, country or locator", autocomplete: "off", maxLength: 100, enterKeyHint: "search" });
+    to.setAttribute("aria-label", "Find the direction to a place");
+    where.append(to);
+    const shut = () => { list.classList.add("hidden"); list.replaceChildren(); };
+    const noWay = () => { goal = null; way.classList.add("hidden"); paint(); };
+    const turnTo = (h) => { if (reaches(h)) input(id, { choose: String(h) }); else problem(`The rotator can't point to ${deg(h)}.`); };
+    function pick(p) {
+      const w = bearing(p.at), back = w && (w.at + 180) % 360;
+      shut();
+      goal = { name: p.name, ...w };
+      const text = el("span", "", `${p.name}: ${w.km.toLocaleString("en").replaceAll(",", " ")} km`), line = el("div", "pc-actions");
+      text.title = p.name;
+      if (works) {
+        const short = small(`Turn to ${deg(w.at)}`, () => turnTo(w.at), "primary"), long = small(`Long path ${deg(back)}`, () => turnTo(back));
+        for (const [b, h] of [[short, w.at], [long, back]]) if (!reaches(h)) { b.disabled = true; b.title = "The rotator can't point there"; }
+        line.append(short, long, small("+ Save", () => ask(undefined, { name: p.name.split(/,| \(/)[0].slice(0, 40), at: w.at }), "quiet"));
+      } else line.append(el("b", "", `${deg(w.at)}, long path ${deg(back)}`));
+      way.replaceChildren(text, line);
+      way.classList.remove("hidden");
+      paint();
+    }
+    function offer(found, ...more) {
+      list.replaceChildren(...found.map((p) => {
+        const b = small("", () => { to.value = p.name.split(/,| \(/)[0]; pick(p); }), w = bearing(p.at);
+        b.append(el("span", "", p.name), el("b", "", w ? deg(w.at) : ""));
+        b.title = p.name;
+        return b;
+      }), ...more);
+      list.classList.toggle("hidden", !list.childElementCount);
+    }
+    let asked = 0;
+    async function look(enter) {
+      const text = to.value.trim(), mine = ++asked;
+      if (!text) { shut(); return noWay(); }
+      if (editor) return;
+      if (!gridPlace(app.profile?.station?.grid)) {
+        const p = el("p", "", "First enter your own locator: "), a = el("a", "", "Settings → Your station");
+        a.href = "#settings";
+        p.append(a);
+        return offer([], p);
+      }
+      const found = findPlaces(await loadAtlas().catch(() => []), text);
+      if (mine !== asked) return;
+      // Typed in full, or the only one.
+      if (enter && found.length && (found.length === 1 || !found[0].names || found[0].names.includes(plain(text.split(",")[0])))) return pick(found[0]);
+      const net = text.length > 2 && ["operator", "admin"].includes(app.me?.role) ? small("Search OpenStreetMap", () => online(text), "quiet") : null;
+      if (enter && !found.length && net) return online(text);
+      offer(found, ...(net ? [net] : found.length ? [] : [el("p", "", "Not found")]));
+    }
+    // Only when asked to: its rules forbid a search with every letter.
+    async function online(text) {
+      const mine = ++asked;
+      offer([], el("p", "", "Searching…"));
+      const r = await api("GET", "/api/places?q=" + encodeURIComponent(text)).catch(() => null);
+      if (mine !== asked) return;
+      const found = r?.ok ? r.data : [], from = el("p", "");
+      const says = !r ? "No answer from ShackHub" : r.ok ? "Not found. " : r.data?.message || "It could not be searched";
+      if (!found.length) from.append(says);
+      if (r?.ok) {
+        const a = el("a", "", "© OpenStreetMap contributors");
+        Object.assign(a, { href: "https://www.openstreetmap.org/copyright", target: "_blank", rel: "noopener" });
+        from.append(a);
+      }
+      offer(found.map((p) => ({ name: p.name, at: [p.lat, p.lon] })), from);
+    }
+    to.addEventListener("input", () => look(false));
+    to.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !list.classList.contains("hidden")) { ev.preventDefault(); shut(); } });
+    where.addEventListener("submit", (ev) => { ev.preventDefault(); look(true); });
+    // A listener does not get the station's place.
+    const canFind = app.me?.role !== "listener";
+    e.append(head, svg, foot, ...(canFind ? [list, way, where] : []), ...(chips.childElementCount ? [chips] : []), form);
 
     // The rotator this control turns, e.g. radio.rotor.rot
     const base = () => (ctx.maps[0]?.action?.set?.key ?? "")
@@ -3932,7 +4039,7 @@ const panels = (() => {
       turn(needle, heading);
       const off = to === undefined || heading === undefined ? 0 : Math.abs(((to - heading + 540) % 360) - 180);
       turn(target, off > 2 ? to : undefined);
-      turn(aim, aimed ?? undefined);
+      turn(aim, aimed ?? goal?.at);
       value.textContent = heading === undefined ? "–" : `${deg(heading)} ${NAMES[Math.round(heading / 45) % 8]}`;
       for (const [b, h] of marks) b.classList.toggle("on", !changing && to !== undefined && Math.abs(((to - h + 540) % 360) - 180) < 1);
       says.textContent = changing ? "Click a favorite to change it" : aimed !== null ? (reaches(aimed) ? `Turn to ${deg(aimed)}` : `Can't reach ${deg(aimed)}`)

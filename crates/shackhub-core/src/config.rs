@@ -66,6 +66,10 @@ pub struct Profile {
     /// the band maps show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iaru_region: Option<u8>,
+    /// Another address for the rotator's search for places (Nominatim's
+    /// `/search`); OpenStreetMap's own if not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_search: Option<String>,
     /// Login for looking up callsigns at QRZ.com.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qrz: Option<Qrz>,
@@ -2130,6 +2134,11 @@ impl Profile {
         let mut errors = Vec::new();
         if self.iaru_region.is_some_and(|r| !(1..=3).contains(&r)) {
             errors.push("iaru_region must be 1, 2 or 3".into());
+        }
+        if let Some(u) = &self.place_search {
+            if !u.starts_with("http://") && !u.starts_with("https://") {
+                errors.push("place_search must start with http:// or https://".into());
+            }
         }
         self.check_antenna_ports(&mut errors);
         errors.extend(self.memories.iter().filter_map(|(n, m)| m.check(n).err()));
