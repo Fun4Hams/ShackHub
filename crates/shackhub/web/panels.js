@@ -3194,6 +3194,65 @@ const panels = (() => {
     }
     return found.sort((a, b) => a[0] - b[0]).slice(0, 6).map(([, p]) => p);
   }
+  // ------------------------------------------------- where a callsign is from
+  // Countries by prefix, loaded when they are needed. The call areas of the
+  // large ones have a middle of their own.
+  const AREAS = {
+    "United States": { 1: [43.5, -71.5], 2: [42.5, -75], 3: [40.5, -77], 4: [34.5, -83], 5: [32.5, -95], 6: [37, -120], 7: [43, -113], 8: [40.5, -82.5], 9: [41, -88.5], 0: [42, -97] },
+    Canada: { 1: [45, -63], 2: [47, -72], 3: [45, -79], 4: [50, -97], 5: [51, -106], 6: [52, -114], 7: [50, -122], 8: [65, -120], 9: [46.5, -66], VO1: [48, -54], VO2: [53, -62], VY0: [64, -70], VY1: [61, -135], VY2: [46.3, -63] },
+    Australia: { 1: [-35.3, 149.1], 2: [-33, 149], 3: [-37.5, 145], 4: [-23, 148], 5: [-34, 138], 6: [-32, 117], 7: [-42, 147], 8: [-15, 132] },
+    "Asiatic Russia": { 8: [57, 65], 9: [56, 75], 0: [54, 115] },
+  };
+  let prefixes = null;
+  const loadPrefixes = () => prefixes ??= fetch("prefixes.json").then((r) => r.json())
+    .then(({ countries }) => new Map(countries.flatMap(([name, lat, lon, all]) => all.split(" ").map((p) => [p, { name, at: [lat, lon] }]))))
+    .catch((e) => { prefixes = null; throw e; });
+  const isCall = (t) => t.length < 16 && /^([A-Z0-9]{1,4}\/)?([A-Z]{1,2}|[A-Z]\d|\d[A-Z]{1,2})\d{1,4}[A-Z]{1,6}(\/[A-Z0-9]{1,4}){0,2}$/i.test(t);
+  // { name, at } of the country, or of the call area: EA8/DL1ABC is on the
+  // Canary Islands. Nothing for a ship or an aircraft.
+  function countryOf(all, call) {
+    const parts = call.toUpperCase().split("/");
+    let home = homeCall(call.toUpperCase());
+    if (all.has(home)) home = parts.find((p) => isCall(p) && !all.has(p)) ?? home; // VP2E/K1AA
+    const rest = parts.filter((p) => p !== home);
+    if (rest.some((p) => /^(MM|AM)$/.test(p))) return null;
+    const abroad = rest.find((p, i) => /^[A-Z0-9]*[A-Z][A-Z0-9]*$/.test(p) && !(p === parts.at(-1) && /^([A-Z]|QRPP?|LH|LGT|PM)$/.test(p)));
+    const area = rest.find((p) => /^\d$/.test(p));
+    const sign = abroad ?? (area ? home.replace(/\d(?=\D*$)/, area) : home);
+    if (!abroad && /^KG4([A-Z]|[A-Z]{3})$/.test(sign)) return { name: "United States, area 4", at: AREAS["United States"][4] };
+    for (let n = sign.length; n; n--) {
+      const c = all.get(sign.slice(0, n));
+      if (!c) continue;
+      const own = AREAS[c.name], digit = /^[A-Z]+(\d)/.exec(sign)?.[1], at = own?.[sign.slice(0, 3)] ?? own?.[digit];
+      return at ? { name: `${c.name}, area ${digit}`, at } : c;
+    }
+    return null;
+  }
+  // What Wavelog and QRZ.com know about a station, as far as they are set up.
+  async function whoIs(call, radio, tell) {
+    const place = logPlace(radio), band = String(app.state.get(`radio.${radio}.rx1.band`) ?? ""), found = {};
+    const ask = async (to) => (await api("GET", to).catch(() => null)) ?? { data: { message: "No answer from ShackHub" } };
+    tell?.(found, place || app.profile?.qrz);
+    if (place) {
+      const q = new URLSearchParams({ account: place.account, radio, mode: "", call, callbook: true });
+      const a = await ask(`/api/qsos/${encodeURIComponent(place.endpoint)}/lookup?${q}`), k = a.data;
+      if (a.ok) Object.assign(found, { name: k.name, grid: k.grid, country: k.country && country(k.country),
+        worked: k.worked_band ? `worked on ${band}` : k.worked ? `worked before, new on ${band || "this band"}` : "not worked yet" });
+      else found.bad = k?.message ?? "";
+    }
+    if (app.profile?.qrz && !(found.name && found.grid)) {
+      const a = await ask("/api/callbook?call=" + encodeURIComponent(call));
+      if (a.ok) for (const k of ["name", "grid", "country"]) found[k] ||= a.data[k];
+      else found.bad = [found.bad, a.data?.message].filter(Boolean).join(" · ");
+    }
+    return found;
+  }
+  // Away from home the locator of the callbook is the wrong one.
+  const gridOf = (call, found) => (call.includes("/") || !gridPlace(found.grid) ? null : found.grid);
+
+  // The compasses of this page that can turn: { el, rotator, name, reaches, turn }.
+  const compasses = new Set();
+
   // A card about a station, with links to its pages. It leaves the rest of the
   // page usable, above all what stops the transmitter. It does not close by a
   // click beside it: that click could call a station.
@@ -3230,32 +3289,28 @@ const panels = (() => {
     addEventListener("resize", put);
     close.addEventListener("click", () => box.close());
     box.addEventListener("close", () => { document.removeEventListener("keydown", away); removeEventListener("resize", put); if (whoCard === box) whoCard = null; box.remove(); });
-    // What Wavelog and QRZ.com know, as far as they are set up.
     (async () => {
-      const band = String(app.state.get(`radio.${radio}.rx1.band`) ?? ""), found = {};
-      const ask = async (to) => (await api("GET", to).catch(() => null)) ?? { data: { message: "No answer from ShackHub" } };
-      let bad = "";
-      const say = (wait) => {
-        const away = call.includes("/") ? "" : wayTo(found.grid);
+      const say = (found, wait, rough) => {
+        const grid = gridOf(call, found), w = !grid && rough && bearing(rough.at);
+        const away = grid ? wayTo(grid) : w ? `about ${w.at}°, ${w.km} km (middle of ${rough.name})` : "";
         about.textContent = [found.name, found.country, found.grid].filter(Boolean).join(" · ") || (wait ? "Looking…" : "");
-        more.textContent = [away, found.worked, bad].filter(Boolean).join(" · ");
+        more.textContent = [away, found.worked, found.bad].filter(Boolean).join(" · ");
         for (const p of [about, more]) p.classList.toggle("hidden", !p.textContent);
+        if (!wait) {
+          const at = grid ? bearing(gridPlace(grid)) : w, here = [...compasses].filter((c) => c.el.isConnected);
+          const ready = at ? here.filter((c, i) => here.findIndex((x) => x.rotator === c.rotator) === i) : [];
+          for (const c of ready) {
+            const b = el("button", "", `Turn ${ready.length > 1 ? c.name + " " : ""}to ${at.at}°`);
+            Object.assign(b, { type: "button", disabled: !c.reaches(at.at) });
+            if (b.disabled) b.title = "The rotator can't point there";
+            b.addEventListener("click", () => { c.turn(at.at); box.close(); });
+            links.append(b);
+          }
+        }
         put();
       };
-      say(place || app.profile?.qrz);
-      if (place) {
-        const q = new URLSearchParams({ account: place.account, radio, mode: "", call, callbook: true });
-        const a = await ask(`/api/qsos/${encodeURIComponent(place.endpoint)}/lookup?${q}`), k = a.data;
-        if (a.ok) Object.assign(found, { name: k.name, grid: k.grid, country: k.country && country(k.country),
-          worked: k.worked_band ? `worked on ${band}` : k.worked ? `worked before, new on ${band || "this band"}` : "not worked yet" });
-        else bad = k?.message ?? "";
-      }
-      if (app.profile?.qrz && !(found.name && found.grid)) {
-        const a = await ask("/api/callbook?call=" + encodeURIComponent(call));
-        if (a.ok) for (const k of ["name", "grid", "country"]) found[k] ||= a.data[k];
-        else bad = [bad, a.data?.message].filter(Boolean).join(" · ");
-      }
-      if (box.isConnected) say(false);
+      const found = await whoIs(call, radio, say), all = await loadPrefixes().catch(() => null);
+      if (box.isConnected) say(found, false, all && countryOf(all, call));
     })();
   }
   // Beside a callsign in a list, where a click on the line does something else.
@@ -3944,7 +3999,7 @@ const panels = (() => {
     // ------------------------------------------ the way to a place
     const where = el("form", "pc-where"), to = el("input"), list = el("div", "pc-places hidden"), way = el("div", "pc-way hidden");
     let goal = null; // { name, km, at } of the place chosen
-    Object.assign(to, { type: "search", placeholder: "City, country or locator", autocomplete: "off", maxLength: 100, enterKeyHint: "search" });
+    Object.assign(to, { type: "search", placeholder: "City, country, locator or callsign", autocomplete: "off", maxLength: 100, enterKeyHint: "search" });
     to.setAttribute("aria-label", "Find the direction to a place");
     where.append(to);
     const shut = () => { list.classList.add("hidden"); list.replaceChildren(); };
@@ -3954,12 +4009,12 @@ const panels = (() => {
       const w = bearing(p.at), back = w && (w.at + 180) % 360;
       shut();
       goal = { name: p.name, ...w };
-      const text = el("span", "", `${p.name}: ${w.km.toLocaleString("en").replaceAll(",", " ")} km`), line = el("div", "pc-actions");
+      const text = el("span", "", `${p.name}: ${p.rough ? "about " : ""}${w.km.toLocaleString("en").replaceAll(",", " ")} km`), line = el("div", "pc-actions");
       text.title = p.name;
       if (works) {
         const short = small(`Turn to ${deg(w.at)}`, () => turnTo(w.at), "primary"), long = small(`Long path ${deg(back)}`, () => turnTo(back));
         for (const [b, h] of [[short, w.at], [long, back]]) if (!reaches(h)) { b.disabled = true; b.title = "The rotator can't point there"; }
-        line.append(short, long, small("+ Save", () => ask(undefined, { name: p.name.split(/,| \(/)[0].slice(0, 40), at: w.at }), "quiet"));
+        line.append(short, long, small("+ Save", () => ask(undefined, { name: p.short ?? p.name.split(/,| \(/)[0].slice(0, 40), at: w.at }), "quiet"));
       } else line.append(el("b", "", `${deg(w.at)}, long path ${deg(back)}`));
       way.replaceChildren(text, line);
       way.classList.remove("hidden");
@@ -3986,12 +4041,36 @@ const panels = (() => {
         return offer([], p);
       }
       const found = findPlaces(await loadAtlas().catch(() => []), text);
+      const signs = isCall(text) && await loadPrefixes().catch(() => null);
       if (mine !== asked) return;
+      if (signs) {
+        const from = countryOf(signs, text), call = text.toUpperCase();
+        // A locator such as JN58TD looks like a callsign too.
+        if (enter) return found.length ? pick(found[0]) : station(call, from);
+        const b = small("", () => station(call, from));
+        b.append(el("span", "", from ? `${call}: ${from.name}` : `Look up ${call}`), el("b", "", from ? `≈ ${deg(bearing(from.at).at)}` : ""));
+        return offer(found, b);
+      }
       // Typed in full, or the only one.
       if (enter && found.length && (found.length === 1 || !found[0].names || found[0].names.includes(plain(text.split(",")[0])))) return pick(found[0]);
       const net = text.length > 2 && ["operator", "admin"].includes(app.me?.role) ? small("Search OpenStreetMap", () => online(text), "quiet") : null;
       if (enter && !found.length && net) return online(text);
       offer(found, ...(net ? [net] : found.length ? [] : [el("p", "", "Not found")]));
+    }
+    // A station: from its locator, else roughly from its country.
+    async function station(call, from) {
+      const mine = ++asked, radios = Object.values(app.profile?.endpoints || {}).flatMap((x) => (x.kind === "wavelog" ? Object.keys(x.radios || {}) : []));
+      let found = {};
+      if (["operator", "admin"].includes(app.me?.role)) {
+        offer([], el("p", "", `Looking up ${call}…`));
+        for (const r of radios) await loadPlaces(r);
+        found = await whoIs(call, radios.find((r) => logPlace(r)) ?? "");
+        if (mine !== asked) return;
+      }
+      const grid = gridOf(call, found);
+      if (grid) return pick({ name: [call, found.name, grid].filter(Boolean).join(" · "), short: call, at: gridPlace(grid) });
+      if (from) return pick({ name: `${call}, middle of ${from.name}`, short: call, at: from.at, rough: true });
+      offer([], el("p", "", [`No direction for ${call}`, found.bad].filter(Boolean).join(". ")));
     }
     // Only when asked to: its rules forbid a search with every letter.
     async function online(text) {
@@ -4009,7 +4088,7 @@ const panels = (() => {
       }
       offer(found.map((p) => ({ name: p.name, at: [p.lat, p.lon] })), from);
     }
-    to.addEventListener("input", () => look(false));
+    to.addEventListener("input", () => { if (goal) noWay(); look(false); });
     to.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !list.classList.contains("hidden")) { ev.preventDefault(); shut(); } });
     where.addEventListener("submit", (ev) => { ev.preventDefault(); look(true); });
     // A listener does not get the station's place.
@@ -4033,6 +4112,10 @@ const panels = (() => {
       const lo = now("min_az"), hi = now("max_az");
       return lo === undefined || hi === undefined || [-2, -1, 0, 1, 2].some((n) => h + 360 * n >= lo && h + 360 * n <= hi);
     };
+    if (works && !editor) {
+      for (const c of compasses) if (!c.el.isConnected) compasses.delete(c);
+      compasses.add({ el: e, rotator: base(), name: c.label ?? id, reaches, turn: turnTo });
+    }
     let heading, aimed = null;
     function paint() {
       const to = now("target.heading"), moving = isOn(app.state.get(`${base()}.moving`)), up = now("el"), problem = app.state.get(`${base()}.problem`) || "";

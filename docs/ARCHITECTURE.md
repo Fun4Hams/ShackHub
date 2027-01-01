@@ -324,6 +324,11 @@ one request a second and no search while typing: `place_client.rs` waits between
 requests and keeps the answers, and the page asks only on Enter or a click. Only
 the typed text is sent, never the own locator.
 
+Callsigns without a known locator get the middle of their country from
+`web/prefixes.json`, made by `tools/build_prefixes.py` from `cty.dat` of
+[country-files.com](https://www.country-files.com) (Jim Reisert AD1C, MIT license, which
+is kept in the file).
+
 `POST /api/qsos/{endpoint}` on a `logger` endpoint with `send_to` sends the QSO
 as one UDP datagram (N1MM's `<command:3>Log<parameters:n>` around ADIF, or the
 ADIF alone). There is no answer to wait for, so nothing is stored; only "no
