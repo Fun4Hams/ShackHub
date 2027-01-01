@@ -790,6 +790,23 @@ allowed. The accounts are stored in the profile with Argon2 password hashes
 lasts 12 hours after the last use; a password change or removal ends the
 account's other sessions.
 
+**One panel for listeners.** A **listener** gets a single web panel, for
+example for SWLs, and nothing else: no other panels, radios, settings or log.
+It can't tune, transmit, log or record.
+
+1. Make a panel with what they may see and hear: **Panels → New panel**, for
+   example with a frequency, a spectrum, **Audio** and a skimmer.
+2. **Settings → Accounts**: choose the role **Listener** and the panel. With
+   **Open to everyone, without a login** the address alone is enough;
+   otherwise give them the name and the password.
+3. Send them the address shown there, `https://…/panel/<name>/`.
+
+They hear whatever the radio is tuned to, so a receiver of its own, such as an
+RTL-SDR stick, suits a public panel better than the radio you operate. Fields
+that send, log or record are left out of the panel, so leave them off. At most
+20 pages can listen at once; **Accounts** shows how many do now. Saving the
+account again disconnects its listeners, and removing it ends the access.
+
 ### Remote access and HTTPS
 
 ShackHub itself speaks plain HTTP. Over HTTPS browsers also allow the

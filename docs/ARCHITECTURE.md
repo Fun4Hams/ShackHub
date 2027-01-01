@@ -771,6 +771,10 @@ feedback:
   open the live connection: requests whose `Sec-Fetch-Site` or `Origin` header
   names another site are refused, with or without accounts. Scripts and home
   automation send neither header and work as before.
+- A listener account may be open to everyone, so the server decides what it
+  gets (`listener.rs`), by a list of what is allowed: the layout of its panel,
+  the state of the radios on it, and only the signal and sound its own
+  controls show. New routes and events stay closed to it unless added there.
 - Web panels (`shackhub-core/src/panel.rs`): always behind a login; without
   accounts in the profile their controls do nothing. Viewers only watch,
   operators operate, and keying the radio or running a `raw` command needs the

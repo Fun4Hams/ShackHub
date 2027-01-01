@@ -467,6 +467,7 @@ server: { listen: "127.0.0.1:8737" }         # 0.0.0.0:8737 for other computers 
 ```
 
 `users` holds the accounts of the web UI, each with `password` (a hash, not the
-password itself), `role` (`viewer`, `operator` or `admin`) and `tx`, the right to
-transmit. Make them under **Settings**, or with `shackhub user set`, not by hand.
+password itself), `role` (`listener`, `viewer`, `operator` or `admin`) and `tx`, the right to
+transmit. A `listener` also has `panel`, the web panel it gets, and may have
+`open: true`: that panel then opens without a login. Make them under **Settings**, or with `shackhub user set`, not by hand.
 `psk_reporter` also knows a `server`, for tests.

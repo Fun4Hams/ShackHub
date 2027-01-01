@@ -31,6 +31,7 @@ mod http_client;
 mod hub;
 mod icom_client;
 mod kenwood_client;
+mod listener;
 mod live_stream;
 mod logger_client;
 mod mic;
@@ -144,12 +145,16 @@ enum UserAction {
     /// Add an account or change one; asks for the password.
     Set {
         name: String,
-        /// viewer (watch), operator (operate the radios) or admin (everything).
+        /// listener (one panel), viewer (watch), operator (operate the
+        /// radios) or admin (everything).
         #[arg(short, long, default_value = "operator")]
         role: String,
         /// May key the radio (PTT, tune) from the web UI.
         #[arg(long)]
         tx: bool,
+        /// The web panel of a listener.
+        #[arg(long)]
+        panel: Option<String>,
         /// Keep the current password (to change only the role or TX right).
         #[arg(long)]
         keep_password: bool,
@@ -452,11 +457,12 @@ fn user(action: UserAction) -> Result<()> {
             name,
             role,
             tx,
+            panel,
             keep_password,
             profile,
         } => {
             let role: Role = serde_json::from_value(serde_json::Value::String(role.to_lowercase()))
-                .map_err(|_| anyhow::anyhow!("role must be viewer, operator or admin"))?;
+                .map_err(|_| anyhow::anyhow!("role must be listener, viewer, operator or admin"))?;
             let path = path_of(profile)?;
             let (text, mut p) = load(&path)?;
             let password = if keep_password {
@@ -477,7 +483,14 @@ fn user(action: UserAction) -> Result<()> {
                 }
                 auth::hash(&pw).map_err(|e| anyhow::anyhow!(e))?
             };
-            let user = User { password, role, tx };
+            let open = p.users.get(&name).is_some_and(|u| u.open) && role == Role::Listener;
+            let user = User {
+                password,
+                role,
+                tx,
+                panel,
+                open,
+            };
             p.users.insert(name.clone(), user.clone());
             auth::check_accounts(&p.users).map_err(|e| anyhow::anyhow!(e))?;
             let new = profile_edit::upsert_map_entry(
