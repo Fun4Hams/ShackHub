@@ -4,11 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ShackHub</title>
+<meta name="theme-color" content="#171b21">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<!-- With the cookies and the password a reverse proxy may ask for. -->
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
 <link rel="stylesheet" href="style.css">
 <script>
   // Behind a reverse proxy on a subpath (/shackhub), relative links need the
-  // trailing slash.
-  if (!document.querySelector("base") && !location.pathname.endsWith("/") && !location.pathname.split("/").pop().includes("."))
+  // trailing slash. A panel's own address needs it to be an app of its own.
+  if (!location.pathname.endsWith("/") && (document.querySelector("base") || !location.pathname.split("/").pop().includes(".")))
     location.replace(location.pathname + "/" + location.search + location.hash);
 </script>
 </head>

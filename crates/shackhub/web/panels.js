@@ -4240,9 +4240,9 @@ const panels = (() => {
     }
     if (name) {
       const a = el("a", "button", "Open alone");
-      a.href = "panel/" + encodeURIComponent(name);
+      a.href = "panel/" + encodeURIComponent(name) + "/";
       a.target = "_blank";
-      a.title = "This panel without the rest of the page, to bookmark on a tablet or phone";
+      a.title = "This panel without the rest of the page, to bookmark or install on a tablet or phone";
       tools.append(a);
     }
     bar.append(tools);
@@ -4275,7 +4275,7 @@ const panels = (() => {
       const e = el("p", "muted", `There is no panel “${name}” any more. `);
       for (const n of names) {
         const a = el("a", "", list[n].surface.title || n);
-        a.href = "panel/" + encodeURIComponent(n);
+        a.href = "panel/" + encodeURIComponent(n) + "/";
         e.append(a, " ");
       }
       box.style.setProperty("--cols", 1);
