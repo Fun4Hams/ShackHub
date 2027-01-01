@@ -315,6 +315,15 @@ the login in `qrz:`. The session key is kept until QRZ.com ends it, answers stay
 in memory, and a refused login is not tried again for 10 minutes. The password
 is never sent to a page. `PUT /api/qrz` tests a login before it saves it.
 
+The rotator finds countries and cities in `web/places.json`, made by
+`tools/build_places.py` from Natural Earth (public domain). For other places
+`GET /api/places?q=` (operators and admins) asks OpenStreetMap's Nominatim, or the
+server in `place_search:`. Its
+[usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows
+one request a second and no search while typing: `place_client.rs` waits between
+requests and keeps the answers, and the page asks only on Enter or a click. Only
+the typed text is sent, never the own locator.
+
 `POST /api/qsos/{endpoint}` on a `logger` endpoint with `send_to` sends the QSO
 as one UDP datagram (N1MM's `<command:3>Log<parameters:n>` around ADIF, or the
 ADIF alone). There is no answer to wait for, so nothing is stored; only "no

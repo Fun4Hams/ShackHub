@@ -146,6 +146,7 @@ struct Api {
     levels: Book,
     shelf: Shelf,
     qrz: crate::qrz_client::Client,
+    places: crate::place_client::Client,
     psk: Reporter,
     contest: std::sync::Arc<crate::contest::Counter>,
     seats: Seats,
@@ -226,6 +227,10 @@ pub async fn serve(
             "/bandplan.json",
             get(|| async { static_file("application/json", BANDPLAN_JSON) }),
         )
+        .route(
+            "/places.json",
+            get(|| async { static_file("application/json", PLACES_JSON) }),
+        )
         .route("/api/state", get(all_state))
         .route("/api/state/{key}", get(one_state).put(set_state))
         .route("/api/mappings", post(add_mapping))
@@ -257,6 +262,7 @@ pub async fn serve(
         .route("/api/psk_reporter", axum::routing::put(put_psk_reporter))
         .route("/api/qrz", axum::routing::put(put_qrz))
         .route("/api/callbook", get(callbook))
+        .route("/api/places", get(places))
         .route(
             "/api/antenna-ports/{name}",
             axum::routing::put(put_antenna_port).delete(delete_antenna_port),
@@ -343,6 +349,7 @@ pub async fn serve(
         shelf,
         seats: Default::default(),
         qrz: Default::default(),
+        places: Default::default(),
         psk,
         path,
         listen: std::sync::Arc::new(listen_tx),
@@ -454,6 +461,9 @@ const COMMANDS_JSON: &str = include_str!("../web/commands.json");
 
 /// The IARU band plans for the band maps.
 const BANDPLAN_JSON: &str = include_str!("../web/bandplan.json");
+
+/// Countries and cities, built by tools/build_places.py.
+const PLACES_JSON: &str = include_str!("../web/places.json");
 
 /// Ask again each time, so that an update never mixes old and new files.
 const FRESH: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-cache");
@@ -1077,6 +1087,20 @@ async fn callbook(State(api): State<Api>, Query(q): Query<CallbookQuery>) -> Res
         let profile = Profile::from_yaml(&api.read_profile()?).map_err(|e| e.to_string())?;
         let login = profile.qrz.ok_or("There is no login for QRZ.com yet")?;
         api.qrz.lookup(&login, &q.call).await
+    };
+    json_or_why(r.await)
+}
+
+#[derive(serde::Deserialize)]
+struct PlacesQuery {
+    q: String,
+}
+
+/// Where a place is, from OpenStreetMap.
+async fn places(State(api): State<Api>, Query(q): Query<PlacesQuery>) -> Response {
+    let r = async {
+        let profile = Profile::from_yaml(&api.read_profile()?).map_err(|e| e.to_string())?;
+        api.places.find(profile.place_search.as_deref(), &q.q).await
     };
     json_or_why(r.await)
 }

@@ -407,6 +407,8 @@ mappings:
         assert!(bad("memories: { a: { freq: -1 } }\n").contains("Hz"));
         assert!(bad("memories: { \"{x}\": { freq: 1 } }\n").contains("name"));
         assert!(Profile::from_yaml("iaru_region: 3\n").is_ok());
+        assert!(bad("place_search: example.org\n").contains("http://"));
+        assert!(Profile::from_yaml("place_search: https://example.org/search\n").is_ok());
     }
 
     #[test]
