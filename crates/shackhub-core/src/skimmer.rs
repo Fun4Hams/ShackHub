@@ -147,6 +147,15 @@ pub(crate) struct Cut {
     pub parts: &'static [(f64, f64)],
 }
 
+/// What tuning the radio did to what was known.
+pub(crate) enum Moved {
+    No,
+    /// Another part of the band: nothing of it is of use now.
+    Away,
+    /// The same signals are in other slices. The new slice of each old one.
+    Within(Vec<Option<usize>>),
+}
+
 /// The band in slices over time.
 pub(crate) struct Band {
     cut: Cut,
@@ -164,6 +173,8 @@ pub(crate) struct Band {
     center: f64,
     /// The middle of a part of its own, where the receiver is tuned to.
     extra: Option<f64>,
+    /// It changed.
+    recut: bool,
     /// Frequency and line of the FFT of each slice.
     pub slices: Vec<(f64, usize)>,
     pub rows: VecDeque<Vec<f32>>,
@@ -194,6 +205,7 @@ impl Band {
             work: Vec::new(),
             center: f64::NAN,
             extra: None,
+            recut: false,
             slices: Vec::new(),
             rows: VecDeque::new(),
             noise: Vec::new(),
@@ -209,16 +221,17 @@ impl Band {
         }
     }
 
-    /// True if the radio was tuned, and what was known is of no use now.
-    pub fn feed(&mut self, samples: Vec<Complex32>, center: f64) -> bool {
-        let tuned = center != self.center;
-        if tuned {
-            self.tune(center);
-        }
+    /// New samples, and whether the radio was tuned before them.
+    pub fn feed(&mut self, samples: Vec<Complex32>, center: f64) -> Moved {
         self.samples.drain(..self.at.min(self.samples.len()));
         self.at = 0;
+        let moved = if center != self.center || self.recut {
+            self.tune(center)
+        } else {
+            Moved::No
+        };
         self.samples.extend(samples);
-        tuned
+        moved
     }
 
     /// The parts of the bands in what the radio sends, in Hz.
@@ -238,7 +251,7 @@ impl Band {
         let near = |x: f64| (dial - x).abs() <= EXTRA - HEARS;
         if !inside && !self.extra.is_some_and(near) {
             self.extra = Some(dial);
-            self.retune();
+            self.recut = true;
         }
     }
 
@@ -247,10 +260,70 @@ impl Band {
         self.center = f64::NAN;
     }
 
-    fn tune(&mut self, center: f64) {
+    fn tune(&mut self, center: f64) -> Moved {
+        let (old, was) = (std::mem::take(&mut self.slices), self.center);
         self.center = center;
-        self.samples.clear();
-        self.rows.clear();
+        self.recut = false;
+        self.cut_slices();
+        match self.keep(&old, was) {
+            Some(to) => Moved::Within(to),
+            None => {
+                self.samples.clear();
+                self.rows.clear();
+                self.noise = vec![0.0; self.slices.len()];
+                Moved::Away
+            }
+        }
+    }
+
+    /// Without CTUN a radio moves its whole signal with every turn of the
+    /// dial. Most of what was there still is, in other slices. None: too
+    /// little of it is left.
+    fn keep(&mut self, old: &[(f64, usize)], was: f64) -> Option<Vec<Option<usize>>> {
+        if self.audio || was.is_nan() || old.is_empty() || self.slices.is_empty() {
+            return None;
+        }
+        let half = self.width() / 2.0;
+        let nearest = |all: &[(f64, usize)], hz: f64| {
+            let i = all.partition_point(|(x, _)| *x < hz - half);
+            all.get(i).filter(|(x, _)| *x <= hz + half).map(|_| i)
+        };
+        let from: Vec<Option<usize>> = self.slices.iter().map(|s| nearest(old, s.0)).collect();
+        if from.iter().flatten().count() * 2 < self.slices.len() {
+            return None;
+        }
+        // What is new has the noise of its surroundings until it was heard.
+        let mut noise: Vec<f32> = (from.iter())
+            .map(|i| i.map_or(0.0, |i| self.noise[i]))
+            .collect();
+        for i in 1..noise.len() {
+            if from[i].is_none() {
+                noise[i] = noise[i - 1];
+            }
+        }
+        for i in (1..noise.len()).rev() {
+            if from[i - 1].is_none() && noise[i - 1] == 0.0 {
+                noise[i - 1] = noise[i];
+            }
+        }
+        for row in &mut self.rows {
+            let new = from.iter().zip(&noise);
+            *row = new.map(|(i, n)| i.map_or(*n, |i| row[i])).collect();
+        }
+        self.noise = noise;
+        // The samples that wait, as if they had come from the new center.
+        let way = if self.mirror { -1.0 } else { 1.0 };
+        let turn = way * std::f64::consts::TAU * (was - self.center) / self.rate as f64;
+        let n = self.samples.len() as f64;
+        for (i, s) in self.samples.iter_mut().enumerate() {
+            let p = (turn * (i as f64 - n)) % std::f64::consts::TAU;
+            *s *= Complex32::from_polar(1.0, p as f32);
+        }
+        Some(old.iter().map(|s| nearest(&self.slices, s.0)).collect())
+    }
+
+    fn cut_slices(&mut self) {
+        let center = self.center;
         let n = self.fft.len() as i64;
         let width = self.rate as f64 / n as f64;
         if self.audio {
@@ -258,7 +331,6 @@ impl Band {
                 .map(|i| (i as f64 * width, i as usize))
                 .filter(|(hz, _)| AUDIO.contains(hz))
                 .collect();
-            self.noise = vec![0.0; self.slices.len()];
             return;
         }
         // The edges are weak and may be of the other side.
@@ -272,7 +344,6 @@ impl Band {
             })
             .map(|(hz, i)| (hz, i.rem_euclid(n) as usize))
             .collect();
-        self.noise = vec![0.0; self.slices.len()];
     }
 
     /// Makes the next row. False if there are not enough samples.

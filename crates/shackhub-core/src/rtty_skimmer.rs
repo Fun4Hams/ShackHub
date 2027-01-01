@@ -3,7 +3,7 @@
 //! are. `rtty.rs` reads the characters of each one.
 
 use crate::rtty::{self, Reader, Sense, Setup, BIT, FRAMES, SHIFT, SPEEDS};
-use crate::skimmer::{end, Band, Cut, Heard, Place, Reading, Skimmer, Station, Talk};
+use crate::skimmer::{end, Band, Cut, Heard, Moved, Place, Reading, Skimmer, Station, Talk};
 use rustfft::num_complex::Complex32;
 
 /// So many slices are between tones 170 Hz apart, at the usual speed.
@@ -467,8 +467,18 @@ impl Reads {
 
     /// True about once a second: there may be news.
     fn push(&mut self, samples: Vec<Complex32>, center: f64) -> bool {
-        if self.band.feed(samples, center) {
-            self.tracks.clear();
+        match self.band.feed(samples, center) {
+            Moved::No => {}
+            Moved::Away => self.tracks.clear(),
+            // Both tones have to be there still.
+            Moved::Within(to) => self.tracks.retain_mut(|t| {
+                let both = (to[t.slice], to.get(t.slice + t.apart).copied().flatten());
+                let (Some(a), Some(b)) = both else {
+                    return false;
+                };
+                t.slice = a;
+                b == a + t.apart
+            }),
         }
         let mut news = false;
         while self.band.next() {
@@ -933,6 +943,34 @@ mod tests {
         let usual = Some(Setup::default());
         let odd: Vec<_> = found.iter().filter(|x| x.rtty != usual).collect();
         assert!(odd.is_empty(), "{odd:?}");
+    }
+
+    /// Without CTUN the radio sends its signal from another center with every
+    /// turn of the dial.
+    #[test]
+    fn reads_on_while_the_radio_is_tuned() {
+        let rate = 48_000;
+        let all = [
+            sender("CQ TEST DL1ABC DL1ABC CQ ", 14_081_234.0, 20.0),
+            sender("CQ CQ DE K1XYZ K1XYZ K1XYZ K ", 14_085_020.0, 15.0),
+        ];
+        let first = 14_090e3;
+        let whole = band(rate, first, 30, &all);
+        let mut k = RttySkimmer::new(rate, false, false);
+        let (mut center, mut phase) = (first, 0.0f64);
+        for (i, part) in whole.chunks(rate as usize / 2).enumerate() {
+            // Back and forth, by 10 to 90 Hz twice a second.
+            let step = 10.0 * (1 + i * 7 % 9) as f64;
+            center += if i / 10 % 2 == 0 { step } else { -step };
+            let turn = std::f64::consts::TAU * (first - center) / rate as f64;
+            let moved = part.iter().map(|s| {
+                phase = (phase + turn) % std::f64::consts::TAU;
+                s * Complex32::from_polar(1.0, phase as f32)
+            });
+            k.push(moved.collect(), center);
+        }
+        let calls: Vec<String> = k.stations().into_iter().map(|s| s.call).collect();
+        assert_eq!(calls, ["DL1ABC", "K1XYZ"]);
     }
 
     #[test]

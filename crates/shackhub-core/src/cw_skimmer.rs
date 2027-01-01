@@ -6,7 +6,7 @@ use crate::cw::{self, FRAMES};
 use crate::cw_words::{clearly, split, Guess};
 use crate::ft8::plausible;
 use crate::skimmer::{
-    end, usual, Band, Cut, Heard, Origin, Place, Reading, Skimmer, Station, Talk, FORGET_S,
+    end, usual, Band, Cut, Heard, Moved, Origin, Place, Reading, Skimmer, Station, Talk, FORGET_S,
 };
 use rustfft::num_complex::Complex32;
 use std::collections::VecDeque;
@@ -245,6 +245,21 @@ impl CwSkimmer {
         self.heard.forget(now);
     }
 
+    /// After tuning: the new slice of each signal, or none if the radio no
+    /// longer hears it.
+    fn end(&mut self, to: impl Fn(usize) -> Option<usize>) {
+        let now = self.band.now();
+        for mut t in std::mem::take(&mut self.tracks) {
+            match to(t.slice) {
+                Some(slice) => {
+                    t.slice = slice;
+                    self.tracks.push(t);
+                }
+                None => self.ended.push((t, now)),
+            }
+        }
+    }
+
     /// Look for signals, and let go of those that ended.
     fn find(&mut self) {
         let mean = self.band.measure();
@@ -336,9 +351,15 @@ impl Skimmer for CwSkimmer {
     }
 
     fn push(&mut self, samples: Vec<Complex32>, center: f64) -> bool {
-        if self.band.feed(samples, center) {
-            self.tracks.clear();
-            self.ended.clear();
+        match self.band.feed(samples, center) {
+            Moved::No => {}
+            // They may be there again when it comes back.
+            Moved::Away if self.place.is_none() => self.end(|_| None),
+            Moved::Away => {
+                self.tracks.clear();
+                self.ended.clear();
+            }
+            Moved::Within(to) => self.end(|slice| to[slice]),
         }
         let mut news = false;
         while self.band.next() {
@@ -777,6 +798,48 @@ mod tests {
             s[10 * rate as usize..].copy_from_slice(&quiet[..n - 10 * rate as usize]);
             k.push(s, 7_002e3);
             assert_eq!(k.stations().len(), (i > 0) as usize, "{i}");
+        }
+    }
+
+    /// Without CTUN the radio sends its signal from another center with every
+    /// turn of the dial.
+    #[test]
+    fn reads_on_while_the_radio_is_tuned() {
+        let rate = 12_000;
+        let all = [
+            sender("CQ CQ DE DJ4GX DJ4GX K", 7_003e3, 25.0, 25.0),
+            sender("TEST OK2ABC OK2ABC TEST", 7_004e3, 30.0, 25.0),
+        ];
+        let whole = band(rate, 7_004e3, 40, &all);
+        for mirror in [false, true] {
+            let mut k = CwSkimmer::new(rate, mirror);
+            let (mut center, mut phase, mut least) = (7_004e3, 0.0f64, usize::MAX);
+            for (i, part) in whole.chunks(rate as usize / 5).enumerate() {
+                // Back and forth, by 10 to 90 Hz five times a second.
+                let step = 10.0 * (1 + i * 7 % 9) as f64;
+                center += if i / 25 % 2 == 0 { step } else { -step };
+                let turn = std::f64::consts::TAU * (7_004e3 - center) / rate as f64;
+                let moved = part.iter().map(|s| {
+                    phase = (phase + turn) % std::f64::consts::TAU;
+                    let s = s * Complex32::from_polar(1.0, phase as f32);
+                    if mirror {
+                        s.conj()
+                    } else {
+                        s
+                    }
+                });
+                k.push(moved.collect(), center);
+                if i > 150 {
+                    least = least.min(k.stations().len());
+                }
+            }
+            let calls: Vec<String> = k.stations().into_iter().map(|s| s.call).collect();
+            assert_eq!(calls, ["DJ4GX", "OK2ABC"], "mirror {mirror}");
+            assert_eq!(least, 2);
+            for (s, hz) in k.stations().iter().zip([7_003e3, 7_004e3]) {
+                assert!((s.hz - hz).abs() < 25.0, "{}", s.hz);
+                assert!(!s.text[20..].contains('*'), "{}", s.text);
+            }
         }
     }
 
