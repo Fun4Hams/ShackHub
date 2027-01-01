@@ -1002,6 +1002,8 @@ same page too.
   there is above the list, also without a callsign.
 - **It covers** the CW parts of the bands from 160 m to 70 cm too, as far as the radio sends
   them: with 192 kHz that is all of it on most bands.
+  The part it searches is shown beside the number of stations. If some of the CW band is
+  missing there, tune closer to the middle of it, or set the radio to a higher sample rate.
 - **It runs** only while a page has it on, in one thread. If the computer is too slow, the
   control says so.
 - **Wrong side?** If stations are not where the radio hears them, tick **Swap left and

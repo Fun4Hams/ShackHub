@@ -1994,7 +1994,9 @@ const panels = (() => {
       count.textContent = d && !d.says ? `${seen.rows.filter((s) => s.call).length} stations, ${seen.signals} signals` : "";
       const parts = (d && !d.says && seen.parts) || [], out = parts.length && hz && !parts.some(([a, b]) => hz >= a - 3000 && hz <= b + 3000);
       const where = parts.map(([a, b]) => `${Math.ceil(a / 1000)}–${Math.floor(b / 1000)} kHz`).join(", ");
-      count.title = where && `It looks for signals on ${where}`;
+      // What the radio doesn't send can't be read: then the list is short.
+      if (where && count.textContent) count.textContent += `, ${where}`;
+      count.title = where && `It looks for signals on ${where}. That is the part of the band that the radio sends`;
       says.textContent = d?.says || (out ? `Your frequency is outside of what it searches: ${where}` : "");
       says.classList.toggle("bad", !!d?.says);
       const now = d && !d.says ? seen.reading : null, text = now ? heardSince(seen, now).trimEnd() : "";
