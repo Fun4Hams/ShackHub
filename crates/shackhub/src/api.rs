@@ -231,6 +231,10 @@ pub async fn serve(
             "/places.json",
             get(|| async { static_file("application/json", PLACES_JSON) }),
         )
+        .route(
+            "/prefixes.json",
+            get(|| async { static_file("application/json", PREFIXES_JSON) }),
+        )
         .route("/api/state", get(all_state))
         .route("/api/state/{key}", get(one_state).put(set_state))
         .route("/api/mappings", post(add_mapping))
@@ -464,6 +468,9 @@ const BANDPLAN_JSON: &str = include_str!("../web/bandplan.json");
 
 /// Countries and cities, built by tools/build_places.py.
 const PLACES_JSON: &str = include_str!("../web/places.json");
+
+/// Which country a callsign is from, built by tools/build_prefixes.py.
+const PREFIXES_JSON: &str = include_str!("../web/prefixes.json");
 
 /// Ask again each time, so that an update never mixes old and new files.
 const FRESH: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-cache");

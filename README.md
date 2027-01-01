@@ -944,13 +944,19 @@ changes until you press **Save**.
   and let go to turn there; **Stop** stops. **+ Save** keeps the current heading
   as a favorite, and a click on a favorite turns there. **Change** renames or
   deletes one. All rotators share the favorites.
-  To find a direction, type a city, a country (in English or German) or a locator
-  below the compass: you see bearing and distance from your locator under
+  To find a direction, type a city, a country (in English or German), a locator or a
+  callsign below the compass: you see bearing and distance from your locator under
   **Settings → Your station**. Nothing turns until you click **Turn to**, or
   **Long path** for the opposite way. `Paris, Texas` narrows a search down. Cities and
   countries work without internet; for any other place, such as a village,
   press Enter or click **Search OpenStreetMap**, which sends what you typed to
   OpenStreetMap. For a large country the bearing is to its middle.
+  For a callsign press Enter: ShackHub takes the locator from Wavelog or QRZ.com, as far
+  as they are set up. Without a locator, and for a call such as `EA8/DL1ABC`, the
+  direction is a rough one, to the middle of the country, or of the call area in the USA,
+  Canada, Australia and Asiatic Russia.
+  The card **Who is that station?** has a button **Turn to** as well, if a
+  rotator is on the same panel.
 - **Antenna switch:** radios against antennas, for any number of both; a click
   connects. An antenna goes to one radio at a time. Add the switch under
   **Devices** first, see [Antenna switches](#antenna-switches).
