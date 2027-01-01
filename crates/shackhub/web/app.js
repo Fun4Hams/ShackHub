@@ -65,6 +65,8 @@ async function checkLogin() {
   } else who.classList.add("hidden");
   if (r.data.auth && !r.data.user) { showLogin(); return false; }
   $("#login").classList.add("hidden");
+  // The address may still name a tab of the account before.
+  if (r.data.role !== "admin" && $("#tabs .active.admin-only")) showTab("overview");
   panels.update();
   return true;
 }
@@ -2290,14 +2292,6 @@ $("#sel-card").addEventListener("click", async (e) => {
   }
 });
 
-if (panels.only) showTab("panels");
-else if (location.hash.length > 1) showTab(location.hash.slice(1));
-window.addEventListener("hashchange", () => {
-  const t = location.hash.slice(1);
-  if (t && $("#tab-" + t) && !$("#tab-" + t).classList.contains("active")) showTab(t);
-});
-checkLogin().then((ok) => { if (ok) connect(); });
-
 // --- Web UI address ------------------------------------------------------
 const SRV_CHOICES = [
   ["local", "This computer only", (port) => `127.0.0.1:${port}`],
@@ -2553,3 +2547,13 @@ async function loadUsers() {
     if (r.ok && r.data.ok) { await checkLogin(); loadUsers(); loadServer(); }
   }));
 }
+
+// ---------------------------------------------------------------- start
+// Last: a tab may use everything above.
+if (panels.only) showTab("panels");
+else if (location.hash.length > 1) showTab(location.hash.slice(1));
+window.addEventListener("hashchange", () => {
+  const t = location.hash.slice(1);
+  if (t && $("#tab-" + t) && !$("#tab-" + t).classList.contains("active")) showTab(t);
+});
+checkLogin().then((ok) => { if (ok) connect(); });
