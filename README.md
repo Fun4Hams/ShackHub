@@ -1332,10 +1332,12 @@ To try all this without a radio, start the simulated one with
 Add **World map** to a panel to see where the stations are:
 
 - **Heard** (large dots with the callsign): what the FT8, CW and RTTY controls **on the same page** decode.
+  A white point in the middle means that the station is in your log.
 - **Spots** (triangles): what your [DX clusters](#dx-cluster-spots) report.
 - **Logged** (small dots): the stations in your Wavelog log, each once with its latest QSO. **my callsign** takes the
   station locations with the callsign of the operator, **all callsigns** everything the API keys give. ShackHub
   reads the log once and after that only what is new. When a QSO arrives there, a line runs from you to the station.
+  To see only your latest QSOs, switch the other kinds off and choose **log: last hour**.
   A key for Wavelog's API v2 needs the scope `qso:read` for this.
 
 - **Hears me** (diamonds with a fine line): who received your FT8, FT4 and other reported signals, with the report in dB on the mouse,
@@ -1355,7 +1357,7 @@ Click a station for its card with name, distance and direction, and **Turn to** 
 **Around me** puts you in the middle: each station is then in its true direction and distance. Zoom with the
 mouse wheel, two fingers or **+**, and drag to move.
 
-The row above the map filters it: what is shown, **Only new** (stations that are not in your log), how long ago, the
+The row above the map filters it: what is shown, **Not worked yet** (hides the stations that are in your log), how long ago, the
 mode, **Radio's band**, and a click on one band shows only that one. The browser remembers the choice. On a small
 control the row is behind **Filter**.
 

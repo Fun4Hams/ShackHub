@@ -4266,8 +4266,10 @@ const panels = (() => {
   async function readWorked(k, p, now) {
     const w = worked.get(k) ?? { at: 0, stations: null, problem: "" };
     worked.set(k, w);
-    if (w.busy || (!now && Date.now() - w.at < 120000)) return;
-    w.busy = true;
+    // A QSO that was logged meanwhile: read again right after this.
+    if (now) w.again = true;
+    if (w.busy || (!w.again && Date.now() - w.at < 120000)) return;
+    Object.assign(w, { busy: true, again: false });
     const a = await api("GET", `/api/qsos/${encodeURIComponent(p.endpoint)}/worked?${new URLSearchParams({ account: p.account, stations: p.stations.join() })}`).catch(() => null);
     Object.assign(w, { busy: false, at: Date.now(), problem: a?.ok ? a.data.problem : a?.data?.message || "No answer from ShackHub" });
     if (a?.ok && (a.data.stations.length || !w.stations)) {
@@ -4354,10 +4356,10 @@ const panels = (() => {
       return x;
     };
     const life = choice("life", "How long ago a station was heard or spotted", [["10", "last 10 min"], ["30", "last 30 min"], ["60", "last hour"], ["180", "last 3 hours"]]);
-    const since = choice("since", "Which logged stations are shown", [["1", "log: 24 h"], ["7", "log: 7 days"], ["365", "log: 12 months"], ["all", "log: all"]]);
+    const since = choice("since", "Which logged stations are shown", [["0.05", "log: last hour"], ["1", "log: 24 h"], ["7", "log: 7 days"], ["365", "log: 12 months"], ["all", "log: all"]]);
     const whose = choice("whose", "Whose log is shown", [["me", "my callsign"], ["all", "all callsigns"]]);
     const mode = choice("mode", "Only stations in this mode", [["", "All modes"], ["CW", "CW"], ["RTTY", "RTTY"], ["FT", "FT8 and FT4"], ["PHONE", "Phone"]]);
-    const fresh = small("Only new", "Only stations that are not in your log", () => { kept.fresh = !kept.fresh; save(); });
+    const fresh = small("Not worked yet", "Hide the stations that are already in your log", () => { kept.fresh = !kept.fresh; save(); });
     const mine = small("Radio's band", "Only the bands your radios are on", () => { kept.band = kept.band === "radio" ? "" : "radio"; save(); });
     const bands = el("span", "pc-map-bands"), none = el("div", "pc-map-none hidden");
     const all = () => { Object.assign(kept, { heard: true, spots: true, logged: true, hears: true, fresh: false, since: "all", mode: "", band: "" }); for (const [x, k] of [[since, "since"], [mode, "mode"]]) x.value = kept[k]; save(); };
@@ -4545,6 +4547,7 @@ const panels = (() => {
         found.set(k, { kind: "hears", call: s.call, at, old: (now - at) / (kept.life * 60000), grid: s.grid, mode: kindOf(s.mode), band: wide(s.band), text: `${s.band} · ${s.mode} · hears you${s.snr === null ? "" : ` with ${s.snr} dB`}, ${ago(at)}` });
       }
       const known = (call) => all.some((l) => l.stations?.has(call));
+      if (!listener) for (const s of found.values()) s.known = known(s.call);
       return [...found.values()].filter((s) => (!kept.mode || s.mode === kept.mode || s.on?.some(([, m]) => m === kept.mode)) && !(kept.fresh && !listener && s.kind !== "hears" && known(s.call)));
     }
     let list = [], listFor = "", nowhere = 0;
@@ -4705,6 +4708,7 @@ const panels = (() => {
         g.strokeStyle = "#fff";
         g.lineWidth = 1.1;
         g.stroke();
+        if (s.known) { g.fillStyle = "#fff"; g.beginPath(); g.arc(x, y, 1.8 * big, 0, 7); g.fill(); }
         const age = now - (hearNews.get(s.call) ?? 0);
         if (age < 1800) {
           busy = true;
