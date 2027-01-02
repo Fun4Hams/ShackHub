@@ -1360,6 +1360,29 @@ country, or of the call area in large countries. Stations with the same place ar
 locator under **Settings → Your station** for you and the directions. It needs no map service; the
 outline is from Natural Earth. [Listeners](#accounts) see no logged stations, not who hears you and not where you are.
 
+### Webcams
+
+![A camera control with the antenna, turn buttons and stored positions](docs/images/webcam.png)
+
+See on a panel where the antenna on the mast or roof points. Add the camera under **Devices → Add radio or service →
+Camera**, and then **Camera** to a panel, for example beside the rotator.
+
+- **Reolink**: enter the address of the camera, such as `http://192.168.1.60`, with user name and password. For a
+  recorder (NVR) enter its address and the channel; the first camera is 0. HTTP or HTTPS must be switched on in the port
+  settings of the camera or recorder. Battery cameras and some small models have no such address. If the camera can turn,
+  the control gets buttons for direction and zoom and its stored positions: store one for each antenna in the Reolink app.
+- **Other cameras**: enter the address of a JPEG picture or an MJPEG stream. It is in the manual of the camera, often called
+  "snapshot" or "CGI". Basic and digest login both work. For turning, enter the addresses from the manual.
+- **RTSP** addresses (`rtsp://`) don't work, because browsers can't show them. Most such cameras also have a JPEG address.
+  If not, a program such as [go2rtc](https://github.com/AlexxIT/go2rtc) makes one.
+
+Click the picture to see it large and in full resolution. Hold a button to turn the camera; it stops when you let go, and also when
+the connection breaks. If no new picture arrives, the old one turns dark and shows its time.
+
+ShackHub fetches the pictures itself and only while somebody looks. So the browser doesn't get the camera's
+address or password, and it also works from outside through your [reverse proxy](#remote-access-and-https). Use an account of its own in the
+camera. [Viewers](#accounts) see the picture but can't turn the camera; listeners see no cameras.
+
 ### Transmit audio
 
 Talk into the microphone of the computer you have the panel open on. The

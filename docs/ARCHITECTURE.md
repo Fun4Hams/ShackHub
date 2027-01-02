@@ -275,7 +275,7 @@ feedback:
   - { key: "radio.$radio.tx.ptt", output: { surface: shack, control: ptt } }
 ```
 
-Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `recorder`, `ft8`, `cw_skimmer`, `rtty_skimmer`, `cw_keyer`, `rtty_keyer`, `world_map`,
+Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `recorder`, `ft8`, `cw_skimmer`, `rtty_skimmer`, `cw_keyer`, `rtty_keyer`, `world_map`, `camera`,
 `display`, `led`, `meter` (bar), `analog_meter` (needle) (show only). Feedback sends the value and its text;
 `led: { on_when, blink_when }` and `fader: { curve, range }` work as on other
 surfaces. `unit: W` is shown after the number; a meter with `unit: dBm` shows
@@ -458,6 +458,12 @@ unless it has just logged a QSO, and begins anew after 6 hours, because QSOs may
 
 `heard_by.rs` holds one MQTT connection to mqtt.pskreporter.info while `psk_reporter.heard_by` is on, subscribed to the
 callsign of `station` only, and keeps the latest report for each station and band for 3 hours; `GET /api/heard_by` gives them to the maps.
+
+A `camera` control shows a `camera` endpoint and needs no mapping. `camera_client.rs` fetches the pictures (JPEG, MJPEG or
+Reolink's `cmd=Snap`) only while a page asks for them, so that the browser never gets the address or login of the camera:
+`GET /api/camera/{endpoint}/picture?large=true` is the picture, `GET /api/camera/{endpoint}` says whether it turns and its
+positions, `POST` there `{ "move": "left" }`, `{ "move": "stop" }` or `{ "go": "Beam" }` (operators and admins).
+A page repeats `move` while the button is held; 1.5 s without it stops the camera.
 
 A `cw_keyer` control sends CW text through the state: `radio.x.cw.send` takes the text,
 `radio.x.tx.cw` is on while it is sent and stops it when set to off. `cw_keyer.rs` cleans the

@@ -211,6 +211,15 @@ impl Cam {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .read_timeout(PATIENCE)
+            // The login goes to the camera and to nobody else.
+            .redirect(reqwest::redirect::Policy::custom(|a| {
+                let same = a.previous().first().and_then(|u| u.host_str()) == a.url().host_str();
+                if same && a.previous().len() < 5 {
+                    a.follow()
+                } else {
+                    a.stop()
+                }
+            }))
             .user_agent(concat!("ShackHub/", env!("CARGO_PKG_VERSION")))
             // Reolink has only certificates of its own making.
             .danger_accept_invalid_certs(cfg.insecure || cfg.make == CameraMake::Reolink)
@@ -239,7 +248,7 @@ impl Cam {
         let p = if self.reolink() {
             self.reolink_picture(large).await?
         } else {
-            match self.from_stream().await {
+            match self.stream_picture().await {
                 // Nothing newer to keep.
                 Some(r) => return r,
                 None => {
@@ -301,7 +310,7 @@ impl Cam {
 
     // ------------------------------------------------------------- streams
 
-    async fn from_stream(&self) -> Option<Result<Picture, String>> {
+    async fn stream_picture(&self) -> Option<Result<Picture, String>> {
         let mut latest = {
             let s = self.stream.lock().await;
             let s = s.as_ref().filter(|s| s.latest.has_changed().is_ok())?;

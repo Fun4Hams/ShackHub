@@ -4815,11 +4815,12 @@ const panels = (() => {
     box.append(img, says);
     if (c.label && !big) e.append(el("span", "pc-label", c.label));
     e.append(box);
-    let url = null, was = false, gone = false;
-    const bad = (why) => { says.textContent = why; says.classList.remove("hidden"); img.classList.add("old"); };
+    let url = null, was = false, seen = 0;
+    // An old picture must not look like the present.
+    const bad = (why) => { says.textContent = why + (seen ? `. The picture is from ${new Date(seen).toLocaleTimeString([], { hour12: false })}` : ""); says.classList.remove("hidden"); img.classList.add("old"); };
     async function look() {
       if (e.isConnected) was = true;
-      else if (was || gone) { if (url) URL.revokeObjectURL(url); return; }
+      else if (was) { if (url) URL.revokeObjectURL(url); return; }
       let next = 1000;
       if (e.isConnected && !document.hidden && e.offsetParent && online && !(whole && !big)) {
         try {
@@ -4832,6 +4833,7 @@ const panels = (() => {
             if (old) URL.revokeObjectURL(old);
             img.classList.remove("hidden", "old");
             says.classList.add("hidden");
+            seen = Date.now();
             if (r.headers.get("x-live") === "1") next = 120;
           } else {
             const j = await r.json().catch(() => null);
