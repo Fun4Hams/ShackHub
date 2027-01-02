@@ -2690,7 +2690,9 @@ const panels = (() => {
     vol.setAttribute("aria-label", (c.label ?? id) + ": level");
     vol.title = "Level of the microphone";
     vol.value = loudness.get("mic." + id);
-    const setup = el("button", "pc-setup", "⚙");
+    const setup = el("button", "pc-setup");
+    // Drawn here: as a character it is small, and another one on each system.
+    setup.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="5.6" stroke-width="3.4"/><circle cx="12" cy="12" r="9" stroke-width="4" stroke-dasharray="3.53" stroke-dashoffset="1.77"/></svg>`;
     setup.type = "button";
     setup.title = "Sound: noise reduction, equalizer, compressor and test recording";
     setup.setAttribute("aria-label", setup.title);

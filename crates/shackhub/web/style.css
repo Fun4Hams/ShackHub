@@ -333,8 +333,8 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .pc-spectrum.works .pc-scope { cursor: crosshair; user-select: none; -webkit-user-select: none; }
 .pc-spectrum .pc-scope.drags, .pc-spectrum .pc-scope.drags * { cursor: grabbing; }
 .pc-audio { justify-content: center; gap: 4px; padding: 6px 10px; }
-.pc-sound { display: flex; gap: 10px; align-items: center; min-width: 0; }
-.pc-sound button { flex: none; min-width: 66px; padding: 5px 10px; }
+.pc-sound { --tall: clamp(32px, 26cqh, 52px); display: flex; gap: 10px; align-items: center; min-width: 0; }
+.pc-sound button { flex: none; min-width: 66px; min-height: var(--tall); padding: 5px 10px; font-size: clamp(14px, 9cqh, 17px); }
 .pc-sound input { flex: 1; min-width: 0; width: 0; accent-color: var(--c); }
 .pc-audio.on button:first-child { background: var(--c); border-color: var(--c); color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
 .pc-ft8 { overflow-y: auto; justify-content: flex-start; gap: 6px; padding: 8px 12px; }
@@ -435,7 +435,14 @@ body:not([data-role="admin"]) .admin-only { display: none !important; }
 .pc-gain input { flex: none; width: 100%; margin: 0; padding: 0; }
 .pc-gain i { height: 4px; width: 0; border-radius: 2px; background: var(--ok, #3fb950); }
 .pc-gain i.over { background: var(--bad); }
-.pc-sound .pc-setup { min-width: 0; padding: 5px 8px; }
+.pc-sound .pc-setup { display: grid; place-items: center; min-width: 0; width: calc(var(--tall) + 4px); padding: 0; }
+.pc-setup svg { width: calc(var(--tall) * .66); height: calc(var(--tall) * .66); }
+/* Narrow, as on a phone: the slider gets a line of its own. */
+@container (max-width: 210px) and (min-height: 100px) {
+  .pc-sound { --tall: 36px; flex-wrap: wrap; justify-content: space-between; }
+  .pc-sound button { min-width: 0; font-size: 14px; }
+  .pc-sound .pc-gain { order: 1; flex-basis: 100%; }
+}
 dialog.voice { width: min(440px, calc(100vw - 24px)); border: 1px solid var(--line); border-radius: 12px; padding: 18px; background: var(--panel); color: var(--text); }
 dialog.voice::backdrop { background: rgba(0, 0, 0, .5); }
 dialog.voice h2 { margin: 0 0 12px; font-size: 16px; }
