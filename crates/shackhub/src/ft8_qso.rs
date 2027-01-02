@@ -80,6 +80,10 @@ pub struct Settings {
     pub most: usize,
     pub auto_cq: bool,
     pub auto_call: bool,
+    /// Which periods a CQ is sent in: 0 the even ones, from the full minute
+    /// on, 1 the odd ones; none: whichever comes first. An answer has to go
+    /// into those the other station does not use.
+    pub cq_slot: Option<u8>,
     /// Give up after sending a message so often without an answer; 0: the
     /// usual number.
     pub calls: u32,
@@ -155,6 +159,8 @@ pub struct Status {
     pub auto_call: bool,
     /// When the automatic ones stop, Unix time in ms; 0: none is on.
     pub until: i64,
+    /// Which periods it sends in: 0 even, 1 odd.
+    pub slot: Option<i64>,
     pub qsos: Vec<Shown>,
     /// Why it ended, or what is wrong.
     pub says: String,
@@ -735,9 +741,11 @@ impl Run {
         } else {
             0
         };
+        let slot = self.odd.filter(|_| !self.qsos.is_empty());
         self.op.change(|s| {
             s.active = active;
             s.until = until;
+            s.slot = slot;
             s.mode = mode;
             s.auto_cq = cq;
             s.auto_call = call;
@@ -796,6 +804,10 @@ impl Run {
                 for a in &mut self.qsos {
                     a.qso.send_at_most(calls);
                 }
+                // A CQ moves at once, a QSO stays where it is.
+                if self.qsos.iter().all(|a| a.qso.his().is_empty()) {
+                    self.odd = self.cq_slot().or(self.odd);
+                }
                 let last = self.last.take();
                 let old = (self.now)() - 2.5 * self.mode.period_ms() as f64;
                 if let Some(d) = last.filter(|d| begins && d.start as f64 > old) {
@@ -820,8 +832,12 @@ impl Run {
                     return Ok(());
                 }
                 if self.qsos.is_empty() {
-                    self.odd = Some(self.soonest());
+                    self.odd = self.cq_slot().or(Some(self.soonest()));
                     self.first = true;
+                } else if self.cq_slot().is_some_and(|s| self.odd != Some(s)) {
+                    self.op
+                        .says("Your QSOs use the other slot than your CQ. Finish them first");
+                    return Ok(());
                 }
                 self.add(self.cq());
             }
@@ -926,6 +942,10 @@ impl Run {
 
     fn room(&self) -> bool {
         self.qsos.len() < self.most()
+    }
+
+    fn cq_slot(&self) -> Option<i64> {
+        self.set.cq_slot.map(|s| i64::from(s % 2))
     }
 
     /// The parity of the period that can be sent in first.
@@ -1184,10 +1204,14 @@ impl Run {
         }
         let cq = self.qsos.iter().any(|a| a.qso.his().is_empty());
         if self.set.auto_cq && !cq && self.room() {
+            let slot = self.cq_slot().unwrap_or(odd);
             if self.qsos.is_empty() {
-                self.odd = Some(odd);
+                self.odd = Some(slot);
             }
-            self.add(self.cq());
+            // While a QSO uses the other periods, the CQ waits.
+            if self.cq_slot().is_none() || self.odd == Some(slot) {
+                self.add(self.cq());
+            }
         }
     }
 
@@ -1916,6 +1940,61 @@ mod tests {
         w.at(369 * 15_000).await;
         assert!(w.says().contains("an hour"), "{}", w.says());
         assert_eq!(w.op.status.borrow().until, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cq_in_the_chosen_periods() {
+        // By hand: the next period would be the first one, an odd one.
+        for (slot, first) in [(None, 1), (Some(1), 1), (Some(0), 2)] {
+            let w = world();
+            w.at(14_000).await;
+            let set = Settings {
+                cq_slot: slot,
+                ..settings()
+            };
+            w.command(Command::Cq, set).await;
+            for i in 1..5 {
+                let sends = i % 2 == first % 2;
+                assert_eq!(!w.on_air(i).await.is_empty(), sends, "{slot:?} {i}");
+                if !sends {
+                    w.period(i, &[]).await;
+                }
+            }
+            assert_eq!(w.op.status.borrow().slot, Some(first as i64 % 2));
+        }
+        // Auto CQ too. An answer goes where it has to, and then it is back.
+        let w = world();
+        let mut set = Settings {
+            auto_cq: true,
+            cq_slot: Some(0),
+            ..settings()
+        };
+        w.at(1_000).await;
+        w.command(Command::Set { set: set.clone() }, set.clone())
+            .await;
+        w.period(0, &[]).await;
+        assert!(w.on_air(1).await.is_empty());
+        w.period(1, &[]).await;
+        assert_eq!(w.on_air(2).await, ["CQ DL1ABC JN58"]);
+        w.period(3, &[]).await;
+        w.at(4 * 15_000 - 200).await;
+        w.command(answer("CQ K1XYZ FN42", 2), set.clone()).await;
+        assert!(w.on_air(4).await.is_empty());
+        w.period(4, &[]).await;
+        assert_eq!(w.on_air(5).await, ["K1XYZ DL1ABC JN58"]);
+        w.period(6, &["DL1ABC K1XYZ -12"]).await;
+        assert_eq!(w.on_air(7).await, ["K1XYZ DL1ABC R-08"]);
+        w.period(8, &["DL1ABC K1XYZ RR73"]).await;
+        assert_eq!(w.on_air(9).await, ["K1XYZ DL1ABC 73"]);
+        w.period(10, &[]).await;
+        w.period(11, &[]).await;
+        assert_eq!(w.on_air(12).await, ["CQ DL1ABC JN58"]);
+        // Chosen anew while it calls.
+        set.cq_slot = Some(1);
+        w.period(13, &[]).await;
+        w.command(Command::Set { set: set.clone() }, set).await;
+        w.period(14, &[]).await;
+        assert_eq!(w.on_air(15).await, ["CQ DL1ABC JN58"]);
     }
 
     #[tokio::test(start_paused = true)]

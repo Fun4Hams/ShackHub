@@ -1275,6 +1275,13 @@ shown next to it while it transmits, as far as the radio reports them; otherwise
   sends: check what your licence says about automatic operation, and stay at the
   radio.
 
+**Even or odd slot.** When you answer a station, ShackHub sends in the slot after the one the station used:
+nothing else would work. For **Call CQ** and **Auto CQ** you can choose: **CQ in even slots** (in FT8 those that begin at
+:00 and :30) or **CQ in odd slots** (:15 and :45). **Auto** takes whichever comes first. Two stations at one place on the
+same band should use the same, or each one covers what the other wants to hear. Change it now and then
+too: you never hear who sends while you do. After a QSO in the other slots, the next CQ goes back to the chosen ones.
+The line with the next message says which slots are in use.
+
 #### Contests in FT8 and FT4
 
 In the ARRL International Digital Contest and the WW Digi Contest, stations exchange locators

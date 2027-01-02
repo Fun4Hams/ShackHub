@@ -1399,7 +1399,7 @@ const panels = (() => {
     const send = el("div", "ft8-tools ft8-send"), now = el("div", "ft8-now"), logs = el("div", "ft8-done");
     const btn = (text, title, act) => { const b = el("button", "", text); b.type = "button"; b.title = title; b.addEventListener("click", () => { if (!editor) act(); }); return b; };
     const tell = (m) => decoders.get(id)?.send(m);
-    const hz = el("input"), most = el("select"), alone = el("select"), calls = el("select"), boxes = {};
+    const hz = el("input"), most = el("select"), alone = el("select"), calls = el("select"), slot = el("select"), boxes = {};
     Object.assign(hz, { type: "number", min: 200, max: 2900, step: 10, value: kept.hz ?? 1500, title: "Audio frequency to transmit on, in Hz" });
     for (const n of [1, 2, 3, 4]) { const o = el("option", "", n > 1 ? `${n} QSOs at once, each −${Math.round(20 * Math.log10(n))} dB` : "1 QSO, full power"); o.value = n; most.append(o); }
     most.value = kept.most ?? 1;
@@ -1413,6 +1413,13 @@ const panels = (() => {
     for (const n of [1, 2, 3, 4, 6, 10, 15]) calls.append(new Option(`Give up after ${n} ${n > 1 ? "tries" : "try"}`, n));
     calls.value = kept.calls ?? 6;
     calls.title = "So often each message is sent when no answer comes: calls, reports and RR73. A CQ is sent up to 10 times";
+    slot.append(new Option("CQ slot: Auto", ""), new Option("CQ in even slots", 0), new Option("CQ in odd slots", 1));
+    slot.value = kept.slot ?? "";
+    const drawSlot = () => {
+      const t = kept.mode === "ft4" ? ["00, 15, 30 and 45", "07.5, 22.5, 37.5 and 52.5"] : ["00 and 30", "15 and 45"];
+      slot.title = `When to call CQ. Even slots begin at ${t[0]} seconds, odd ones at ${t[1]}. Auto takes whichever comes first. Two stations close to each other on a band should use the same. An answer always goes into the slot after the station you call`;
+    };
+    drawSlot();
     // Contest messages. The rules allow one signal, and nothing automatic.
     const race = el("select");
     race.append(new Option("No contest", ""), ...Object.entries(FT8_CONTESTS).map(([k, t]) => new Option(t, k)));
@@ -1456,7 +1463,7 @@ const panels = (() => {
         settings();
       });
     }
-    send.append(via, own, free, cq, race, most, calls, ...Object.values(boxes).map((b) => b.parentElement), alone, left, halt);
+    send.append(via, own, free, cq, slot, race, most, calls, ...Object.values(boxes).map((b) => b.parentElement), alone, left, halt);
     drawContest();
     // ------------------------------------------------ levels
     // What comes from the radio, on the scale of WSJT-X, and how loud the
@@ -1514,11 +1521,12 @@ const panels = (() => {
       kept.most = +most.value;
       kept.alone = +alone.value;
       kept.calls = +calls.value;
+      kept.slot = slot.value;
       ft8Kept.set(key, kept);
-      tell({ t, set: { hz: kept.hz, most: kept.most, alone: kept.alone, calls: kept.calls, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(sender() ?? "") } });
+      tell({ t, set: { hz: kept.hz, most: kept.most, alone: kept.alone, calls: kept.calls, cq_slot: slot.value === "" ? null : +slot.value, ...auto, auto_log: kept.auto_log ?? true, to: logTargets(sender() ?? "") } });
     }
     hz.addEventListener("change", () => { settings(); hz.value = kept.hz; });
-    for (const s of [most, alone, calls]) s.addEventListener("change", () => settings());
+    for (const s of [most, alone, calls, slot]) s.addEventListener("change", () => settings());
     // The middle of the widest gap between what was heard last.
     function quiet() {
       const last = heard.rows.at(-1)?.start ?? 0, used = heard.rows.filter((r) => !r.sent && last - r.start < 60000).map((r) => r.hz);
@@ -1550,7 +1558,7 @@ const panels = (() => {
       send.classList.toggle("on", !!q?.active || onAir());
       now.replaceChildren(...(q?.qsos || []).map((x) => {
         const row = el("div", q.sending.includes(x.text) ? "on" : ""), drop = btn("×", "Give up this station", () => tell({ t: "drop", call: x.call }));
-        row.append(el("span", "", `${q.sending.includes(x.text) ? "Sending" : "Next"} · ${Math.round(x.hz)} Hz · ${Math.min(x.tries + 1, x.of)} of ${x.of}`), el("b", "", x.text), whoButton(x.call, who));
+        row.append(el("span", "", `${q.sending.includes(x.text) ? "Sending" : "Next"} · ${Math.round(x.hz)} Hz · ${Math.min(x.tries + 1, x.of)} of ${x.of}${q.slot == null ? "" : q.slot ? " · odd slot" : " · even slot"}`), el("b", "", x.text), whoButton(x.call, who));
         if (can) row.append(drop);
         return row;
       }));
@@ -1843,6 +1851,7 @@ const panels = (() => {
       const to = at && ctx.enabled && !went.disabled && FT8_DIALS[mode.value].find((d) => d[0] === at[0]);
       if (to) goTo(Math.round(to[1] * 1000));
       kept.mode = mode.value;
+      drawSlot();
       heard.off = [];
       ft8Kept.set(key, kept);
       // The running decoder may have been started by an earlier drawing.
