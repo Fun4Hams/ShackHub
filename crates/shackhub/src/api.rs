@@ -33,6 +33,7 @@
 //! - `GET  /api/qsos/{endpoint}/stations` the station locations of its accounts
 //! - `GET  /api/qsos/{endpoint}/lookup?account=&radio=&mode=&call=&callbook=` what Wavelog knows
 //! - `GET`, `PUT /api/contest`      the contest and its number: `{on, name, sent, count}`
+//! - `GET  /api/qsos/{endpoint}/worked?account=&station=` the stations in the log of a station location
 //! - `GET  /api/qsos`               QSOs that are not in Wavelog yet
 //! - `POST`, `DELETE /api/qsos/waiting/{id}` send one again now, or give it up
 //! - `POST /api/spots/{cluster}`    send a spot to a DX cluster (see `shackhub_core::dxcluster::NewSpot`)
@@ -235,6 +236,10 @@ pub async fn serve(
             "/prefixes.json",
             get(|| async { static_file("application/json", PREFIXES_JSON) }),
         )
+        .route(
+            "/coast.json",
+            get(|| async { static_file("application/json", COAST_JSON) }),
+        )
         .route("/api/state", get(all_state))
         .route("/api/state/{key}", get(one_state).put(set_state))
         .route("/api/mappings", post(add_mapping))
@@ -308,6 +313,7 @@ pub async fn serve(
         .route("/api/qsos/{endpoint}", post(log_qso))
         .route("/api/qsos/{endpoint}/stations", get(qso_stations))
         .route("/api/qsos/{endpoint}/lookup", get(qso_lookup))
+        .route("/api/qsos/{endpoint}/worked", get(qsos_worked))
         .route("/api/qsos/waiting/{id}", post(retry_qso).delete(delete_qso))
         .route("/api/starters", get(starters))
         .route("/api/starters/{id}", post(apply_starter))
@@ -471,6 +477,9 @@ const PLACES_JSON: &str = include_str!("../web/places.json");
 
 /// Which country a callsign is from, built by tools/build_prefixes.py.
 const PREFIXES_JSON: &str = include_str!("../web/prefixes.json");
+
+/// Land and borders for the world map, built by tools/build_coast.py.
+const COAST_JSON: &str = include_str!("../web/coast.json");
 
 /// Ask again each time, so that an update never mixes old and new files.
 const FRESH: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-cache");
@@ -1345,6 +1354,25 @@ async fn qso_lookup(
         mode: q.mode,
         call: q.call,
         callbook: q.callbook,
+        reply,
+    };
+    json_or_why(api.wavelog(&endpoint, ask).await)
+}
+
+#[derive(serde::Deserialize)]
+struct WorkedQuery {
+    account: String,
+    station: u32,
+}
+
+async fn qsos_worked(
+    State(api): State<Api>,
+    Path(endpoint): Path<String>,
+    Query(q): Query<WorkedQuery>,
+) -> Response {
+    let ask = |reply| Ask::Worked {
+        account: q.account,
+        station: q.station,
         reply,
     };
     json_or_why(api.wavelog(&endpoint, ask).await)

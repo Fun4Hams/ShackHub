@@ -275,7 +275,7 @@ feedback:
   - { key: "radio.$radio.tx.ptt", output: { surface: shack, control: ptt } }
 ```
 
-Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `recorder`, `ft8`, `cw_skimmer`, `rtty_skimmer`, `cw_keyer`, `rtty_keyer`,
+Types: `button`, `switch`, `knob`, `fader`, `frequency`, `selector`, `band_map`, `memories`, `rotator`, `antenna_switch`, `spectrum`, `log_qso`, `send_spot` (can be operated), `audio`, `microphone`, `recorder`, `ft8`, `cw_skimmer`, `rtty_skimmer`, `cw_keyer`, `rtty_keyer`, `world_map`,
 `display`, `led`, `meter` (bar), `analog_meter` (needle) (show only). Feedback sends the value and its text;
 `led: { on_when, blink_when }` and `fader: { curve, range }` work as on other
 surfaces. `unit: W` is shown after the number; a meter with `unit: dBm` shows
@@ -449,6 +449,12 @@ into slices of 31 Hz, 187 times a second, follows each slice with a signal in it
 callsigns from the text. `shackhub-core/src/cw.rs` reads the code: for each speed it finds the
 most likely way to divide the signal into dits, dahs and gaps (a semi-Markov Viterbi search),
 and takes the best. One thread for each receiver does it all. `examples/cw_band.rs` is a radio to test with.
+
+A `world_map` control needs no mapping. The page draws it itself: `web/coast.json` (Natural Earth, built by
+`tools/build_coast.py`), stations from the decoders and clusters of the page, and
+`GET /api/qsos/{endpoint}/worked?account=&station=` with each station of the log once. `shackhub-core/src/worked.rs` asks
+Wavelog for ADIF in pieces, from the last QSO it has; the Wavelog endpoint keeps the result in memory, asks at most once a minute
+unless it has just logged a QSO, and begins anew after 6 hours, because QSOs may have been deleted.
 
 A `cw_keyer` control sends CW text through the state: `radio.x.cw.send` takes the text,
 `radio.x.tx.cw` is on while it is sent and stops it when set to off. `cw_keyer.rs` cleans the

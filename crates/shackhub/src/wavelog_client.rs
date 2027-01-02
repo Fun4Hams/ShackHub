@@ -15,7 +15,9 @@ use shackhub_core::formula;
 use shackhub_core::qso::{self, Known, NewQso, Station, Verdict, Waiting};
 use shackhub_core::state::{StateStore, Value};
 use shackhub_core::wavelog::{self as wl, RadioStatus};
+use shackhub_core::worked::{self, Worked};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
@@ -30,6 +32,12 @@ const PAUSE: Duration = Duration::from_secs(10);
 const LONGEST_PAUSE: Duration = Duration::from_secs(300);
 /// Wavelog may take a while to import a QSO or to ask a callbook.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// A whole log takes longer.
+const LONG_PATIENCE: Duration = Duration::from_secs(90);
+/// Look for new QSOs in Wavelog at most this often, unless one was logged.
+const LOG_EVERY: Duration = Duration::from_secs(60);
+/// Read a log from the start again after this: QSOs may have been deleted.
+const LOG_AGAIN: Duration = Duration::from_secs(6 * 3600);
 
 /// What pages ask of a Wavelog endpoint.
 #[derive(Debug)]
@@ -48,6 +56,12 @@ pub enum Ask {
     },
     /// The station locations of every account.
     Stations(Answer<Vec<Places>>),
+    /// The stations in the log of a station location.
+    Worked {
+        account: String,
+        station: u32,
+        reply: Answer<WorkedList>,
+    },
     /// Send the waiting QSOs now, also this one that was refused.
     Retry(String, Answer<()>),
     /// The waiting list was changed.
@@ -62,6 +76,27 @@ pub struct Places {
     pub account: String,
     pub stations: Vec<Station>,
     pub problem: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct WorkedList {
+    pub stations: Vec<Worked>,
+    /// Why it may not be complete, or empty.
+    pub problem: String,
+}
+
+/// The logs that were read, by account and station location.
+type Logs = Arc<std::sync::Mutex<HashMap<(String, u32), Arc<tokio::sync::Mutex<Read>>>>>;
+
+/// A log and when it was read.
+#[derive(Default)]
+struct Read {
+    log: worked::Log,
+    began: Option<Instant>,
+    asked: Option<Instant>,
+    /// How many QSOs ShackHub had logged by then.
+    logged: u64,
+    problem: String,
 }
 
 pub struct Config {
@@ -182,6 +217,8 @@ pub async fn run(
         sending: JoinSet::new(),
         busy: HashSet::new(),
         pause: HashMap::new(),
+        logged: 0,
+        worked: Logs::default(),
     };
     log.refresh();
     // Lookups and the like; they end with this task.
@@ -306,6 +343,9 @@ struct Log {
     busy: HashSet<String>,
     /// Accounts to leave alone for a while, and the pause after that.
     pause: HashMap<String, (Instant, Duration)>,
+    /// QSOs that Wavelog took since the start.
+    logged: u64,
+    worked: Logs,
 }
 
 impl Log {
@@ -377,6 +417,7 @@ impl Log {
         }
         match verdict {
             Verdict::Logged => {
+                self.logged += 1;
                 self.rep.log(format!("QSO logged: {what} ({})", w.account));
                 self.rep.state("qso.last", Value::Text(what));
                 if let Err(e) = self.store.change(|l| l.retain(|x| x.id != w.id)) {
@@ -495,6 +536,30 @@ fn answer(
                 let _ = reply.send(Ok(all));
             });
         }
+        Ask::Worked {
+            account,
+            station,
+            reply,
+        } => {
+            let Some(a) = cfg.accounts.get(&account) else {
+                let _ = reply.send(Err(format!("There is no Wavelog account “{account}”")));
+                return;
+            };
+            let (token, logged) = (a.token.clone(), log.logged);
+            let read = {
+                let mut all = log.worked.lock().unwrap_or_else(|e| e.into_inner());
+                all.entry((account, station)).or_default().clone()
+            };
+            asked.spawn(async move {
+                // Others who ask meanwhile wait for the same answer.
+                let mut read = read.lock().await;
+                read.update(&client, &url, &token, station, logged).await;
+                let _ = reply.send(Ok(WorkedList {
+                    stations: read.log.stations.values().cloned().collect(),
+                    problem: read.problem.clone(),
+                }));
+            });
+        }
         Ask::Retry(id, reply) => {
             log.pause.clear();
             log.change(&id, |w| {
@@ -504,6 +569,43 @@ fn answer(
             let _ = reply.send(Ok(()));
         }
         Ask::Changed => log.refresh(),
+    }
+}
+
+impl Read {
+    /// Get what is new from Wavelog, unless that was just done. What was read
+    /// before a failure stays, and the next time goes on from there.
+    async fn update(
+        &mut self,
+        client: &reqwest::Client,
+        url: &str,
+        token: &str,
+        station: u32,
+        logged: u64,
+    ) {
+        let fresh = self.asked.is_some_and(|t| t.elapsed() < LOG_EVERY);
+        if fresh && self.logged == logged {
+            return;
+        }
+        if self.began.is_none_or(|t| t.elapsed() > LOG_AGAIN) {
+            self.log = worked::Log::default();
+            self.began = Some(Instant::now());
+        }
+        self.asked = Some(Instant::now());
+        self.logged = logged;
+        self.problem = loop {
+            let (to, body) = worked::request(url, token, station, self.log.last);
+            let answer = fetch_within(LONG_PATIENCE, client, &to, token, body).await;
+            let j = match answer.and_then(|a| good_json(token, a, "qso:read")) {
+                Ok(j) => j,
+                Err(e) => break e,
+            };
+            match self.log.add(token, &j) {
+                Some(true) => {}
+                Some(false) => break String::new(),
+                None => break "Wavelog did not send its log".into(),
+            }
+        };
     }
 }
 
@@ -543,6 +645,16 @@ async fn fetch(
     token: &str,
     body: Option<serde_json::Value>,
 ) -> Result<(u16, String), String> {
+    fetch_within(PATIENCE, client, url, token, body).await
+}
+
+async fn fetch_within(
+    patience: Duration,
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    body: Option<serde_json::Value>,
+) -> Result<(u16, String), String> {
     let mut req = match body {
         Some(b) => client
             .post(url)
@@ -570,7 +682,7 @@ async fn fetch(
     };
     let resp = req
         .header(header::ACCEPT, "application/json")
-        .timeout(PATIENCE)
+        .timeout(patience)
         .send()
         .await
         .map_err(failed)?;
@@ -586,7 +698,14 @@ async fn fetch_json(
     body: Option<serde_json::Value>,
     right: &str,
 ) -> Result<serde_json::Value, String> {
-    let (code, text) = fetch(client, url, token, body).await?;
+    good_json(token, fetch(client, url, token, body).await?, right)
+}
+
+fn good_json(
+    token: &str,
+    (code, text): (u16, String),
+    right: &str,
+) -> Result<serde_json::Value, String> {
     let j = serde_json::from_str(&text).unwrap_or_default();
     if code == 200 && j != serde_json::Value::Null {
         Ok(j)
@@ -1082,5 +1201,51 @@ mod tests {
         let k = ask(&ctx, |r| look("b", r)).await.unwrap();
         assert!(k.worked && k.country == "GERMANY");
         assert!(ask(&ctx, |r| look("a", r)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_log_is_read_once_and_then_only_what_is_new() {
+        let (url, mut reqs) = wavelog_that(|line, body| match line {
+            l if l.contains("/api/get_contacts_adif ") && body.contains(r#""fetchfromid":0"#) => (
+                200,
+                r#"{"exported_qsos":1,"lastfetchedid":5,"adif":"<CALL:6>DL1ABC<EOR>"}"#.into(),
+            ),
+            l if l.contains("/api/get_contacts_adif ") => (
+                200,
+                r#"{"exported_qsos":1,"lastfetchedid":6,"adif":"<CALL:5>G0NEW<EOR>"}"#.into(),
+            ),
+            l if l.contains("/api/v2/qso?") => (403, r#"{"error":{"message":"no"}}"#.into()),
+            l if l.contains("/api/qso ") => (201, r#"{"status":"created","adif_count":1}"#.into()),
+            _ => (404, "".into()),
+        })
+        .await;
+        let (ctx, store) = start("worked", url);
+        let worked = |account: &str, reply| Ask::Worked {
+            account: account.into(),
+            station: 1,
+            reply,
+        };
+        for _ in 0..2 {
+            let l = ask(&ctx, |r| worked("b", r)).await.unwrap();
+            assert_eq!((l.stations.len(), l.problem.as_str()), (1, ""));
+        }
+        let l = ask(&ctx, |r| worked("a", r)).await.unwrap();
+        assert!(
+            l.stations.is_empty() && l.problem.contains("qso:read"),
+            "{}",
+            l.problem
+        );
+        // A QSO that was logged here is looked for at once.
+        ask(&ctx, |r| Ask::Log(Box::new(typed("b", "G0NEW")), r))
+            .await
+            .unwrap();
+        until(|| store.all().unwrap().is_empty()).await;
+        let l = ask(&ctx, |r| worked("b", r)).await.unwrap();
+        assert_eq!(l.stations.len(), 2);
+        let mut asked = 0;
+        while let Ok((line, _, _)) = reqs.try_recv() {
+            asked += usize::from(line.contains("get_contacts_adif"));
+        }
+        assert_eq!(asked, 2);
     }
 }
