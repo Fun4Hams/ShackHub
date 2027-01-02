@@ -209,7 +209,7 @@ endpoints:
     password: "secret"
   roof:
     kind: camera                             # any other camera
-    url: "http://192.168.1.61/snapshot.jpg"  # a JPEG picture or an MJPEG stream
+    url: "http://192.168.1.61/snapshot.jpg"  # a JPEG picture, an MJPEG stream or rtsp://…
     username: shack
     password: "secret"
     insecure: false                          # true: accept a self-signed certificate

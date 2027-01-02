@@ -1245,7 +1245,7 @@ const RADIO_TYPES = {
   rotctld: { label: "Hamlib rotctld (antenna rotator)", kind: "rotctld", name: "rotator" },
   antenna_switch: { label: "Antenna switch over MQTT or HTTP (4x4 and others)", kind: "antenna_switch", name: "antennas" },
   antenna_genius: { label: "4O3A Antenna Genius (antenna switch)", kind: "antenna_genius", name: "antennas" },
-  camera: { label: "Webcam (Reolink, or a JPEG or MJPEG address)", kind: "camera", name: "camera" },
+  camera: { label: "Webcam (Reolink, JPEG, MJPEG or RTSP)", kind: "camera", name: "camera" },
   logger: { label: "N1MM Logger+, DXLog.net, Log4OM and others (UDP)", kind: "logger", name: "logger" },
   dx_cluster: { label: "DX cluster (spots in the spectrum)", kind: "dx_cluster", name: "dxcluster" },
   wavelog: { label: "Wavelog (radio status, QSY and logging)", kind: "wavelog", name: "wavelog" },
@@ -1625,7 +1625,7 @@ function openRadioForm(name, cfg) {
         <textarea name="cam_presets" rows="2" spellcheck="false" placeholder="Mast = http://…">${esc(c.kind === "camera" ? Object.entries(c.presets || {}).map(([k, v]) => `${k} = ${v}`).join("\n") : "")}</textarea></label>
       <label data-t="camera" class="check cam-other"><input type="checkbox" name="cam_insecure" ${c.kind === "camera" && c.insecure ? "checked" : ""}> Accept a self-signed certificate</label>
       <p class="note cam-reolink" data-t="camera">Only the address, such as <code>http://192.168.1.60</code>. Add a recorder (NVR) once: you choose among its cameras on the panel, in the settings of the <b>Camera</b> control. HTTP or HTTPS must be switched on in the camera's or recorder's port settings (Reolink app or client). Turning it may need an account with administrator rights there. Battery cameras and some small models, such as the E1, have no such address.</p>
-      <p class="note cam-other" data-t="camera">The address of a JPEG picture or an MJPEG stream, from the camera's manual. Try it in the browser first: it must show the picture alone. RTSP (<code>rtsp://…</code>) doesn't work in browsers. For the moves there are left, right, up, down, zoom_in, zoom_out and stop; without stop each press is one step.</p>
+      <p class="note cam-other" data-t="camera">The address of a JPEG picture or an MJPEG stream, from the camera's manual. Try it in the browser first: it must show the picture alone. If the camera has only RTSP (<code>rtsp://…</code>), enter that address; the program <a href="https://ffmpeg.org/download.html" target="_blank" rel="noopener">FFmpeg</a> must be installed on the computer ShackHub runs on. Choose the camera's small stream, often called “sub”. For the moves there are left, right, up, down, zoom_in, zoom_out and stop; without stop each press is one step.</p>
       <label data-t="mqtt">Broker URL
         <input name="murl" value="${esc(c.kind === "mqtt" ? c.url : "mqtt://127.0.0.1:1883")}"></label>
       <label data-t="mqtt">User name (optional) <input name="username" value="${esc(c.username || "")}"></label>

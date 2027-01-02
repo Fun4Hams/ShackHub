@@ -1212,7 +1212,7 @@ fn is_default_switch_poll(ms: &u64) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Camera {
-    /// A JPEG picture or an MJPEG stream; for Reolink `http://<address>`.
+    /// A JPEG picture, an MJPEG stream or RTSP; for Reolink `http://<address>`.
     pub url: String,
     #[serde(default, skip_serializing_if = "CameraMake::is_other")]
     pub make: CameraMake,
@@ -2510,9 +2510,12 @@ impl Profile {
                     .chain(c.ptz.values())
                     .chain(c.presets.values());
                 for u in all {
-                    if !u.starts_with("http://") && !u.starts_with("https://") {
+                    let film = std::ptr::eq(u, &c.url)
+                        && c.make.is_other()
+                        && (u.starts_with("rtsp://") || u.starts_with("rtsps://"));
+                    if !film && !u.starts_with("http://") && !u.starts_with("https://") {
                         errors.push(format!(
-                            "endpoint {name}: a camera needs addresses with http:// or https:// (RTSP does not work in a browser)"
+                            "endpoint {name}: a camera needs addresses with http:// or https://; rtsp:// only as `url` and without `make: reolink`"
                         ));
                     }
                 }

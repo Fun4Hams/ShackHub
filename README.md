@@ -1374,8 +1374,11 @@ Camera**, and then **Camera** to a panel, for example beside the rotator.
   the control gets buttons for direction and zoom and its stored positions: store one for each antenna in the Reolink app.
 - **Other cameras**: enter the address of a JPEG picture or an MJPEG stream. It is in the manual of the camera, often called
   "snapshot" or "CGI". Basic and digest login both work. For turning, enter the addresses from the manual.
-- **RTSP** addresses (`rtsp://`) don't work, because browsers can't show them. Most such cameras also have a JPEG address.
-  If not, a program such as [go2rtc](https://github.com/AlexxIT/go2rtc) makes one.
+- **Cameras with RTSP only**: enter the address, such as `rtsp://192.168.1.70:554/stream2`, as another camera. ShackHub needs the
+  program [FFmpeg](https://ffmpeg.org/download.html) for this, version 5 or newer, on the computer it runs on: `winget install ffmpeg` on Windows,
+  `brew install ffmpeg` on a Mac, `sudo apt install ffmpeg` on a Raspberry Pi. Start ShackHub again afterwards. Converting the video takes
+  processor time while somebody looks, so choose the camera's small stream, often called "sub" or "second stream".
+  The first picture can take some seconds.
 
 Click the picture to see it large and in full resolution. Hold a button to turn the camera; it stops when you let go, and also when
 the connection breaks. If no new picture arrives, the old one turns dark and shows its time.
