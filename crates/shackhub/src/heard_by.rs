@@ -202,7 +202,7 @@ mod tests {
         tokio::spawn(async move {
             let (mut s, _) = l.accept().await.unwrap();
             let mut b = [0; 1024];
-            s.read(&mut b).await.unwrap();
+            assert!(s.read(&mut b).await.unwrap() > 0);
             s.write_all(&[0x20, 2, 0, 0]).await.unwrap();
             let n = s.read(&mut b).await.unwrap();
             let _ = tx.send(String::from_utf8_lossy(&b[6..n - 1]).into());
