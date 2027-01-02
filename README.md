@@ -925,7 +925,9 @@ changes until you press **Save**.
   you have zoomed in. The slider, the mouse wheel or two fingers
   zoom. Nothing can be dragged while the radio transmits. ShackHub reads the
   signal only while a page shows it, at the sample rate set in the SDR
-  software. With a [DX cluster](#dx-cluster-spots) it shows spots too.
+  software. With a [DX cluster](#dx-cluster-spots) it shows spots too. A click on a
+  callsign tunes the radio and fills the callsign into **Log QSO**, **CW** and **RTTY**
+  for this radio on the same panel. What you typed yourself stays.
 - **Receive audio:** press **Listen** to hear the radio in the browser, see
   [Receive audio](#receive-audio).
 - **CW skimmer:** who sends CW on the band, see [CW skimmer](#cw-skimmer).
@@ -1066,7 +1068,7 @@ version 2.10.3.13, and with the Yaesu FTX-1.
   control is high enough, else behind **History**. A click copies one
   into the text field, where you can change it; nothing is sent until you press **Send**. The
   arrow keys up and down in the text field go through them too. The list is kept in this browser.
-- **A click in the CW skimmer** on the same panel fills in the callsign, here and in **Log
+- **A click in the CW skimmer**, or on a callsign in the spectrum, on the same panel fills in the callsign, here and in **Log
   QSO**. **Log QSO…** opens the log form with callsign and report.
 - **It is transmitting:** it needs the right to transmit, and antenna lock, interlock and PTT
   timeout hold for it as they do for PTT. A radio that is not in CW gets no text.
