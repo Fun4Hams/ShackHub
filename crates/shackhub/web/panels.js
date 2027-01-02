@@ -4325,7 +4325,7 @@ const panels = (() => {
 
   function worldMap(id, c) {
     const e = el("div", "pc pc-map"), head = el("div", "pc-head"), says = el("span", "pc-says"), tools = el("span", "pc-map-tools"), box = el("div", "pc-globe"), cv = el("canvas"), tip = el("div", "pc-map-tip hidden"), foot = el("div", "pc-map-foot");
-    const store = `map.${name}/${id}`, kept = { view: "flat", heard: true, spots: true, logged: true, hears: true, fresh: false, since: "all", whose: "me", life: "30", mode: "", band: "", ...keep.get(store) };
+    const store = `map.${name}/${id}`, kept = { view: "flat", heard: true, spots: true, logged: true, hears: true, beam: true, wide: "60", fresh: false, since: "all", whose: "me", life: "30", mode: "", band: "", ...keep.get(store) };
     const listener = app.me?.role === "listener", own = () => (listener ? null : gridPlace(app.profile?.station?.grid));
     const save = () => { keep.set(store, kept); draw(); };
     const small = (text, title, go) => { const b = el("button", "", text); Object.assign(b, { type: "button", title }); b.addEventListener("click", go); return b; };
@@ -4362,10 +4362,13 @@ const panels = (() => {
     const bands = el("span", "pc-map-bands"), none = el("div", "pc-map-none hidden");
     const all = () => { Object.assign(kept, { heard: true, spots: true, logged: true, hears: true, fresh: false, since: "all", mode: "", band: "" }); for (const [x, k] of [[since, "since"], [mode, "mode"]]) x.value = kept[k]; save(); };
     none.append(el("span", "", "Nothing with these filters"), small("Show all", "Take all filters off", all));
+    const beam = small("Antenna", "Where your antenna points, from its rotator", () => { kept.beam = !kept.beam; save(); });
+    const breadth = choice("wide", "How wide the antenna's beam is drawn", [["0", "beam: a line"], ["30", "beam: 30° wide"], ["45", "beam: 45° wide"], ["60", "beam: 60° wide"], ["90", "beam: 90° wide"]]);
+    beam.className = "layer beam";
     const fold = small("Filter", "What the map shows", () => { foot.classList.toggle("open"); });
     fold.className = "fold";
     tools.prepend(fold);
-    foot.append(...layers.map(([, b]) => b), ...(listener ? [] : [fresh]), life, ...(listener ? [] : [since, whose]), mode, mine, bands);
+    foot.append(...layers.map(([, b]) => b), ...(listener ? [] : [beam, breadth]), ...(listener ? [] : [fresh]), life, ...(listener ? [] : [since, whose]), mode, mine, bands);
     cv.setAttribute("role", "img");
     box.append(cv, none, tip);
     e.append(head, foot, box);
@@ -4576,6 +4579,11 @@ const panels = (() => {
       fold.classList.toggle("on", !!filters);
       for (const [b, yes] of [[fresh, kept.fresh], [mine, kept.band === "radio"]]) { b.classList.toggle("on", yes); b.setAttribute("aria-pressed", yes); }
       for (const [k, b] of layers) { const yes = kept[k] && (k !== "hears" || !!ears.on); b.classList.toggle("on", yes); b.setAttribute("aria-pressed", yes); }
+      const rotators = Object.values(app.profile?.endpoints || {}).some((x) => x.kind === "rotctld");
+      beam.classList.toggle("hidden", !rotators);
+      beam.classList.toggle("on", kept.beam);
+      beam.setAttribute("aria-pressed", kept.beam);
+      breadth.classList.toggle("hidden", !rotators || !kept.beam);
       since.classList.toggle("hidden", !kept.logged || kept.fresh);
       whose.classList.toggle("hidden", !kept.logged && !kept.fresh);
       life.classList.toggle("hidden", !kept.heard && !kept.spots && !(kept.hears && ears.on));
@@ -4606,6 +4614,37 @@ const panels = (() => {
       }
       g.stroke();
     }
+    // What lies within so many degrees of a direction, as one shape. Pieces
+    // across the edge of the flat map are left out.
+    function sector(g, from, dir, half) {
+      const far = 178, steps = 60, parts = Math.max(2, Math.ceil(half / 3));
+      const at = (i, j) => flatten(...goFrom(from, dir - half + (2 * half * j) / parts, (far * i) / steps));
+      const rows = Array.from({ length: steps + 1 }, (_, i) => Array.from({ length: parts + 1 }, (_, j) => at(i, j)));
+      g.beginPath();
+      for (let i = 0; i < steps; i++) for (let j = 0; j < parts; j++) {
+        const four = [rows[i][j], rows[i + 1][j], rows[i + 1][j + 1], rows[i][j + 1]], xs = four.map(([x]) => x);
+        if (!isRound() && Math.max(...xs) - Math.min(...xs) > 180 * size()) continue;
+        four.forEach((p, k) => { const [x, y] = screen(p); if (k) g.lineTo(x, y); else g.moveTo(x, y); });
+        g.closePath();
+      }
+    }
+    // Slow rotators seem to rest between two reports.
+    const movedAt = new Map(), turnedFrom = new Map();
+    // Where the antennas with a rotator point, and where they turn to.
+    function beams() {
+      if (!own()) return [];
+      const p = app.profile || {}, off = new Set(p.disabled || []);
+      return Object.entries(p.endpoints || {}).flatMap(([n, x]) => {
+        if (x.kind !== "rotctld" || off.has(n)) return [];
+        const now = (k) => { const v = app.state.get(`radio.${n}.rot.${k}`); return v === undefined || v === "" || !Number.isFinite(+v) ? undefined : +v; };
+        const at = now("heading"), to = now("target.heading");
+        if (at === undefined) return [];
+        if (isOn(app.state.get(`radio.${n}.rot.moving`)) || (turnedFrom.has(n) && turnedFrom.get(n) !== at)) movedAt.set(n, Date.now());
+        turnedFrom.set(n, at);
+        // An old direction must not look like the present one.
+        return [{ name: n, at, old: app.status?.[n]?.up === false, to: to !== undefined && Math.abs(((to - at + 540) % 360) - 180) > 2 && Date.now() - (movedAt.get(n) ?? 0) < 4000 ? to : undefined }];
+      });
+    }
     function draw() {
       const r = box.getBoundingClientRect(), dpr = Math.min(3, devicePixelRatio || 1);
       if (!r.width || !r.height) return;
@@ -4625,16 +4664,21 @@ const panels = (() => {
       g.drawImage(world(dpr), 0, 0);
       g.scale(dpr, dpr);
       let busy = false;
-      if (me) {
-        for (const [n, x] of Object.entries(app.profile?.endpoints || {})) {
-          const at = x.kind === "rotctld" ? app.state.get(`radio.${n}.rot.heading`) : undefined;
-          if (at === undefined || at === "" || !Number.isFinite(+at)) continue;
-          g.strokeStyle = "rgba(240,163,48,.75)";
-          g.lineWidth = 1.6;
-          g.setLineDash([7, 5]);
-          ray(g, me, +at, 178);
-          g.setLineDash([]);
+      const turned = kept.beam ? beams() : [];
+      for (const b of turned) {
+        if (kept.wide > 0) {
+          sector(g, me, b.at, kept.wide / 2);
+          g.fillStyle = b.old ? "rgba(150,160,175,.14)" : "rgba(240,163,48,.2)";
+          g.fill();
         }
+        g.strokeStyle = b.old ? "#8a94a3" : "#f0a330";
+        g.lineWidth = 2;
+        ray(g, me, b.at, 178);
+        if (b.to === undefined) continue;
+        g.lineWidth = 1.4;
+        g.setLineDash([3, 5]);
+        ray(g, me, b.to, 178);
+        g.setLineDash([]);
       }
       if (me) for (const s of list) {
         if (s.kind !== "hears") continue;
@@ -4699,6 +4743,25 @@ const panels = (() => {
       }
       // Names, the latest first, as far as there is room.
       const full = [];
+      g.font = "600 11.5px system-ui";
+      g.textBaseline = "middle";
+      g.textAlign = "left";
+      g.lineWidth = 3;
+      g.lineJoin = "round";
+      g.strokeStyle = "rgba(8,11,15,.85)";
+      for (const b of turned) {
+        g.fillStyle = b.old ? "#aeb7c4" : "#ffc166";
+        const text = `${turned.length > 1 ? b.name + " " : ""}${Math.round(b.at) % 360}°${b.old ? ", not connected" : ""}`, wide = g.measureText(text).width;
+        // On the line, as far out as it is in sight.
+        for (let far = 75; far > 1; far -= 3) {
+          const [x, y] = screen(flatten(...goFrom(me, b.at, far))), room = [x + 6, y - 8, x + 10 + wide, y + 8];
+          if (room[0] < 2 || room[2] > w - 2 || room[1] < 14 || room[3] > h - 14 || full.some((o) => room[0] < o[2] && room[2] > o[0] && room[1] < o[3] && room[3] > o[1])) continue;
+          full.push(room);
+          g.strokeText(text, x + 8, y);
+          g.fillText(text, x + 8, y);
+          break;
+        }
+      }
       g.font = "600 10.5px ui-monospace, Menlo, Consolas, monospace";
       g.textBaseline = "middle";
       g.textAlign = "left";

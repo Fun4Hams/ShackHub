@@ -794,6 +794,7 @@ dialog.ft8-ask { position: fixed; inset: auto 16px 16px auto; margin: 0; z-index
 .pc-map-foot button { padding: 2px 8px; font-size: 11px; color: var(--muted); background: none; }
 .pc-map-foot button.on { color: var(--text); background: var(--panel-2); }
 .pc-map-foot .layer { margin-right: 2px; }
+.pc-map-foot .beam { --band: #f0a330; }
 .pc-map-foot .layer::before, .pc-map-bands button::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--band, var(--muted)); }
 .pc-map-foot .heard::before { box-shadow: 0 0 0 1px #fff; }
 .pc-map-foot .logged::before { width: 5px; height: 5px; vertical-align: 1px; }
