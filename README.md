@@ -1366,6 +1366,35 @@ country, or of the call area in large countries. Stations with the same place ar
 locator under **Settings → Your station** for you and the directions. It needs no map service; the
 outline is from Natural Earth. [Listeners](#accounts) see no logged stations, not who hears you and not where you are.
 
+### Weather warnings
+
+ShackHub can warn you of thunderstorms and storms, so that you can bring mast and rotator into a safe position in time. Add
+**Weather warnings and wind** under **Devices → Add radio or service**. Your locator under **Settings → Your station** needs six
+characters for this. It works in Germany; at the coast and the border a part of your locator's square has to be in Germany.
+
+- **On every page** a bar appears as soon as the Deutscher Wetterdienst (DWD) warns of a thunderstorm or of a storm (from level 2
+  of 4), also hours ahead. **Park rotator** sends the park command to your rotator: watch it until it is there. **Hide** takes the
+  warning away in this browser; a new or changed one shows again.
+- **The control Weather** shows all warnings with their text, wind and gusts of the nearest weather station, and the strongest
+  gust expected within 24 hours.
+- **For automations** there are values such as `weather.weather.warning.thunderstorm`, `weather.weather.warning.storm` and
+  `weather.weather.gust`, with the name of the device in the middle, see [COMMANDS.md](docs/COMMANDS.md#weather-kind-weather).
+
+**Never rely on it alone.** A storm can come without a warning, and the internet can fail just then. ShackHub says "No weather
+data" in that case, which is no all-clear. Parking a rotator helps against wind. Against lightning only antennas that are
+disconnected and grounded in time help. ShackHub turns nothing by itself.
+
+The warnings are from the [Deutscher Wetterdienst](https://www.dwd.de/), fetched every 5 minutes through
+[Bright Sky](https://brightsky.dev/). That service learns the square of your locator (about 5 km) and your internet address.
+
+### Propagation
+
+Add **Propagation** under **Devices → Add radio or service**, and then the control of the same name to a panel. It shows solar flux,
+K and A index, sunspots, X-rays, and how good the bands are by day and by night. Radio blackouts and magnetic storms appear while
+they last. Keep the mouse on a value to read what it means. The data is from [NOAA](https://www.swpc.noaa.gov/) and from
+[N0NBH, HAMQSL.com](https://www.hamqsl.com/solar.html); both learn your internet address. The conditions of the bands are
+general ones, not for your place.
+
 ### Webcams
 
 ![A camera control with the antenna, turn buttons and stored positions](docs/images/webcam.png)

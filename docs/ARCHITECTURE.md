@@ -459,6 +459,8 @@ unless it has just logged a QSO, and begins anew after 6 hours, because QSOs may
 `heard_by.rs` holds one MQTT connection to mqtt.pskreporter.info while `psk_reporter.heard_by` is on, subscribed to the
 callsign of `station` only, and keeps the latest report for each station and band for 3 hours; `GET /api/heard_by` gives them to the maps.
 
+`weather_client.rs` and `propagation_client.rs` put public data into state keys; `web_data.rs` fetches each address once for all and keeps the answer, also when the profile changes. The page draws the storm bar from `weather.<name>.warnings` (`drawStorm` in `app.js`).
+
 A `camera` control shows a `camera` endpoint and needs no mapping. `camera_client.rs` fetches the pictures (JPEG, MJPEG or
 Reolink's `cmd=Snap`; RTSP through an installed FFmpeg, which gets the address on its input, not as an argument; `camera_client/onvif.rs` asks an ONVIF device for its cameras, snapshot or RTSP addresses and positions, and turns them) only while a page asks for them, so that the browser never gets the address or login of the camera:
 `GET /api/camera/{endpoint}/picture?large=true` is the picture, `GET /api/camera/{endpoint}` says whether it turns and its

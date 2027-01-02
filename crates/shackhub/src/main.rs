@@ -41,6 +41,7 @@ mod mqtt_client;
 mod opus;
 mod place_client;
 mod probe;
+mod propagation_client;
 mod pskreporter_client;
 mod qrz_client;
 mod qso_store;
@@ -60,6 +61,8 @@ mod tci_client;
 mod tray;
 mod tx_level;
 mod wavelog_client;
+mod weather_client;
+mod web_data;
 mod xctl_surface;
 
 #[derive(Parser)]

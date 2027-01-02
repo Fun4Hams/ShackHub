@@ -10,13 +10,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 /// Controls that send, log or record. They are left out.
-const NOT_FOR_LISTENERS: [&str; 6] = [
+const NOT_FOR_LISTENERS: [&str; 7] = [
     "microphone",
     "recorder",
     "cw_keyer",
     "rtty_keyer",
     "log_qso",
     "send_spot",
+    // It tells where the station is.
+    "weather",
 ];
 
 /// The live connections under `/api/`, and the control each belongs to.
@@ -57,6 +59,8 @@ pub struct Allowed {
     /// Stream, radio and receiver (from 1).
     streams: BTreeSet<(&'static str, String, u32)>,
     spots: bool,
+    /// Devices with solar data.
+    suns: BTreeSet<String>,
     /// The profile as far as this panel needs it.
     pub profile: Value,
 }
@@ -199,9 +203,14 @@ impl Allowed {
 
         let has = |kind: &str| kinds.values().any(|k| k == kind);
         let spots = has("band_map") || has("spectrum") || has("world_map");
-        let mut endpoints = Map::new();
+        let (mut endpoints, mut suns) = (Map::new(), BTreeSet::new());
         for (name, e) in profile["endpoints"].as_object().into_iter().flatten() {
-            if off(name) || !(radios.contains(name) || (spots && e["kind"] == "dx_cluster")) {
+            let sun = e["kind"] == "propagation" && has("propagation");
+            if sun && !off(name) {
+                suns.insert(name.clone());
+            }
+            if off(name) || !(sun || radios.contains(name) || (spots && e["kind"] == "dx_cluster"))
+            {
                 continue;
             }
             let fields = DEVICE.iter().filter_map(|k| Some((*k, e.get(*k)?)));
@@ -229,6 +238,7 @@ impl Allowed {
             vars,
             streams,
             spots,
+            suns,
             profile: small,
         })
     }
@@ -238,10 +248,13 @@ impl Allowed {
             return self.vars.contains(v);
         }
         let mut parts = key.splitn(3, '.');
-        let (Some("radio"), Some(name), Some(rest)) = (parts.next(), parts.next(), parts.next())
+        let (Some(what), Some(name), Some(rest)) = (parts.next(), parts.next(), parts.next())
         else {
             return false;
         };
+        if what != "radio" {
+            return what == "propagation" && self.suns.contains(name);
+        }
         // Addresses of the programs connected to the radio.
         self.radios.contains(name) && rest != "client_list"
     }
