@@ -1372,7 +1372,11 @@ Camera**, and then **Camera** to a panel, for example beside the rotator.
   in the list **Camera**, which shows all cameras of the recorder by name. HTTP or HTTPS must be switched on in the port
   settings of the camera or recorder. Battery cameras and some small models have no such address. If the camera can turn,
   the control gets buttons for direction and zoom and its stored positions: store one for each antenna in the Reolink app.
-- **Other cameras**: enter the address of a JPEG picture or an MJPEG stream. It is in the manual of the camera, often called
+- **Other makes with ONVIF**: most cameras and recorders know this standard. Enter the address with the ONVIF port, such as
+  `http://192.168.1.60:8000`; the port is in the network settings of the camera, where ONVIF often must be switched on first. Some makes
+  want a user of its own for ONVIF. As with Reolink, a recorder needs one entry for all its cameras, and turning and
+  stored positions come from the camera. If it has no still pictures, ShackHub takes its video and needs FFmpeg for that (see below).
+- **Cameras by address**: if a camera has no ONVIF, enter the address of a JPEG picture or an MJPEG stream. It is in the manual of the camera, often called
   "snapshot" or "CGI". Basic and digest login both work. For turning, enter the addresses from the manual.
 - **Cameras with RTSP only**: enter the address, such as `rtsp://192.168.1.70:554/stream2`, as another camera. ShackHub needs the
   program [FFmpeg](https://ffmpeg.org/download.html) for this, version 5 or newer, on the computer it runs on: `winget install ffmpeg` on Windows,

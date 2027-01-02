@@ -207,8 +207,14 @@ endpoints:
     channel: 0                               # NVR: the camera for controls without a channel
     username: shack
     password: "secret"
+  yard:
+    kind: camera
+    make: onvif                              # most other makes, also recorders
+    url: "http://192.168.1.62:8000"          # with the ONVIF port; channel as above
+    username: shack
+    password: "secret"
   roof:
-    kind: camera                             # any other camera
+    kind: camera                             # by its address
     url: "http://192.168.1.61/snapshot.jpg"  # a JPEG picture, an MJPEG stream or rtsp://…
     username: shack
     password: "secret"
@@ -221,8 +227,8 @@ endpoints:
       Beam: "http://192.168.1.61/ptz?preset=1"
 ```
 
-`ptz` knows `left`, `right`, `up`, `down`, `zoom_in`, `zoom_out` and `stop`. A Reolink
-camera needs neither `ptz` nor `presets`: ShackHub asks it. A `camera` control on a
+These are only for a camera by its address: `ptz` knows `left`, `right`, `up`, `down`, `zoom_in`, `zoom_out` and `stop`. Reolink
+and ONVIF need neither `ptz` nor `presets`: ShackHub asks the camera. A `camera` control on a
 panel shows it: `{ type: camera, camera: roof }`, or one camera of a recorder, counted
 from 0: `{ type: camera, camera: nvr, channel: 3 }`.
 

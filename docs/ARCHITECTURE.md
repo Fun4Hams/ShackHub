@@ -460,7 +460,7 @@ unless it has just logged a QSO, and begins anew after 6 hours, because QSOs may
 callsign of `station` only, and keeps the latest report for each station and band for 3 hours; `GET /api/heard_by` gives them to the maps.
 
 A `camera` control shows a `camera` endpoint and needs no mapping. `camera_client.rs` fetches the pictures (JPEG, MJPEG or
-Reolink's `cmd=Snap`; RTSP through an installed FFmpeg, which gets the address on its input, not as an argument) only while a page asks for them, so that the browser never gets the address or login of the camera:
+Reolink's `cmd=Snap`; RTSP through an installed FFmpeg, which gets the address on its input, not as an argument; `camera_client/onvif.rs` asks an ONVIF device for its cameras, snapshot or RTSP addresses and positions, and turns them) only while a page asks for them, so that the browser never gets the address or login of the camera:
 `GET /api/camera/{endpoint}/picture?large=true` is the picture, `GET /api/camera/{endpoint}` says whether it turns and its
 positions, `POST` there `{ "move": "left" }`, `{ "move": "stop" }` or `{ "go": "Beam" }` (operators and admins).
 All of them take `?channel=` for a recorder, whose cameras share one login, and give anyone but admins only the cameras that are on a panel;

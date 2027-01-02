@@ -195,11 +195,15 @@ fn day(s: &str) -> Option<u64> {
     let i = MONTHS
         .find(&name)
         .filter(|i| name.len() == 3 && i % 3 == 0)?;
-    if !(1..=31).contains(&d) || !(1970..=9999).contains(&y) {
+    days(y, i as u64 / 3 + 1, d)
+}
+
+/// Days from 1970 to a date.
+pub fn days(y: u64, m: u64, d: u64) -> Option<u64> {
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || !(1970..=9999).contains(&y) {
         return None;
     }
     // After Howard Hinnant's `days_from_civil`; the year begins in March.
-    let m = i as u64 / 3 + 1;
     let y = if m <= 2 { y - 1 } else { y };
     let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
     (y * 365 + y / 4 - y / 100 + y / 400 + doy).checked_sub(719_468)

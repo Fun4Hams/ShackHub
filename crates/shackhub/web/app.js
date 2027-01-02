@@ -1245,7 +1245,7 @@ const RADIO_TYPES = {
   rotctld: { label: "Hamlib rotctld (antenna rotator)", kind: "rotctld", name: "rotator" },
   antenna_switch: { label: "Antenna switch over MQTT or HTTP (4x4 and others)", kind: "antenna_switch", name: "antennas" },
   antenna_genius: { label: "4O3A Antenna Genius (antenna switch)", kind: "antenna_genius", name: "antennas" },
-  camera: { label: "Webcam (Reolink, JPEG, MJPEG or RTSP)", kind: "camera", name: "camera" },
+  camera: { label: "Webcam (Reolink, ONVIF, picture address)", kind: "camera", name: "camera" },
   logger: { label: "N1MM Logger+, DXLog.net, Log4OM and others (UDP)", kind: "logger", name: "logger" },
   dx_cluster: { label: "DX cluster (spots in the spectrum)", kind: "dx_cluster", name: "dxcluster" },
   wavelog: { label: "Wavelog (radio status, QSY and logging)", kind: "wavelog", name: "wavelog" },
@@ -1370,7 +1370,7 @@ function endpointSummary(c, name) {
     case "kenwood": return [label, c.address || (c.serial ? `${c.serial.port} @ ${c.serial.baud} baud` : "")];
     case "icom": return [label, (c.address || (c.serial ? `${c.serial.port} @ ${c.serial.baud} baud` : "")) + `, CI-V ${c.civ_address || "94"}`];
     case "mqtt": return [label, c.url];
-    case "camera": return [c.make === "reolink" ? "Reolink camera or recorder" : "Webcam", String(c.url ?? "").replace(/\?.*$/, "").replace(/\/\/[^/@]*@/, "//")];
+    case "camera": return [{ reolink: "Reolink camera or recorder", onvif: "ONVIF camera or recorder" }[c.make] ?? "Webcam", String(c.url ?? "").replace(/\?.*$/, "").replace(/\/\/[^/@]*@/, "//")];
     case "http": return [label, c.base_url];
     case "rigctld_server": {
       const who = name ? app.state.get(`radio.${name}.client_list`) : "";
@@ -1614,7 +1614,7 @@ function openRadioForm(name, cfg) {
       <p class="note" data-t="rigctld_server">In WSJT-X, Log4OM, fldigi and others pick <b>Hamlib NET rigctl</b> and enter this address (127.0.0.1:4532 is their default). They then share the radio with your controllers: ShackHub answers from what it already knows and sends their changes through the same safety rules. With <code>$selector</code> they follow the radio that selector picks. PTT stays off unless you tick it; a client that keyed the radio releases it when it disconnects. With <code>safety: { interlock: true }</code> in the profile, only one radio transmits at a time. To reach it from other computers, listen on <code>0.0.0.0:port</code> and list the allowed clients.</p>
       ${antennaSwitchFields(name, c.kind === "antenna_switch" ? c : null)}
       <label data-t="camera">Make
-        <select name="cam_make">${opts([["reolink", "Reolink, camera or recorder (NVR)"], ["other", "Other"]], c.kind === "camera" && c.make !== "reolink" ? "other" : "reolink")}</select></label>
+        <select name="cam_make">${opts([["reolink", "Reolink, camera or recorder (NVR)"], ["onvif", "Other make with ONVIF, camera or recorder"], ["other", "Address of a picture or video"]], c.kind === "camera" ? c.make || "other" : "reolink")}</select></label>
       <label data-t="camera">Address
         <input name="cam_url" value="${esc(c.kind === "camera" ? c.url : "http://")}" placeholder="http://192.168.1.60" spellcheck="false"></label>
       <label data-t="camera">User name <input name="cam_user" autocomplete="off" value="${esc(c.kind === "camera" ? c.username || "" : "")}"></label>
@@ -1625,6 +1625,7 @@ function openRadioForm(name, cfg) {
         <textarea name="cam_presets" rows="2" spellcheck="false" placeholder="Mast = http://…">${esc(c.kind === "camera" ? Object.entries(c.presets || {}).map(([k, v]) => `${k} = ${v}`).join("\n") : "")}</textarea></label>
       <label data-t="camera" class="check cam-other"><input type="checkbox" name="cam_insecure" ${c.kind === "camera" && c.insecure ? "checked" : ""}> Accept a self-signed certificate</label>
       <p class="note cam-reolink" data-t="camera">Only the address, such as <code>http://192.168.1.60</code>. Add a recorder (NVR) once: you choose among its cameras on the panel, in the settings of the <b>Camera</b> control. HTTP or HTTPS must be switched on in the camera's or recorder's port settings (Reolink app or client). Turning it may need an account with administrator rights there. Battery cameras and some small models, such as the E1, have no such address.</p>
+      <p class="note cam-onvif" data-t="camera">The address with the ONVIF port, such as <code>http://192.168.1.60:8000</code>. The port is in the camera's network settings; 80, 8000, 8080 and 2020 are common. Often ONVIF must be switched on there first, and some makes want a user of its own for it. Add a recorder once: you choose among its cameras in the settings of the <b>Camera</b> control. For cameras without a still picture the program <a href="https://ffmpeg.org/download.html" target="_blank" rel="noopener">FFmpeg</a> must be installed on the computer ShackHub runs on.</p>
       <p class="note cam-other" data-t="camera">The address of a JPEG picture or an MJPEG stream, from the camera's manual. Try it in the browser first: it must show the picture alone. If the camera has only RTSP (<code>rtsp://…</code>), enter that address; the program <a href="https://ffmpeg.org/download.html" target="_blank" rel="noopener">FFmpeg</a> must be installed on the computer ShackHub runs on. Choose the camera's small stream, often called “sub”. For the moves there are left, right, up, down, zoom_in, zoom_out and stop; without stop each press is one step.</p>
       <label data-t="mqtt">Broker URL
         <input name="murl" value="${esc(c.kind === "mqtt" ? c.url : "mqtt://127.0.0.1:1883")}"></label>
@@ -1699,7 +1700,7 @@ function openRadioForm(name, cfg) {
       el.classList.toggle("hidden", !show);
     });
     if (f.stick_hf.value !== "converter") $(".stick-converter", f).classList.add("hidden");
-    if (t === "camera") for (const x of $$(f.cam_make.value === "reolink" ? ".cam-other" : ".cam-reolink", f)) x.classList.add("hidden");
+    if (t === "camera") for (const x of $$(["reolink", "onvif", "other"].filter((m) => m !== f.cam_make.value).map((m) => ".cam-" + m).join(), f)) x.classList.add("hidden");
     const rt = RADIO_TYPES[t];
     // A suggested name follows the type, unless the user typed one.
     if (changedType && !editing && f.name.dataset.auto !== "no") {
@@ -1934,11 +1935,11 @@ function endpointFromForm(f) {
       break;
     case "antenna_genius": c.address = val("address"); break;
     case "camera": {
-      const own = f.cam_make.value !== "reolink", list = (n) => {
+      const own = f.cam_make.value === "other", list = (n) => {
         const all = Object.fromEntries(val(n).split("\n").map((l) => l.match(/^\s*([^=]+?)\s*=\s*(\S+)\s*$/)).filter(Boolean).map(([, k, v]) => [k, v]));
         return own && Object.keys(all).length ? all : undefined;
       };
-      Object.assign(c, { url: val("cam_url"), make: own ? undefined : "reolink", channel: own ? undefined : c.channel,
+      Object.assign(c, { url: val("cam_url"), make: own ? undefined : f.cam_make.value, channel: own ? undefined : c.channel,
         username: val("cam_user") || undefined, password: f.cam_password.value || undefined, insecure: (own && f.cam_insecure.checked) || undefined, ptz: list("cam_ptz"), presets: list("cam_presets") });
       break;
     }
