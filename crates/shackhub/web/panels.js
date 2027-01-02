@@ -4523,7 +4523,7 @@ const panels = (() => {
       if (kept.logged) for (const l of all) for (const s of l.stations?.values() ?? []) {
         if (now - s.at > days * 86400000) continue;
         const had = found.get(s.call);
-        if (!(had?.at > s.at)) found.set(s.call, { kind: "logged", call: s.call, at: s.at, grid: s.grid, mode: kindOf(s.mode), band: wide(s.band), text: [s.band, s.mode, `logged ${s.time.slice(0, 4)}-${s.time.slice(4, 6)}-${s.time.slice(6, 8)}`, s.qsos > 1 ? `${s.qsos} QSOs` : ""].filter(Boolean).join(" · ") });
+        if (!(had?.at > s.at)) found.set(s.call, { kind: "logged", call: s.call, at: s.at, grid: s.grid, mode: kindOf(s.mode), band: wide(s.band), on: s.on?.map(([b, m]) => [wide(b), kindOf(m)]), text: [s.band, s.mode, `logged ${s.time.slice(0, 4)}-${s.time.slice(4, 6)}-${s.time.slice(6, 8)}`, s.qsos > 1 ? `${s.qsos} QSOs` : ""].filter(Boolean).join(" · ") });
       }
       const ago = (at) => { const m = Math.max(0, Math.round((now - at) / 60000)); return m ? `${m} min ago` : "now"; };
       const done = (call) => all.some((l) => l.stations?.has(call)) ? " · in the log" : "";
@@ -4542,7 +4542,7 @@ const panels = (() => {
         found.set(k, { kind: "hears", call: s.call, at, old: (now - at) / (kept.life * 60000), grid: s.grid, mode: kindOf(s.mode), band: wide(s.band), text: `${s.band} · ${s.mode} · hears you${s.snr === null ? "" : ` with ${s.snr} dB`}, ${ago(at)}` });
       }
       const known = (call) => all.some((l) => l.stations?.has(call));
-      return [...found.values()].filter((s) => (!kept.mode || s.mode === kept.mode) && !(kept.fresh && !listener && s.kind !== "hears" && known(s.call)));
+      return [...found.values()].filter((s) => (!kept.mode || s.mode === kept.mode || s.on?.some(([, m]) => m === kept.mode)) && !(kept.fresh && !listener && s.kind !== "hears" && known(s.call)));
     }
     let list = [], listFor = "", nowhere = 0;
     const wide = (b) => String(b ?? "").replace(/^(\d+)m$/, "$1 m");
@@ -4556,16 +4556,21 @@ const panels = (() => {
       list = stations().flatMap((s) => { const p = placed(s.call, s.grid); if (!p) nowhere++; return p ? [{ ...s, when: s.at, ...p }] : []; });
       const rank = { logged: 0, hears: 1, spots: 2, heard: 3 };
       list.sort((a, b) => rank[a.kind] - rank[b.kind] || a.when - b.when);
-      const here = HAM.map(([, , m]) => m).filter((m) => m === kept.band || list.some((s) => s.band === m));
+      // A logged station counts for every band it was worked on, in the mode
+      // that is chosen.
+      const bandsOf = (s) => (s.on ? s.on.filter(([, m]) => !kept.mode || m === kept.mode).map(([b]) => b) : [s.band]);
+      const there = new Set(list.flatMap(bandsOf).filter(Boolean)), usual = HAM.map(([, , m]) => m);
+      if (kept.band && kept.band !== "radio") there.add(kept.band);
+      const here = [...usual.filter((m) => there.has(m)), ...[...there].filter((m) => !usual.includes(m)).sort()];
       bands.replaceChildren(...here.map((m) => {
         const b = small(m, kept.band === m ? "Show all bands" : `Show only ${m}`, () => { kept.band = kept.band === m ? "" : m; save(); });
-        b.style.setProperty("--band", BAND_COLORS[m]);
+        b.style.setProperty("--band", BAND_COLORS[m] ?? "#c3cad4");
         b.classList.toggle("on", !kept.band || kept.band === m || !!onAir?.includes(m));
         b.setAttribute("aria-pressed", kept.band === m);
         return b;
       }));
       const before = list.length;
-      if (kept.band) list = list.filter((s) => (onAir ? onAir.includes(s.band) : s.band === kept.band));
+      if (kept.band) list = list.flatMap((s) => { const b = bandsOf(s).find((x) => (onAir ? onAir.includes(x) : x === kept.band)); return b ? [{ ...s, band: b }] : []; });
       const filters = kept.band || kept.mode || (kept.fresh && !listener) || (kept.since !== "all" && !listener) || layers.some(([k]) => !kept[k]);
       none.classList.toggle("hidden", list.length > 0 || !filters || !(before || heardHere.size || dx.size || logs().some((l) => l.stations?.size)));
       fold.classList.toggle("on", !!filters);
