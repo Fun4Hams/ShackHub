@@ -59,8 +59,8 @@ with a web UI: live monitor, MIDI-learn, state view and profile editor.
   automation can transmit.
 - **Web panels:** your own control panel in the browser, on a PC, tablet or
   phone, with meters, spectrum and waterfall, receive and transmit audio,
-  band map, memories, rotator, antenna switch, QSO logging and DX cluster
-  spots.
+  band map, memories, rotator, antenna switch, QSO logging, DX cluster
+  spots and a world map.
 - **FT8, FT4, CW and RTTY:** work FT8 and FT4 from the first call to the log, send CW
   and RTTY text, and see who sends CW or RTTY on the band. No other program is needed.
 - **Web UI:** devices with connection state, MIDI-learn, live monitor,
@@ -1324,6 +1324,32 @@ To try all this without a radio, start the simulated one with
 - A period in which you tuned or transmitted is left out.
 - ShackHub decodes while a page has it switched on, also while you look at
   another tab. It uses one processor core for a moment after each period.
+
+### World map
+
+![World map with the stations heard now and those in the log](docs/images/world-map.png)
+
+Add **World map** to a panel to see where the stations are:
+
+- **Heard** (large dots with the callsign): what the FT8, CW and RTTY controls **on the same page** decode.
+- **Spots** (triangles): what your [DX clusters](#dx-cluster-spots) report.
+- **Logged** (small dots): the stations in your Wavelog log, for the station locations your radios log to. ShackHub
+  reads the log once and after that only what is new. When a QSO arrives there, a line runs from you to the station.
+  An API key for Wavelog's API v2 needs the right `qso:read`.
+
+The color is the band. The dark part is where it is night, and the dashed line is where your rotator points.
+Click a station for its card with name, distance and direction, and **Turn to** if a rotator is on the same panel.
+**Around me** puts you in the middle: each station is then in its true direction and distance. Zoom with the
+mouse wheel, two fingers or **+**, and drag to move.
+
+The row above the map filters it: what is shown, **Only new** (stations that are not in your log), how long ago, the
+mode, **Radio's band**, and a click on one band shows only that one. The browser remembers the choice. On a small
+control the row is behind **Filter**.
+
+A place comes from the locator, if the station sent one or Wavelog has one. Otherwise it is **about** the middle of the
+country, or of the call area in large countries. Stations with the same place are spread a little. The map needs your own
+locator under **Settings → Your station** for you and the directions. It needs no map service; the
+outline is from Natural Earth. [Listeners](#accounts) see no logged stations and not where you are.
 
 ### Transmit audio
 

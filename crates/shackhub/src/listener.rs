@@ -198,7 +198,7 @@ impl Allowed {
         }
 
         let has = |kind: &str| kinds.values().any(|k| k == kind);
-        let spots = has("band_map") || has("spectrum");
+        let spots = has("band_map") || has("spectrum") || has("world_map");
         let mut endpoints = Map::new();
         for (name, e) in profile["endpoints"].as_object().into_iter().flatten() {
             if off(name) || !(radios.contains(name) || (spots && e["kind"] == "dx_cluster")) {

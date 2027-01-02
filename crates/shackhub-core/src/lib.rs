@@ -54,4 +54,5 @@ pub mod streamdeck;
 pub mod switch_box;
 pub mod tci;
 pub mod wavelog;
+pub mod worked;
 pub mod xtouch;

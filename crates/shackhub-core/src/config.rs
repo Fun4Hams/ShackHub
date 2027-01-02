@@ -543,6 +543,8 @@ pub enum PanelControlType {
     /// Radios against antennas, see `antenna_switch.rs`. Its `rows` say what
     /// it sets, so it needs no mapping.
     AntennaSwitch,
+    /// Where the stations are that are heard now and that were logged.
+    WorldMap,
 }
 
 impl PanelControlType {
@@ -565,6 +567,7 @@ impl PanelControlType {
                 | Self::RttySkimmer
                 | Self::CwKeyer
                 | Self::RttyKeyer
+                | Self::WorldMap
         )
     }
 
@@ -592,7 +595,8 @@ impl PanelControlType {
             | Self::CwSkimmer
             | Self::RttySkimmer
             | Self::CwKeyer
-            | Self::RttyKeyer => false,
+            | Self::RttyKeyer
+            | Self::WorldMap => false,
         }
     }
 }

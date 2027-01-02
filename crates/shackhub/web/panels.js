@@ -1803,7 +1803,7 @@ const panels = (() => {
     function got(p) {
       for (const d of p.list) {
         heard.rows.push({ ...d, start: p.start });
-        if (d.call && p.dial) near.set(d.call, { call: d.call, hz: p.dial + d.hz, tune: p.dial, text: d.text, at: p.start });
+        if (d.call && p.dial) hear({ call: d.call, hz: p.dial + d.hz, tune: p.dial, text: d.text, mode: "FT", at: p.start });
       }
       heard.rows.splice(0, heard.rows.length - FT8_ROWS);
       heard.off = [...heard.off, ...p.list.map((d) => d.dt)].slice(-60);
@@ -1985,7 +1985,7 @@ const panels = (() => {
       }
       seen.signals = p.signals;
       seen.reading = rtty ? p.reading ?? tunedTo(p) : own() ? p.reading : null;
-      for (const s of seen.rows) if (s.call && !mine(s)) near.set(s.call, { call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? `RTTY ${rttyName(s.rtty)}`.trim() : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, at: now - s.age * 1000 });
+      for (const s of seen.rows) if (s.call && !mine(s)) hear({ call: s.call, hz: s.hz, tune: place(s, lsb()), text: `${rtty ? `RTTY ${rttyName(s.rtty)}`.trim() : `CW ${s.wpm} WPM`}${s.cq ? ", CQ" : ""}`, mode: rtty ? "RTTY" : "CW", at: now - s.age * 1000 });
       dxNews++;
       views.get(id)?.fresh?.();
     }
@@ -4211,6 +4211,536 @@ const panels = (() => {
       again: paint,
     };
   }
+  // ------------------------------------------------------ the world map
+  // Stations heard by the decoders of this page, longer than `near` keeps
+  // them: call -> { call, hz, at, text, mode, grid }.
+  const heardHere = new Map();
+  const HEARD_MS = 3 * 3600000;
+  function hear(s) {
+    near.set(s.call, s);
+    const old = heardHere.get(s.call), grid = /(?:^| )(?!RR73)([A-R]{2}\d\d)$/.exec(s.text ?? "")?.[1] ?? old?.grid;
+    if (!old) hearNews.set(s.call, Date.now());
+    if (!(old?.at > s.at)) heardHere.set(s.call, { ...s, grid });
+  }
+  const hearNews = new Map(); // call -> when it appeared: it gets a ring
+  const BAND_COLORS = { "160 m": "#9d8cff", "80 m": "#c77dff", "60 m": "#ff9ae0", "40 m": "#5aa7ff", "30 m": "#39c6e0", "20 m": "#f0a330", "17 m": "#d3de55", "15 m": "#ff6f5e", "12 m": "#d99a7a", "10 m": "#ff5fa2", "6 m": "#3ccf7a", "4 m": "#9be0b2", "2 m": "#e6e9ee" };
+  const bandAt = (hz) => HAM.find(([a, b]) => hz >= a && hz <= b)?.[2] ?? "";
+  let coast = null;
+  const loadCoast = () => coast ??= fetch("coast.json").then((r) => r.json()).then((j) => {
+    const open = (l) => { const all = [[l[1] / 10, l[0] / 10]]; let [x, y] = l; for (let i = 2; i < l.length; i += 2) { x += l[i]; y += l[i + 1]; all.push([y / 10, x / 10]); } return all; };
+    return { land: j.land.map(open), borders: j.borders.map(open) };
+  }).catch((e) => { coast = null; throw e; });
+
+  // The log of each station location in use, from Wavelog.
+  const worked = new Map(); // place -> { at, busy, stations: Map, problem }
+  let workedNews = 0;
+  const logNews = new Map(); // call -> when its QSO appeared: it gets a line
+  function workedPlaces() {
+    const radios = Object.values(app.profile?.endpoints || {}).flatMap((x) => (x.kind === "wavelog" ? Object.keys(x.radios || {}) : []));
+    const all = new Map();
+    for (const r of new Set(radios)) { const p = logPlace(r); if (p) all.set(JSON.stringify([p.endpoint, p.account, p.station]), p); }
+    return { radios: [...new Set(radios)], all };
+  }
+  async function readWorked(k, p, now) {
+    const w = worked.get(k) ?? { at: 0, stations: null, problem: "" };
+    worked.set(k, w);
+    if (w.busy || (!now && Date.now() - w.at < 120000)) return;
+    w.busy = true;
+    const a = await api("GET", `/api/qsos/${encodeURIComponent(p.endpoint)}/worked?${new URLSearchParams({ account: p.account, station: p.station })}`).catch(() => null);
+    Object.assign(w, { busy: false, at: Date.now(), problem: a?.ok ? a.data.problem : a?.data?.message || "No answer from ShackHub" });
+    if (a?.ok && (a.data.stations.length || !w.stations)) {
+      const had = w.stations;
+      w.stations = new Map(a.data.stations.map((s) => [s.call, { ...s, at: Date.UTC(+s.time.slice(0, 4), +s.time.slice(4, 6) - 1, +s.time.slice(6, 8), +s.time.slice(8, 10) || 0, +s.time.slice(10, 12) || 0) }]));
+      if (had?.size) for (const [call, s] of w.stations) if (s.qsos > (had.get(call)?.qsos ?? 0)) logNews.set(call, Date.now());
+    }
+    workedNews++;
+  }
+
+  const RAD = Math.PI / 180;
+  // Where the sun is overhead.
+  function sunAt(ms) {
+    const d = ms / 86400000 - 10957.5, g = (357.529 + 0.98560028 * d) * RAD, l = (280.459 + 0.98564736 * d + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * RAD, e = 23.439 * RAD;
+    const ra = Math.atan2(Math.cos(e) * Math.sin(l), Math.cos(l)) / RAD, turn = (18.697374558 + 24.06570982441908 * d) * 15;
+    return [Math.asin(Math.sin(e) * Math.sin(l)) / RAD, ((((ra - turn) % 360) + 540) % 360) - 180];
+  }
+  // The point a way from a place: direction and angle in degrees.
+  function goFrom([lat, lon], dir, far) {
+    const f = lat * RAD, a = dir * RAD, d = far * RAD, g = Math.asin(Math.sin(f) * Math.cos(d) + Math.cos(f) * Math.sin(d) * Math.cos(a));
+    return [g / RAD, lon + Math.atan2(Math.sin(a) * Math.sin(d) * Math.cos(f), Math.cos(d) - Math.sin(f) * Math.sin(g)) / RAD];
+  }
+  // Stations with the same locator or country do not hide each other: each
+  // has a place of its own in the square, or near the middle of the country.
+  function besides(call, at, [dy, dx]) {
+    let h = 2166136261;
+    for (const c of call) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+    h ^= h >>> 15;
+    const u = ((h >>> 0) % 1000) / 500 - 1, v = ((h >>> 10) % 1000) / 500 - 1;
+    return [Math.max(-89, Math.min(89, at[0] + v * dy)), at[1] + u * dx];
+  }
+
+  // Modes as the map's filter groups them, from a mode or a cluster's remark.
+  const kindOf = (t) => (/\bFT[48]\b/i.test(t ?? "") ? "FT" : /\b(RTTY|FSK)\b/i.test(t ?? "") ? "RTTY" : /\bCW\b/i.test(t ?? "") ? "CW" : /\b(SSB|USB|LSB|AM|FM|PHONE)\b/i.test(t ?? "") ? "PHONE" : "");
+  const DIGI = [1840, 3573, 3575, 5357, 7047.5, 7074, 10136, 10140, 14074, 14080, 18100, 18104, 21074, 21140, 24915, 24919, 28074, 28180, 50313, 50318].map((k) => k * 1000);
+  const maps = new Set();
+  setInterval(() => {
+    for (const m of maps) {
+      if (m.el.isConnected) m.drawn = true;
+      else if (m.drawn) { maps.delete(m); continue; }
+      if (!document.hidden && m.el.offsetParent) m.tick();
+    }
+  }, 1000);
+
+  function worldMap(id, c) {
+    const e = el("div", "pc pc-map"), head = el("div", "pc-head"), says = el("span", "pc-says"), tools = el("span", "pc-map-tools"), box = el("div", "pc-globe"), cv = el("canvas"), tip = el("div", "pc-map-tip hidden"), foot = el("div", "pc-map-foot");
+    const store = `map.${name}/${id}`, kept = { view: "flat", heard: true, spots: true, logged: true, fresh: false, since: "all", life: "30", mode: "", band: "", ...keep.get(store) };
+    const listener = app.me?.role === "listener", own = () => (listener ? null : gridPlace(app.profile?.station?.grid));
+    const save = () => { keep.set(store, kept); draw(); };
+    const small = (text, title, go) => { const b = el("button", "", text); Object.assign(b, { type: "button", title }); b.addEventListener("click", go); return b; };
+    const round = small("Around me", "", () => { kept.view = kept.view === "round" ? "flat" : "round"; home(); save(); });
+    const less = small("−", "Zoom out", () => zoom(1 / 1.6)), more = small("+", "Zoom in", () => zoom(1.6));
+    less.setAttribute("aria-label", "Zoom out");
+    more.setAttribute("aria-label", "Zoom in");
+    tools.append(round, less, more);
+    head.append(el("span", "pc-label", c.label ?? id), says, tools);
+    const layers = [["heard", "Heard", "What the FT8, CW and RTTY controls of this page decoded"], ["spots", "Spots", "What your DX clusters reported"], ...(listener ? [] : [["logged", "Logged", "The stations in your log in Wavelog"]])].map(([k, text, title]) => {
+      const b = small(text, title, () => { kept[k] = !kept[k]; save(); });
+      b.className = "layer " + k;
+      return [k, b];
+    });
+    const choice = (k, title, all) => {
+      const x = el("select");
+      for (const [v, t] of all) x.append(new Option(t, v));
+      Object.assign(x, { title, value: kept[k] });
+      x.setAttribute("aria-label", title);
+      x.addEventListener("change", () => { kept[k] = x.value; save(); });
+      return x;
+    };
+    const life = choice("life", "How long ago a station was heard or spotted", [["10", "last 10 min"], ["30", "last 30 min"], ["60", "last hour"], ["180", "last 3 hours"]]);
+    const since = choice("since", "Which logged stations are shown", [["1", "log: 24 h"], ["7", "log: 7 days"], ["365", "log: 12 months"], ["all", "log: all"]]);
+    const mode = choice("mode", "Only stations in this mode", [["", "All modes"], ["CW", "CW"], ["RTTY", "RTTY"], ["FT", "FT8 and FT4"], ["PHONE", "Phone"]]);
+    const fresh = small("Only new", "Only stations that are not in your log", () => { kept.fresh = !kept.fresh; save(); });
+    const mine = small("Radio's band", "Only the bands your radios are on", () => { kept.band = kept.band === "radio" ? "" : "radio"; save(); });
+    const bands = el("span", "pc-map-bands"), none = el("div", "pc-map-none hidden");
+    const all = () => { Object.assign(kept, { heard: true, spots: true, logged: true, fresh: false, since: "all", mode: "", band: "" }); for (const [x, k] of [[since, "since"], [mode, "mode"]]) x.value = kept[k]; save(); };
+    none.append(el("span", "", "Nothing with these filters"), small("Show all", "Take all filters off", all));
+    const fold = small("Filter", "What the map shows", () => { foot.classList.toggle("open"); });
+    fold.className = "fold";
+    tools.prepend(fold);
+    foot.append(...layers.map(([, b]) => b), ...(listener ? [] : [fresh]), life, ...(listener ? [] : [since]), mode, mine, bands);
+    cv.setAttribute("role", "img");
+    box.append(cv, none, tip);
+    e.append(head, foot, box);
+
+    // ---------------------------------------- where a place is in the picture
+    let w = 0, h = 0, z = 1, mx = 0, my = 0, land = null, signs = null, dots = [], over = null, base = null, baseFor = "", ticking = 0;
+    const home = () => { z = 1; mx = 0; my = 0; };
+    const isRound = () => kept.view === "round" && !!own();
+    const size = () => (isRound() ? Math.min(w, h) / 2 - 6 : Math.min(w / 360, h / 145));
+    const middle = () => own()?.[1] ?? 10;
+    // Before zoom: from the middle of the picture, in pixels.
+    function flatten(lat, lon, near) {
+      if (isRound()) {
+        const [a, o] = own(), f = a * RAD, g = lat * RAD, l = (lon - o) * RAD;
+        const d = Math.acos(Math.max(-1, Math.min(1, Math.sin(f) * Math.sin(g) + Math.cos(f) * Math.cos(g) * Math.cos(l))));
+        const at = Math.atan2(Math.sin(l) * Math.cos(g), Math.cos(f) * Math.sin(g) - Math.sin(f) * Math.cos(g) * Math.cos(l)), r = (size() * d) / Math.PI;
+        return [r * Math.sin(at), -r * Math.cos(at)];
+      }
+      const x = near ? lon - middle() : ((((lon - middle() + 180) % 360) + 360) % 360) - 180;
+      return [x * size(), (14 - lat) * size()];
+    }
+    const screen = ([x, y]) => [w / 2 + (x - mx) * z, h / 2 + (y - my) * z];
+    // And back: latitude and longitude, or nothing beside the world.
+    function placeAt(px, py) {
+      const x = (px - w / 2) / z + mx, y = (py - h / 2) / z + my;
+      if (!isRound()) {
+        const lat = 14 - y / size(), lon = x / size();
+        return Math.abs(lat) > 90 || Math.abs(lon) > 180 ? null : [lat, lon + middle()];
+      }
+      const far = (Math.hypot(x, y) / size()) * 180;
+      return far > 180 ? null : goFrom(own(), Math.atan2(x, -y) / RAD, far);
+    }
+    function zoom(by, px = w / 2, py = h / 2) {
+      const was = z;
+      z = Math.max(1, Math.min(16, z * by));
+      mx += (px - w / 2) * (1 / was - 1 / z);
+      my += (py - h / 2) * (1 / was - 1 / z);
+      inside();
+      redraw();
+    }
+    const redraw = () => { ticking ||= requestAnimationFrame(() => { ticking = 0; if (e.isConnected) draw(); }); };
+    // At least the middle of the picture stays within the world.
+    function inside() {
+      const s = size(), [x, y] = isRound() ? [s, s] : [180 * s, 76 * s], k = 1 - 1 / z;
+      mx = Math.max(-x * k, Math.min(x * k, mx));
+      my = Math.max(-y * k, Math.min(y * k, my));
+    }
+
+    // ------------------------------------------ the world, drawn when it changes
+    function within([lat, lon], ring) {
+      let yes = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [a, b] = ring[i], [f, g] = ring[j];
+        if (a > lat !== f > lat && lon < ((g - b) * (lat - a)) / (f - a) + b) yes = !yes;
+      }
+      return yes;
+    }
+    // Land and borders before zoom; on the flat map only what is in sight of
+    // its edges is there twice.
+    function outlines() {
+      const path = (rings, close) => {
+        const p = new Path2D();
+        for (const ring of rings) for (const by of isRound() ? [0] : [-360, 0, 360]) {
+          if (by && !ring.some(([, lon]) => Math.abs(lon + by - middle()) <= 180)) continue;
+          if (!by && !isRound() && !ring.some(([, lon]) => Math.abs(lon - middle()) <= 180)) continue;
+          ring.forEach(([lat, lon], i) => { const [x, y] = flatten(lat, lon + by, true); if (i) p.lineTo(x, y); else p.moveTo(x, y); });
+          if (close) p.closePath();
+        }
+        return p;
+      };
+      const all = { land: path(land.land, true), borders: path(land.borders) };
+      if (isRound()) {
+        // The far end of the world is the rim: if it is on land, the land is
+        // what lies between its line and the rim.
+        const [lat, lon] = own(), far = [-lat, lon > 0 ? lon - 180 : lon + 180];
+        if (land.land.some((ring) => within(far, ring))) { all.land.moveTo(size(), 0); all.land.arc(0, 0, size(), 0, 7); }
+      }
+      return all;
+    }
+    let shapes = null, shapeFor = "";
+    function world(dpr) {
+      const min = Math.floor(Date.now() / 60000), is = [w, h, dpr, z, mx, my, kept.view, String(own()), !!land, min].join();
+      if (baseFor === is) return base;
+      baseFor = is;
+      base ??= document.createElement("canvas");
+      base.width = w * dpr;
+      base.height = h * dpr;
+      const g = base.getContext("2d"), rim = () => { const [x, y] = screen([0, 0]); g.beginPath(); g.arc(x, y, size() * z, 0, 7); };
+      g.scale(dpr, dpr);
+      g.fillStyle = isRound() ? "#0c0f13" : "#101a26";
+      g.fillRect(0, 0, w, h);
+      g.save();
+      if (isRound()) { rim(); g.fillStyle = "#101a26"; g.fill(); g.clip(); }
+      if (land) {
+        const shape = [kept.view, String(own()), size()].join();
+        if (shape !== shapeFor) { shapeFor = shape; shapes = outlines(); }
+        const [x0, y0] = screen([0, 0]);
+        g.save();
+        g.translate(x0, y0);
+        g.scale(z, z);
+        g.fillStyle = "#2b3a35";
+        g.fill(shapes.land, "evenodd");
+        g.strokeStyle = "#56706a";
+        g.lineWidth = 0.8 / z;
+        g.stroke(shapes.land);
+        g.strokeStyle = "#45574f";
+        g.lineWidth = 0.6 / z;
+        g.stroke(shapes.borders);
+        g.restore();
+      }
+      // Night, with the twilight between.
+      const step = 9, nw = Math.ceil(w / step), nh = Math.ceil(h / step), [sa, so] = sunAt(Date.now()), dark = document.createElement("canvas");
+      dark.width = nw;
+      dark.height = nh;
+      const dg = dark.getContext("2d"), img = dg.createImageData(nw, nh);
+      for (let j = 0; j < nh; j++) for (let i = 0; i < nw; i++) {
+        const p = placeAt((i + 0.5) * step, (j + 0.5) * step);
+        if (!p) continue;
+        const up = Math.sin(p[0] * RAD) * Math.sin(sa * RAD) + Math.cos(p[0] * RAD) * Math.cos(sa * RAD) * Math.cos((p[1] - so) * RAD);
+        img.data.set([2, 4, 14, Math.max(0, Math.min(1, -up / 0.2)) * 100], (j * nw + i) * 4);
+      }
+      dg.putImageData(img, 0, 0);
+      g.imageSmoothingEnabled = true;
+      g.drawImage(dark, 0, 0, nw * step, nh * step);
+      g.restore();
+      if (isRound()) {
+        const [x, y] = screen([0, 0]);
+        g.strokeStyle = "rgba(230,233,238,.13)";
+        g.lineWidth = 1;
+        for (const km of [5000, 10000, 15000]) { g.beginPath(); g.arc(x, y, (size() * z * km) / 20015, 0, 7); g.stroke(); }
+        rim();
+        g.strokeStyle = "#3a4450";
+        g.stroke();
+        g.fillStyle = "#8a94a3";
+        g.font = "600 11px system-ui";
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        for (const [t, a] of [["N", 0], ["E", 90], ["S", 180], ["W", 270]]) g.fillText(t, x + Math.sin(a * RAD) * (size() * z - 9), y - Math.cos(a * RAD) * (size() * z - 9));
+      }
+      return base;
+    }
+
+    // ------------------------------------------------------- the stations
+    function placed(call, grid) {
+      const at = gridPlace(grid);
+      if (at) return { at: besides(call, at, grid.length > 4 ? [0.02, 0.04] : [0.4, 0.9]), where: grid };
+      const from = signs && countryOf(signs, call);
+      return from ? { at: besides(call, from.at, [1.1, 1.6]), where: `about, ${from.name}`, rough: true } : null;
+    }
+    const logs = () => (listener || editor ? [] : [...workedPlaces().all.keys()].map((k) => worked.get(k)).filter(Boolean));
+    function stations() {
+      const now = Date.now(), found = new Map(), p = app.profile || {}, off = new Set(p.disabled || []), all = logs();
+      const gridIn = (call) => all.map((l) => l.stations?.get(call)?.grid).find(Boolean);
+      const days = kept.since === "all" ? Infinity : Number(kept.since);
+      if (kept.logged) for (const l of all) for (const s of l.stations?.values() ?? []) {
+        if (now - s.at > days * 86400000) continue;
+        const had = found.get(s.call);
+        if (!(had?.at > s.at)) found.set(s.call, { kind: "logged", call: s.call, at: s.at, grid: s.grid, mode: kindOf(s.mode), band: wide(s.band), text: [s.band, s.mode, `logged ${s.time.slice(0, 4)}-${s.time.slice(4, 6)}-${s.time.slice(6, 8)}`, s.qsos > 1 ? `${s.qsos} QSOs` : ""].filter(Boolean).join(" · ") });
+      }
+      const ago = (at) => { const m = Math.max(0, Math.round((now - at) / 60000)); return m ? `${m} min ago` : "now"; };
+      const done = (call) => all.some((l) => l.stations?.has(call)) ? " · in the log" : "";
+      if (kept.spots) for (const s of dx.values()) {
+        const k = p.endpoints?.[s.cluster], life = Math.min(k?.max_age_min ?? 30, Number(kept.life)) * 60000;
+        if (k?.kind !== "dx_cluster" || off.has(s.cluster) || now - s.at > life || (found.get(s.call)?.kind === "spots" && found.get(s.call).at > s.at)) continue;
+        found.set(s.call, { kind: "spots", call: s.call, at: s.at, old: (now - s.at) / life, grid: gridIn(s.call), mode: kindOf(s.text) || (DIGI.some((f) => s.hz >= f - 200 && s.hz <= f + 3500) ? "FT" : ""), band: bandAt(s.hz), text: `${(s.hz / 1e6).toFixed(3)} MHz · spot, ${ago(s.at)}${done(s.call)}` });
+      }
+      for (const [call, s] of heardHere) {
+        if (now - s.at > HEARD_MS) { heardHere.delete(call); hearNews.delete(call); continue; }
+        if (kept.heard && now - s.at < kept.life * 60000) found.set(call, { kind: "heard", call, at: s.at, old: (now - s.at) / (kept.life * 60000), mode: s.mode, grid: s.grid ?? (call.includes("/") ? "" : gridIn(call)), band: bandAt(s.hz), text: `${(s.hz / 1e6).toFixed(3)} MHz · heard ${ago(s.at)}${done(call)}` });
+      }
+      const known = (call) => all.some((l) => l.stations?.has(call));
+      return [...found.values()].filter((s) => (!kept.mode || s.mode === kept.mode) && !(kept.fresh && !listener && known(s.call)));
+    }
+    let list = [], listFor = "", nowhere = 0;
+    const wide = (b) => String(b ?? "").replace(/^(\d+)m$/, "$1 m");
+    const radioBands = () => Object.keys(app.profile?.endpoints || {}).map((n) => wide(app.state.get(`radio.${n}.rx1.band`))).filter(Boolean);
+    function gather() {
+      const onAir = kept.band === "radio" ? radioBands() : null;
+      const is = [onAir, dxNews, workedNews, Math.floor(Date.now() / 15000), !!signs, JSON.stringify(kept)].join();
+      if (is === listFor) return;
+      listFor = is;
+      nowhere = 0;
+      list = stations().flatMap((s) => { const p = placed(s.call, s.grid); if (!p) nowhere++; return p ? [{ ...s, ...p }] : []; });
+      const rank = { logged: 0, spots: 1, heard: 2 };
+      list.sort((a, b) => rank[a.kind] - rank[b.kind] || a.at - b.at);
+      const here = HAM.map(([, , m]) => m).filter((m) => m === kept.band || list.some((s) => s.band === m));
+      bands.replaceChildren(...here.map((m) => {
+        const b = small(m, kept.band === m ? "Show all bands" : `Show only ${m}`, () => { kept.band = kept.band === m ? "" : m; save(); });
+        b.style.setProperty("--band", BAND_COLORS[m]);
+        b.classList.toggle("on", !kept.band || kept.band === m || !!onAir?.includes(m));
+        b.setAttribute("aria-pressed", kept.band === m);
+        return b;
+      }));
+      const before = list.length;
+      if (kept.band) list = list.filter((s) => (onAir ? onAir.includes(s.band) : s.band === kept.band));
+      const filters = kept.band || kept.mode || (kept.fresh && !listener) || (kept.since !== "all" && !listener) || layers.some(([k]) => !kept[k]);
+      none.classList.toggle("hidden", list.length > 0 || !filters || !(before || heardHere.size || dx.size || logs().some((l) => l.stations?.size)));
+      fold.classList.toggle("on", !!filters);
+      for (const [b, yes] of [[fresh, kept.fresh], [mine, kept.band === "radio"]]) { b.classList.toggle("on", yes); b.setAttribute("aria-pressed", yes); }
+      for (const [k, b] of layers) { b.classList.toggle("on", kept[k]); b.setAttribute("aria-pressed", kept[k]); }
+      since.classList.toggle("hidden", !kept.logged || kept.fresh);
+      life.classList.toggle("hidden", !kept.heard && !kept.spots);
+      const n = (k) => list.filter((s) => s.kind === k).length, num = (x) => x.toLocaleString("en").replaceAll(",", " "), all = logs();
+      const bad = kept.logged && all.find((l) => l.problem)?.problem;
+      const wait = kept.logged && all.some((l) => l.busy && !l.stations);
+      const has = Object.entries(app.profile?.endpoints || {}).some(([x, y]) => y.kind === "wavelog" && !(app.profile.disabled || []).includes(x));
+      says.textContent = [kept.heard && `${num(n("heard"))} heard`, kept.spots && n("spots") && `${num(n("spots"))} spots`, kept.logged && !listener && (wait ? "reading the log…" : bad ? bad : has ? `${num(n("logged"))} logged` : "")].filter(Boolean).join(" · ");
+      says.classList.toggle("bad", !!bad);
+      says.title = [says.textContent, kept.logged && !listener && !has ? "Logged stations come from Wavelog" : "", nowhere ? `${nowhere} without a place` : ""].filter(Boolean).join(". ");
+      cv.setAttribute("aria-label", `World map: ${says.textContent}`);
+    }
+    // The shortest way between two places.
+    function way(g, from, to, part = 1) {
+      const [f, a, l] = [from[0] * RAD, to[0] * RAD, (to[1] - from[1]) * RAD];
+      const far = Math.acos(Math.max(-1, Math.min(1, Math.sin(f) * Math.sin(a) + Math.cos(f) * Math.cos(a) * Math.cos(l)))) / RAD;
+      ray(g, from, Math.atan2(Math.sin(l) * Math.cos(a), Math.cos(f) * Math.sin(a) - Math.sin(f) * Math.cos(a) * Math.cos(l)) / RAD, far * part);
+    }
+    function ray(g, from, dir, far) {
+      let last = null;
+      g.beginPath();
+      for (let i = 0, n = Math.max(8, Math.ceil(far / 3)); i <= n; i++) {
+        const flat = flatten(...goFrom(from, dir, (far * i) / n)), [x, y] = screen(flat);
+        if (!last || (!isRound() && Math.abs(flat[0] - last) > 180 * size())) g.moveTo(x, y); else g.lineTo(x, y);
+        last = flat[0];
+      }
+      g.stroke();
+    }
+    function draw() {
+      const r = box.getBoundingClientRect(), dpr = Math.min(3, devicePixelRatio || 1);
+      if (!r.width || !r.height) return;
+      if (w !== Math.round(r.width) || h !== Math.round(r.height)) { w = Math.round(r.width); h = Math.round(r.height); inside(); }
+      if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+      round.disabled = !own();
+      round.textContent = isRound() ? "Flat map" : "Around me";
+      round.classList.toggle("hidden", listener);
+      round.title = round.disabled ? "First enter your locator in Settings → Your station" : isRound() ? "The usual map" : "You are in the middle: every station is in its true direction and distance";
+      e.classList.toggle("narrow", w < 560);
+      less.disabled = z <= 1;
+      more.disabled = z >= 16;
+      cv.classList.toggle("moves", z > 1);
+      gather();
+      const g = cv.getContext("2d"), now = Date.now(), me = own();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.drawImage(world(dpr), 0, 0);
+      g.scale(dpr, dpr);
+      let busy = false;
+      if (me) {
+        for (const [n, x] of Object.entries(app.profile?.endpoints || {})) {
+          const at = x.kind === "rotctld" ? app.state.get(`radio.${n}.rot.heading`) : undefined;
+          if (at === undefined || at === "" || !Number.isFinite(+at)) continue;
+          g.strokeStyle = "rgba(240,163,48,.75)";
+          g.lineWidth = 1.6;
+          g.setLineDash([7, 5]);
+          ray(g, me, +at, 178);
+          g.setLineDash([]);
+        }
+      }
+      dots = [];
+      for (const s of list) {
+        const [x, y] = screen(flatten(...s.at));
+        if (x < -20 || y < -20 || x > w + 20 || y > h + 20) continue;
+        dots.push({ x, y, s });
+        const color = BAND_COLORS[s.band] ?? "#c3cad4", big = Math.min(1.7, 1 + (z - 1) / 10) * (w < 420 ? 0.85 : 1);
+        g.fillStyle = g.strokeStyle = color;
+        g.globalAlpha = s.kind === "logged" ? 0.6 : 1 - 0.65 * s.old;
+        g.beginPath();
+        if (s.kind === "logged") { g.arc(x, y, 1.9 * big, 0, 7); g.fill(); continue; }
+        if (s.kind === "spots") { const k = 4 * big; g.moveTo(x, y - k); g.lineTo(x + k, y + k * 0.8); g.lineTo(x - k, y + k * 0.8); g.closePath(); g.fill(); continue; }
+        g.arc(x, y, 4.2 * big, 0, 7);
+        g.fill();
+        g.strokeStyle = "#fff";
+        g.lineWidth = 1.1;
+        g.stroke();
+        const age = now - (hearNews.get(s.call) ?? 0);
+        if (age < 1800) {
+          busy = true;
+          g.globalAlpha = 1 - age / 1800;
+          g.strokeStyle = color;
+          g.lineWidth = 2;
+          g.beginPath();
+          g.arc(x, y, 5 + age / 80, 0, 7);
+          g.stroke();
+        }
+      }
+      g.globalAlpha = 1;
+      // A QSO that was just logged, and the station under the mouse.
+      for (const [call, at] of logNews) {
+        const age = now - at, d = dots.find((o) => o.s.call === call);
+        if (age > 20000) { logNews.delete(call); continue; }
+        if (!me || !d) continue;
+        busy ||= age < 1200;
+        g.strokeStyle = BAND_COLORS[d.s.band] ?? "#fff";
+        g.globalAlpha = Math.min(1, (20000 - age) / 5000);
+        g.lineWidth = 2.4;
+        way(g, me, d.s.at, Math.min(1, age / 1200));
+        g.globalAlpha = 1;
+      }
+      if (me && over) { g.strokeStyle = "rgba(255,255,255,.7)"; g.lineWidth = 1.2; way(g, me, over.at); }
+      if (me) {
+        const [x, y] = screen(flatten(...me));
+        g.fillStyle = "#fff";
+        g.strokeStyle = "#0c0f13";
+        g.lineWidth = 1.5;
+        g.beginPath();
+        for (let i = 0; i < 10; i++) { const k = i % 2 ? 3 : 7, a = (i * 36 - 90) * RAD; g.lineTo(x + k * Math.cos(a), y + k * Math.sin(a)); }
+        g.closePath();
+        g.fill();
+        g.stroke();
+      }
+      // Names, the latest first, as far as there is room.
+      const full = [];
+      g.font = "600 10.5px ui-monospace, Menlo, Consolas, monospace";
+      g.textBaseline = "middle";
+      g.textAlign = "left";
+      g.lineWidth = 3;
+      g.lineJoin = "round";
+      g.strokeStyle = "rgba(8,11,15,.85)";
+      g.fillStyle = "#e6e9ee";
+      const named = dots.filter((d) => d.s.kind === "heard").sort((a, b) => b.s.at - a.s.at);
+      for (const d of [...named, ...(z >= 4 ? dots.filter((o) => o.s.kind !== "heard").reverse() : [])]) {
+        if (full.length > 90) break;
+        const b = [d.x + 7, d.y - 6, d.x + 9 + d.s.call.length * 6.4, d.y + 6];
+        if (b[2] > w || full.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])) continue;
+        full.push(b);
+        g.strokeText(d.s.call, d.x + 7, d.y);
+        g.fillText(d.s.call, d.x + 7, d.y);
+      }
+      if (busy) redraw();
+    }
+
+    // ------------------------------------------------------- mouse and finger
+    const spot = (ev) => { const r = cv.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; };
+    function under([x, y], reach) {
+      const rank = { logged: 4, spots: 1, heard: 0 };
+      let best = null, far = reach;
+      for (const d of dots) { const k = Math.hypot(d.x - x, d.y - y) + (Math.hypot(d.x - x, d.y - y) < reach ? rank[d.s.kind] : 0); if (k < far) { far = k; best = d; } }
+      return best;
+    }
+    function point(d) {
+      if (over?.call === d?.s.call) return;
+      over = d?.s ?? null;
+      cv.classList.toggle("hit", !!d);
+      tip.classList.toggle("hidden", !d);
+      if (d) {
+        const b = own() && bearing(d.s.at);
+        tip.replaceChildren(el("b", "", d.s.call), el("span", "", d.s.text), el("span", "", [d.s.where, b && `${d.s.rough ? "about " : ""}${b.at}°, ${b.km.toLocaleString("en").replaceAll(",", " ")} km`].filter(Boolean).join(" · ")));
+        tip.style.left = Math.max(4, Math.min(w - tip.offsetWidth - 4, d.x + 12)) + "px";
+        tip.style.top = (d.y + 14 + tip.offsetHeight > h ? Math.max(4, d.y - tip.offsetHeight - 10) : d.y + 14) + "px";
+      }
+      draw();
+    }
+    const fingers = new Map();
+    let moved = false;
+    cv.addEventListener("pointerdown", (ev) => {
+      if (ev.button) return;
+      fingers.set(ev.pointerId, spot(ev));
+      if (fingers.size === 1) moved = false;
+      cv.setPointerCapture(ev.pointerId);
+    });
+    cv.addEventListener("pointermove", (ev) => {
+      const at = spot(ev), was = fingers.get(ev.pointerId);
+      if (!was) { if (ev.pointerType === "mouse") point(under(at, 12)); return; }
+      if (fingers.size === 2) {
+        const other = [...fingers].find(([k]) => k !== ev.pointerId)[1], gap = (p) => Math.max(20, Math.hypot(p[0] - other[0], p[1] - other[1]));
+        fingers.set(ev.pointerId, at);
+        moved = true;
+        return zoom(gap(at) / gap(was), (at[0] + other[0]) / 2, (at[1] + other[1]) / 2);
+      }
+      if (!moved && Math.hypot(at[0] - was[0], at[1] - was[1]) < 5) return;
+      moved = true;
+      fingers.set(ev.pointerId, at);
+      if (z <= 1) return;
+      mx -= (at[0] - was[0]) / z;
+      my -= (at[1] - was[1]) / z;
+      inside();
+      point(null);
+      redraw();
+    });
+    const lift = (ev) => {
+      const had = fingers.delete(ev.pointerId);
+      if (!had || moved || ev.type === "pointercancel" || editor) return;
+      const d = under(spot(ev), ev.pointerType === "mouse" ? 12 : 22);
+      if (!d) return;
+      const r = cv.getBoundingClientRect(), x = r.left + d.x, y = r.top + d.y, { radios } = workedPlaces();
+      point(null);
+      lookUp(d.s.call, radios.find((n) => logPlace(n)) ?? "", { closest: (q) => e.closest(q), getBoundingClientRect: () => ({ left: x, top: y - 6, bottom: y + 6 }) });
+    };
+    cv.addEventListener("pointerup", lift);
+    cv.addEventListener("pointercancel", lift);
+    cv.addEventListener("pointerleave", () => { if (!fingers.size) point(null); });
+    cv.addEventListener("dblclick", (ev) => zoom(2.5, ...spot(ev)));
+    cv.addEventListener("wheel", (ev) => { ev.preventDefault(); zoom(Math.exp(-ev.deltaY / (ev.deltaMode ? 12 : 400)), ...spot(ev)); }, { passive: false });
+    new ResizeObserver(draw).observe(box);
+    loadCoast().then((l) => { land = l; draw(); }, () => { says.textContent = "The map could not be loaded"; });
+    loadPrefixes().then((p) => { signs = p; draw(); }, () => {});
+
+    let soon = false;
+    async function tick() {
+      draw();
+      if (listener || editor) return;
+      const { radios, all } = workedPlaces(), now = soon;
+      soon = false;
+      for (const [k, p] of all) readWorked(k, p, now);
+      if (!all.size && !tick.asked) { tick.asked = true; for (const r of radios) await loadPlaces(r); }
+    }
+    maps.add({ el: e, tick });
+    return {
+      el: e,
+      show() {},
+      watches: (k) => /^radio\.[^.]+\.(qso\.last|rot\.heading|rx1\.band)$/.test(k),
+      again(k) { if (k.endsWith(".qso.last")) soon = true; else draw(); },
+    };
+  }
+
   // Radios against antennas: a click connects. The bridge refuses an antenna
   // that is in use and never switches under a transmitter; this shows it.
   function antennaSwitch(id, c, ctx) {
@@ -4296,7 +4826,7 @@ const panels = (() => {
     };
   }
 
-  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, recorder, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: skimmer, rtty_skimmer: skimmer, cw_keyer: cwKeyer, rtty_keyer: cwKeyer, memories, rotator, antenna_switch: antennaSwitch, display, led };
+  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, recorder, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: skimmer, rtty_skimmer: skimmer, cw_keyer: cwKeyer, rtty_keyer: cwKeyer, memories, rotator, antenna_switch: antennaSwitch, world_map: worldMap, display, led };
 
   // ---------------------------------------------------------- the keyboard
   // Controls can have keys of their own (`hotkey`, `key_up`, `key_down`).
