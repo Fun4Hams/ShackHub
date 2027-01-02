@@ -1392,7 +1392,7 @@ function devRow(name, kind, summary, extra = "") {
     <span class="dot ${up ? "up" : st && !off ? "" : "idle"}"></span>
     <div><div class="title">${esc(name)}<span class="kind">${esc(what || "")}</span></div>
       <div class="what">${esc(where || "")}</div></div>
-    <div class="btns">${extra}${toggle}<button class="small" data-act="edit">Edit</button><button class="small danger" data-act="remove">Remove</button></div>
+    <div class="btns">${extra}${toggle}<button class="small" data-act="edit">${what === "Web panel" ? "Edit in Panels" : "Edit"}</button><button class="small danger" data-act="remove">Remove</button></div>
     <div class="why ${up || off ? "" : !st ? "" : /^waiting/i.test(why) ? "wait" : "bad"}">${up ? esc(/^(connected|ready|listening)/i.test(st.detail || "") ? st.detail[0].toUpperCase() + st.detail.slice(1) : "Connected") : esc(why)}${!up && !off && st?.since && st.detail !== "starting" ? ` <span class="muted">· ${new Date(st.since).toLocaleTimeString()}</span>` : ""}</div>
   </div>`;
 }
@@ -2084,6 +2084,8 @@ $("#tab-devices").addEventListener("click", async (e) => {
   const row = b.closest(".dev[data-name]");
   if (!row) return;
   const name = row.dataset.name, kind = row.dataset.kind;
+  // A radio or service can have the same name as a panel.
+  const web = kind === "surface" && app.profile.surfaces?.[name]?.kind === "web";
   if (b.dataset.act === "starter") { openStarterForm(name); return; }
   if (b.dataset.act === "on" || b.dataset.act === "off") {
     const r = await api("PUT", `/api/devices/${encodeURIComponent(name)}/enabled`, b.dataset.act === "on");
@@ -2092,7 +2094,7 @@ $("#tab-devices").addEventListener("click", async (e) => {
     return;
   }
   if (b.dataset.act === "edit") {
-    if (app.profile.surfaces?.[name]?.kind === "web") {
+    if (web) {
       showTab("panels");
       panels.select(name);
       panelEditor.open(name);
@@ -2100,7 +2102,7 @@ $("#tab-devices").addEventListener("click", async (e) => {
     else openRadioForm(name, app.profile.endpoints[name]);
   } else if (b.dataset.act === "remove") {
     if (!confirm(`Remove “${name}” from the profile? A copy of the old file is kept as .yaml.bak.`)) return;
-    const web = app.profile.surfaces?.[name]?.kind === "web"; // with its mappings
+    // A panel goes with its mappings.
     const r = await api("DELETE", `/api/${web ? "panels" : kind === "surface" ? "surfaces" : "endpoints"}/${encodeURIComponent(name)}`);
     setMsg($("#dev-msg"), r.ok && r.data.ok, r.data?.message || "not removed");
     if (r.ok) refreshProfile();
