@@ -139,6 +139,12 @@ pub struct PskReporter {
     /// `host:port` of another server, for tests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// Show on the world map who hears us.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heard_by: bool,
+    /// `host:port` of another server for that, for tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_by_server: Option<String>,
 }
 
 impl Station {

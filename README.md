@@ -570,7 +570,7 @@ Both Wavelog APIs work, chosen by the key: `wl2_…` keys use API v2 (token in
 the Authorization header), other keys API v1, like WaveLogGate. **Test
 connection** in the Devices tab checks every key: a v1 key needs read+write
 rights, a v2 key the `radio:write` scope. To log QSOs, a v2 key also needs
-`qso:write`, `station:read` and `lookup:read`; the test names what is missing.
+`qso:write`, `station:read` and `lookup:read`, and for the log on a [world map](#world-map) `qso:read`; the test names what is missing.
 
 For QSY, Wavelog's page in your browser calls `<cat_url>/<Hz>/<mode>`, where
 `cat_url` is stored with each radio in Wavelog. ShackHub answers on
@@ -1333,9 +1333,18 @@ Add **World map** to a panel to see where the stations are:
 
 - **Heard** (large dots with the callsign): what the FT8, CW and RTTY controls **on the same page** decode.
 - **Spots** (triangles): what your [DX clusters](#dx-cluster-spots) report.
-- **Logged** (small dots): the stations in your Wavelog log, for the station locations your radios log to. ShackHub
+- **Logged** (small dots): the stations in your Wavelog log, each once with its latest QSO. **my callsign** takes the
+  station locations with the callsign of the operator, **all callsigns** everything the API keys give. ShackHub
   reads the log once and after that only what is new. When a QSO arrives there, a line runs from you to the station.
-  An API key for Wavelog's API v2 needs the right `qso:read`.
+  A key for Wavelog's API v2 needs the scope `qso:read` for this.
+
+- **Hears me** (diamonds with a fine line): who received your FT8, FT4 and other reported signals, with the report in dB on the mouse,
+  how many they are and how far the farthest is. It comes from PSK Reporter and is off at first: switch on
+  **Show on the world map who hears me** under **Settings → PSK Reporter**, or `psk_reporter: { heard_by: true }`. ShackHub then
+  stays connected to mqtt.pskreporter.info and asks for the callsign of the operator, so the service knows that callsign and your internet
+  address. Reports appear some seconds to minutes after you transmit. This also works for what another program, such as WSJT-X,
+  transmits with your callsign. Data from PSK Reporter by Philip Gladstone. Live spots from
+  [mqtt.pskreporter.info](http://mqtt.pskreporter.info) by Tom Fanning M0LTE.
 
 The color is the band. The dark part is where it is night, and the dashed line is where your rotator points.
 Click a station for its card with name, distance and direction, and **Turn to** if a rotator is on the same panel.
@@ -1349,7 +1358,7 @@ control the row is behind **Filter**.
 A place comes from the locator, if the station sent one or Wavelog has one. Otherwise it is **about** the middle of the
 country, or of the call area in large countries. Stations with the same place are spread a little. The map needs your own
 locator under **Settings → Your station** for you and the directions. It needs no map service; the
-outline is from Natural Earth. [Listeners](#accounts) see no logged stations and not where you are.
+outline is from Natural Earth. [Listeners](#accounts) see no logged stations, not who hears you and not where you are.
 
 ### Transmit audio
 

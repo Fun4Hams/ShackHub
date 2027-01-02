@@ -56,10 +56,10 @@ pub enum Ask {
     },
     /// The station locations of every account.
     Stations(Answer<Vec<Places>>),
-    /// The stations in the log of a station location.
+    /// The stations in the log of these station locations.
     Worked {
         account: String,
-        station: u32,
+        stations: Vec<u32>,
         reply: Answer<WorkedList>,
     },
     /// Send the waiting QSOs now, also this one that was refused.
@@ -85,8 +85,8 @@ pub struct WorkedList {
     pub problem: String,
 }
 
-/// The logs that were read, by account and station location.
-type Logs = Arc<std::sync::Mutex<HashMap<(String, u32), Arc<tokio::sync::Mutex<Read>>>>>;
+/// The logs that were read, by account and station locations.
+type Logs = Arc<std::sync::Mutex<HashMap<(String, Vec<u32>), Arc<tokio::sync::Mutex<Read>>>>>;
 
 /// A log and when it was read.
 #[derive(Default)]
@@ -538,7 +538,7 @@ fn answer(
         }
         Ask::Worked {
             account,
-            station,
+            stations,
             reply,
         } => {
             let Some(a) = cfg.accounts.get(&account) else {
@@ -548,12 +548,12 @@ fn answer(
             let (token, logged) = (a.token.clone(), log.logged);
             let read = {
                 let mut all = log.worked.lock().unwrap_or_else(|e| e.into_inner());
-                all.entry((account, station)).or_default().clone()
+                all.entry((account, stations.clone())).or_default().clone()
             };
             asked.spawn(async move {
                 // Others who ask meanwhile wait for the same answer.
                 let mut read = read.lock().await;
-                read.update(&client, &url, &token, station, logged).await;
+                read.update(&client, &url, &token, &stations, logged).await;
                 let _ = reply.send(Ok(WorkedList {
                     stations: read.log.stations.values().cloned().collect(),
                     problem: read.problem.clone(),
@@ -580,7 +580,7 @@ impl Read {
         client: &reqwest::Client,
         url: &str,
         token: &str,
-        station: u32,
+        stations: &[u32],
         logged: u64,
     ) {
         let fresh = self.asked.is_some_and(|t| t.elapsed() < LOG_EVERY);
@@ -594,7 +594,7 @@ impl Read {
         self.asked = Some(Instant::now());
         self.logged = logged;
         self.problem = loop {
-            let (to, body) = worked::request(url, token, station, self.log.last);
+            let (to, body) = worked::request(url, token, stations, self.log.last);
             let answer = fetch_within(LONG_PATIENCE, client, &to, token, body).await;
             let j = match answer.and_then(|a| good_json(token, a, "qso:read")) {
                 Ok(j) => j,
@@ -1222,7 +1222,7 @@ mod tests {
         let (ctx, store) = start("worked", url);
         let worked = |account: &str, reply| Ask::Worked {
             account: account.into(),
-            station: 1,
+            stations: vec![1],
             reply,
         };
         for _ in 0..2 {

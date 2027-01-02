@@ -1662,7 +1662,7 @@ function openRadioForm(name, cfg) {
       <p class="note" data-t="logger">In N1MM+: Config → Configure Ports… → Broadcast Data: tick Radio, Contacts and Lookup and add this computer's address with port 12060; for the rotor, run N1MM Rotor with this computer on port 12040. To turn the antenna to the station being logged, add a sync rule from this endpoint's <code>rotor.az</code> (or <code>entry.bearing</code>) to the rotator's <code>rot.target.az</code>.</p>
       <p class="note" data-t="logger">To log from a panel (control <b>Log QSO</b>), enter where the program listens, usually port 2333. N1MM+: Configure Ports… → WSJT/JTDX Setup, enable the UDP settings with port 2333. Log4OM: an inbound UDP connection of type ADIF on port 2333. HRD Logbook: QSO Forwarding, receive WSJT-X QSOs on port 2333. The program does not confirm a QSO, so check that the first one arrives.</p>
       <p class="note" data-t="dx_cluster">Any telnet DX cluster (DXSpider, CC Cluster, AR-Cluster) or the Reverse Beacon Network. Its spots appear in the <b>Spectrum</b> of your panels; click one to tune to it. A cluster takes each callsign only once: if your logger is logged in there too, add a number here, such as <code>DL1ABC-2</code>. <code>sh/dx 50</code> fetches the latest spots at the start; filters go here too, in the cluster's own words. To send spots, tick the box above and add the control <b>Send spot</b> to a panel. The Reverse Beacon Network takes none.</p>
-      <p class="note" data-t="wavelog">Create the API key in Wavelog under your account → API keys: a v1 key needs <b>read+write</b>, a v2 key (wl2_…) needs the <b>radio:write</b> scope, and to log QSOs from a panel also <b>qso:write</b>, <b>station:read</b> and <b>lookup:read</b>. Each radio shows up in Wavelog under its name. For QSY (clicking a spot tunes the radio), Wavelog's page in your browser calls <code>&lt;QSY address&gt;/&lt;radio&gt;</code>: with a v1 key ShackHub registers it itself; with a v2 key enter it in Wavelog's radio settings (shown as <code>cat_url</code> in the Commands state view). Which radio reports to which account can be switched on the Overview.</p>
+      <p class="note" data-t="wavelog">Create the API key in Wavelog under your account → API keys: a v1 key needs <b>read+write</b>, a v2 key (wl2_…) needs the <b>radio:write</b> scope, and to log QSOs from a panel also <b>qso:write</b>, <b>station:read</b> and <b>lookup:read</b>, and <b>qso:read</b> to see your log on a world map. Each radio shows up in Wavelog under its name. For QSY (clicking a spot tunes the radio), Wavelog's page in your browser calls <code>&lt;QSY address&gt;/&lt;radio&gt;</code>: with a v1 key ShackHub registers it itself; with a v2 key enter it in Wavelog's radio settings (shown as <code>cat_url</code> in the Commands state view). Which radio reports to which account can be switched on the Overview.</p>
       <p class="note" data-t="tci">In Thetis: Setup → Network → enable the TCI server (default port 50001).</p>
     </div>
     <div class="test hidden"></div>
@@ -2357,7 +2357,7 @@ $("#station-form").addEventListener("submit", async (e) => {
 
 $("#psk-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const f = e.target, r = await api("PUT", "/api/psk_reporter", { enabled: f.enabled.checked, antenna: f.antenna.value });
+  const f = e.target, r = await api("PUT", "/api/psk_reporter", { enabled: f.enabled.checked, antenna: f.antenna.value, heard_by: f.heard_by.checked });
   const ok = r.ok && r.data.ok;
   setMsg($("#psk-msg"), ok, ok ? "Saved" : r.data?.message || r.data || "No answer from ShackHub");
   if (!ok) return;
@@ -2396,7 +2396,7 @@ function fromProfile() {
   const s = $("#station-form");
   if (!s.contains(document.activeElement)) for (const k of ["call", "grid"]) s[k].value = app.profile?.station?.[k] || "";
   const k = $("#psk-form"), psk = app.profile?.psk_reporter;
-  if (!k.contains(document.activeElement)) { k.enabled.checked = !!psk?.enabled; k.antenna.value = psk?.antenna || ""; }
+  if (!k.contains(document.activeElement)) { k.enabled.checked = !!psk?.enabled; k.antenna.value = psk?.antenna || ""; k.heard_by.checked = !!psk?.heard_by; }
   const t = $("#safety-form"), limits = app.profile?.safety || {};
   if (!t.contains(document.activeElement)) {
     for (const k of SAFETY) t[k].value = limits[k] ?? "";

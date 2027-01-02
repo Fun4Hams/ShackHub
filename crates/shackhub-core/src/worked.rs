@@ -24,7 +24,7 @@ pub struct Worked {
     pub qsos: u32,
 }
 
-/// What is known of the log of one station location.
+/// What is known of the log of some station locations.
 #[derive(Debug, Default)]
 pub struct Log {
     pub stations: HashMap<String, Worked>,
@@ -33,12 +33,19 @@ pub struct Log {
 }
 
 /// Address and body to ask for the QSOs after `since`.
-pub fn request(url: &str, token: &str, station: u32, since: u64) -> (String, Option<Json>) {
+pub fn request(url: &str, token: &str, stations: &[u32], since: u64) -> (String, Option<Json>) {
     let base = api_base(url);
     if is_v2(token) {
+        let ids: Vec<String> = stations.iter().map(u32::to_string).collect();
+        let station = ids.join(",");
         let q = format!("format=adif&station_id={station}&since_id={since}&per_page={PIECE}");
         (format!("{base}/api/v2/qso?{q}"), None)
     } else {
+        // Older ones take a single number only.
+        let station = match stations {
+            [one] => json!(one),
+            all => json!(all),
+        };
         let body = json!({ "key": token, "station_id": station, "fetchfromid": since });
         (format!("{base}/api/get_contacts_adif"), Some(body))
     }
@@ -172,13 +179,20 @@ mod tests {
 
     #[test]
     fn both_apis_are_asked_in_their_own_way() {
-        let (url, body) = request("https://log.example", "wl2_x", 3, 12);
-        assert!(url
-            .ends_with("/index.php/api/v2/qso?format=adif&station_id=3&since_id=12&per_page=5000"));
+        let (url, body) = request("https://log.example", "wl2_x", &[3, 5], 12);
+        assert!(url.ends_with(
+            "/index.php/api/v2/qso?format=adif&station_id=3,5&since_id=12&per_page=5000"
+        ));
         assert!(body.is_none());
-        let (url, body) = request("https://log.example", "key", 3, 12);
+        let (url, body) = request("https://log.example", "key", &[3], 12);
         assert!(url.ends_with("/index.php/api/get_contacts_adif"));
-        assert_eq!(body.unwrap()["fetchfromid"], 12);
+        let body = body.unwrap();
+        assert_eq!(
+            (&body["fetchfromid"], &body["station_id"]),
+            (&json!(12), &json!(3))
+        );
+        let (_, body) = request("https://log.example", "key", &[3, 5], 12);
+        assert_eq!(body.unwrap()["station_id"], json!([3, 5]));
 
         let mut log = Log::default();
         let full = json!({ "data": { "exported": 5000, "lastfetchedid": 9000, "adif": ADIF } });
