@@ -4809,6 +4809,7 @@ const panels = (() => {
   function camera(id, c, _ctx, big) {
     const e = el("div", "pc pc-camera" + (big ? " big" : "")), img = el("img"), says = el("p", "pc-empty", "Waiting for the picture"), box = el("div", "pc-view");
     const path = "/api/camera/" + encodeURIComponent(c.camera ?? ""), may = ["operator", "admin"].includes(app.me?.role);
+    const which = c.channel == null ? "" : `channel=${c.channel}`;
     img.alt = c.label ?? c.camera ?? "Camera";
     img.draggable = false;
     img.classList.add("hidden");
@@ -4824,7 +4825,7 @@ const panels = (() => {
       let next = 1000;
       if (e.isConnected && !document.hidden && e.offsetParent && online && !(whole && !big)) {
         try {
-          const r = await fetch(new URL(`.${path}/picture?large=${!!big}`, document.baseURI), { cache: "no-store" }), type = r.headers.get("content-type") ?? "";
+          const r = await fetch(new URL(`.${path}/picture?large=${!!big}&${which}`, document.baseURI), { cache: "no-store" }), type = r.headers.get("content-type") ?? "";
           if (type.startsWith("image/")) {
             const old = url;
             url = URL.createObjectURL(await r.blob());
@@ -4844,9 +4845,9 @@ const panels = (() => {
       }
       setTimeout(look, next);
     }
-    const order = (body) => api("POST", path, body).then((a) => { if (!a.ok || a.data?.ok === false) problem(a.data?.message || "The camera did not move"); }, () => problem("No answer from ShackHub"));
+    const order = (body) => api("POST", `${path}?${which}`, body).then((a) => { if (!a.ok || a.data?.ok === false) problem(a.data?.message || "The camera did not move"); }, () => problem("No answer from ShackHub"));
     async function buttons() {
-      const a = await api("GET", path).catch(() => null);
+      const a = await api("GET", `${path}?${which}`).catch(() => null);
       if (!a?.ok || !(a.data.moves?.length || a.data.presets?.length)) return;
       const about = a.data, pad = el("div", "pc-ptz"), has = (m) => about.moves.includes(m);
       for (const [m, sign, title] of [["left", "◀", "Turn left"], ["right", "▶", "Turn right"], ["up", "▲", "Turn up"], ["down", "▼", "Turn down"], ["zoom_out", "−", "Zoom out"], ["zoom_in", "+", "Zoom in"]]) {
@@ -4881,7 +4882,7 @@ const panels = (() => {
         e.append(row);
       }
     }
-    if (editor) says.textContent = c.camera ? `Camera “${c.camera}”` : "Choose the camera";
+    if (editor) says.textContent = c.camera ? `Camera “${c.label || c.camera}”` : "Choose the camera";
     else {
       setTimeout(look, 0);
       if (may) buttons();

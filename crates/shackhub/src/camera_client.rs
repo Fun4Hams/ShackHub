@@ -2,8 +2,9 @@
 //! Webcams (`kind: camera`), to look at antennas. ShackHub asks the camera
 //! and the pages ask ShackHub, so no page needs the camera's password.
 //! Pictures: a JPEG address, an MJPEG stream (its latest picture), or a
-//! Reolink camera or recorder by its channel. A camera that turns is moved
-//! only while a page keeps asking for it.
+//! Reolink camera or recorder. A recorder has a channel for each camera, all
+//! with one login. A camera that turns is moved only while a page keeps
+//! asking for it.
 
 use crate::endpoint_util::Reporter;
 use crate::runtime::{EndpointCmd, Event};
@@ -14,7 +15,7 @@ use serde::Serialize;
 use serde_json::{json, Value as Json};
 use shackhub_core::config::{Camera, CameraMake};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch, Mutex};
@@ -26,6 +27,8 @@ const SHARE: Duration = Duration::from_millis(400);
 const IDLE: Duration = Duration::from_secs(10);
 /// A camera stops if nobody asks it to go on.
 const MOVE: Duration = Duration::from_millis(1500);
+/// So long a good picture of one camera speaks for the whole recorder.
+const ALONE: Duration = Duration::from_secs(30);
 const LARGEST: usize = 16 << 20;
 /// What a camera can be told to do while a button is held.
 pub const MOVES: [&str; 6] = ["left", "right", "up", "down", "zoom_in", "zoom_out"];
@@ -40,6 +43,8 @@ pub enum Ask {
     },
     /// What the camera can do.
     About(Answer<About>),
+    /// The cameras of a recorder.
+    Cameras(Answer<Vec<Channel>>),
     /// One of `MOVES`, again and again while it shall move; or `stop`.
     Move(String, Answer<()>),
     /// Go to a stored position.
@@ -52,6 +57,14 @@ pub struct Picture {
     pub data: Bytes,
     /// From a stream: worth asking often.
     pub live: bool,
+}
+
+/// One camera of a recorder.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Channel {
+    pub channel: u8,
+    pub name: String,
+    pub online: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -75,38 +88,55 @@ pub async fn run(
     };
     let (go, moves) = unbounded_channel();
     let _moving = crate::endpoint_util::AbortOnDrop(tokio::spawn(steer(cam.clone(), moves)));
-    let (said, mut says) = unbounded_channel::<Option<String>>();
+    let (said, mut says) = unbounded_channel::<(u8, Option<String>)>();
     // Look once, so that the overview knows whether it answers.
     let (first, tx) = (cam.clone(), said.clone());
     tokio::spawn(async move {
-        let _ = tx.send(first.picture(false).await.err());
+        let r = first.first_picture().await;
+        let _ = tx.send((0, r.err()));
     });
     let mut last: Option<Option<String>> = None;
+    let mut good: Option<(u8, Instant)> = None;
     loop {
         tokio::select! {
             c = cmds.recv() => match c {
                 None => return,
-                Some(EndpointCmd::Camera(ask)) => match ask {
+                Some(EndpointCmd::Camera(channel, ask)) => { let ch = channel.unwrap_or(cam.cfg.channel); match ask {
                     Ask::Picture { large, reply } => {
                         let (cam, said) = (cam.clone(), said.clone());
                         tokio::spawn(async move {
-                            let r = cam.picture(large).await;
-                            let _ = said.send(r.as_ref().err().cloned());
+                            let r = cam.picture(ch, large).await;
+                            let _ = said.send((ch, r.as_ref().err().cloned()));
                             let _ = reply.send(r);
                         });
                     }
                     Ask::About(reply) => {
                         let cam = cam.clone();
                         tokio::spawn(async move {
-                            let _ = reply.send(cam.about().await);
+                            let _ = reply.send(cam.about(ch).await);
                         });
                     }
-                    Ask::Move(op, reply) => { let _ = go.send((Steer::Move(op), reply)); }
-                    Ask::Go(to, reply) => { let _ = go.send((Steer::Go(to), reply)); }
-                },
+                    Ask::Cameras(reply) => {
+                        let cam = cam.clone();
+                        tokio::spawn(async move {
+                            let _ = reply.send(cam.cameras().await);
+                        });
+                    }
+                    Ask::Move(op, reply) => { let _ = go.send((ch, Steer::Move(op), reply)); }
+                    Ask::Go(to, reply) => { let _ = go.send((ch, Steer::Go(to), reply)); }
+                } }
                 Some(_) => {}
             },
-            Some(now) = says.recv() => if last.as_ref() != Some(&now) {
+            Some((ch, now)) = says.recv() => {
+                // One camera of a recorder can be off while the others work.
+                match (&now, good) {
+                    (None, _) => good = Some((ch, Instant::now())),
+                    (Some(_), Some((other, at))) if other != ch && at.elapsed() < ALONE => continue,
+                    _ => {}
+                }
+                if last.as_ref() == Some(&now) {
+                    continue;
+                }
                 match &now {
                     None => rep.log("connected: the camera sends pictures"),
                     Some(e) => rep.log(format!("no picture: {e}")),
@@ -123,46 +153,51 @@ enum Steer {
 }
 
 /// One after the other, so that no stop is overtaken.
-async fn steer(cam: Arc<Cam>, mut asks: UnboundedReceiver<(Steer, Answer<()>)>) {
-    let mut moving: Option<(String, Instant)> = None;
+async fn steer(cam: Arc<Cam>, mut asks: UnboundedReceiver<(u8, Steer, Answer<()>)>) {
+    let mut moving: BTreeMap<u8, (String, Instant)> = BTreeMap::new();
     loop {
-        let until = moving.as_ref().map(|(_, t)| *t + MOVE);
+        let next = moving.iter().map(|(ch, (_, t))| (*t + MOVE, *ch)).min();
         let late = async {
-            match until {
-                Some(t) => tokio::time::sleep_until(t.into()).await,
+            match next {
+                Some((t, _)) => tokio::time::sleep_until(t.into()).await,
                 None => std::future::pending().await,
             }
         };
         tokio::select! {
             a = asks.recv() => {
-                let Some((what, reply)) = a else { return };
+                let Some((ch, what, reply)) = a else { return };
                 let r = match what {
                     Steer::Move(op) if op == "stop" => {
-                        moving = None;
-                        cam.stop().await
+                        moving.remove(&ch);
+                        cam.stop(ch).await
                     }
                     Steer::Move(op) if !MOVES.contains(&op.as_str()) => Err(format!("A camera does not know “{op}”")),
-                    Steer::Move(op) => match &mut moving {
+                    Steer::Move(op) => match moving.get_mut(&ch) {
                         Some((now, at)) if *now == op => {
                             *at = Instant::now();
                             Ok(())
                         }
                         _ => {
-                            let r = cam.start(&op).await;
-                            moving = (r.is_ok() && !cam.steps()).then(|| (op, Instant::now()));
+                            let r = cam.start(ch, &op).await;
+                            moving.remove(&ch);
+                            if r.is_ok() && !cam.steps() {
+                                moving.insert(ch, (op, Instant::now()));
+                            }
                             r
                         }
                     },
                     Steer::Go(to) => {
-                        moving = None;
-                        cam.go(&to).await
+                        moving.remove(&ch);
+                        cam.go(ch, &to).await
                     }
                 };
                 let _ = reply.send(r);
             }
             _ = late => {
-                moving = None;
-                let _ = cam.stop().await;
+                if let Some((_, ch)) = next {
+                    moving.remove(&ch);
+                    let _ = cam.stop(ch).await;
+                }
             }
         }
     }
@@ -174,17 +209,21 @@ struct Stream {
     wanted: Arc<StdMutex<Instant>>,
 }
 
-type Kept = Mutex<Option<(Instant, Picture)>>;
+type Kept = Arc<Mutex<Option<(Instant, Picture)>>>;
+/// What a camera can do, and the numbers of its positions.
+type Able = (About, BTreeMap<String, i64>);
 
 pub struct Cam {
     cfg: Camera,
     client: reqwest::Client,
-    /// Small and large.
-    kept: [Kept; 2],
+    /// By channel, small and large.
+    kept: StdMutex<BTreeMap<(u8, bool), Kept>>,
     stream: Mutex<Option<Stream>>,
+    /// Reolink: where it is, if it sends http on to https.
+    moved: OnceLock<String>,
     /// Reolink: the token, and until when it is good.
     token: Mutex<Option<(String, Instant)>>,
-    about: Mutex<Option<(About, BTreeMap<String, i64>)>>,
+    about: Mutex<BTreeMap<u8, Able>>,
 }
 
 impl Drop for Cam {
@@ -230,6 +269,7 @@ impl Cam {
             client,
             kept: Default::default(),
             stream: Default::default(),
+            moved: Default::default(),
             token: Default::default(),
             about: Default::default(),
         })
@@ -239,14 +279,23 @@ impl Cam {
         self.cfg.make == CameraMake::Reolink
     }
 
-    pub async fn picture(&self, large: bool) -> Result<Picture, String> {
+    pub async fn picture(&self, channel: u8, large: bool) -> Result<Picture, String> {
         // Only Reolink has two sizes at one address.
-        let mut kept = self.kept[usize::from(large && self.reolink())].lock().await;
+        let which = if self.reolink() {
+            (channel, large)
+        } else {
+            (0, false)
+        };
+        let kept = {
+            let mut all = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            all.entry(which).or_default().clone()
+        };
+        let mut kept = kept.lock().await;
         if let Some((_, p)) = kept.as_ref().filter(|(at, _)| at.elapsed() < SHARE) {
             return Ok(p.clone());
         }
         let p = if self.reolink() {
-            self.reolink_picture(large).await?
+            self.reolink_picture(channel, large).await?
         } else {
             match self.stream_picture().await {
                 // Nothing newer to keep.
@@ -342,7 +391,8 @@ impl Cam {
     // ------------------------------------------------------------- Reolink
 
     fn api(&self, query: &[(&str, &str)]) -> Result<reqwest::Url, String> {
-        let base = self.cfg.url.trim().trim_end_matches('/');
+        let base = self.moved.get().unwrap_or(&self.cfg.url);
+        let base = base.trim().trim_end_matches('/');
         let base = base.trim_end_matches("/cgi-bin/api.cgi");
         reqwest::Url::parse_with_params(&format!("{base}/cgi-bin/api.cgi"), query)
             .map_err(|e| format!("The address is not right: {e}"))
@@ -353,6 +403,15 @@ impl Cam {
         if let Some((t, until)) = token.as_ref() {
             if Instant::now() < *until {
                 return Ok(t.clone());
+            }
+        }
+        // A login sent there would arrive empty, so look first.
+        if self.moved.get().is_none() {
+            let asked = self.api(&[])?;
+            let r = self.client.get(asked.clone()).send().await;
+            let now = r.map_err(failed)?.url().origin();
+            if now != asked.origin() {
+                let _ = self.moved.set(now.ascii_serialization());
             }
         }
         let c = &self.cfg;
@@ -388,8 +447,8 @@ impl Cam {
         unreachable!()
     }
 
-    async fn reolink_picture(&self, large: bool) -> Result<Picture, String> {
-        let (channel, rs) = (self.cfg.channel.to_string(), random());
+    async fn reolink_picture(&self, channel: u8, large: bool) -> Result<Picture, String> {
+        let (channel, rs) = (channel.to_string(), random());
         let size = if large { "main" } else { "sub" };
         for last in [false, true] {
             let t = self.log_in().await?;
@@ -421,7 +480,7 @@ impl Cam {
         !self.reolink() && !self.cfg.ptz.contains_key("stop")
     }
 
-    async fn about_all(&self) -> Result<(About, BTreeMap<String, i64>), String> {
+    async fn about_all(&self, channel: u8) -> Result<Able, String> {
         if !self.reolink() {
             let moves = MOVES.iter().filter(|m| self.cfg.ptz.contains_key(**m));
             let about = About {
@@ -432,13 +491,13 @@ impl Cam {
             return Ok((about, BTreeMap::new()));
         }
         let mut kept = self.about.lock().await;
-        if let Some(k) = kept.as_ref() {
+        if let Some(k) = kept.get(&channel) {
             return Ok(k.clone());
         }
         let user = self.cfg.username.as_deref().unwrap_or("admin");
         let a = self.reolink_ask("GetAbility", json!({ "User": { "userName": user } }));
         let a = a.await?;
-        let a = &a["Ability"]["abilityChn"][usize::from(self.cfg.channel)]["ptzType"]["ver"];
+        let a = &a["Ability"]["abilityChn"][usize::from(channel)]["ptzType"]["ver"];
         // 1: zoom only, 2 and 5: turns and zooms, 3: turns.
         let (turns, zooms) = match a.as_i64().unwrap_or(0) {
             1 => (false, true),
@@ -448,7 +507,7 @@ impl Cam {
         };
         let mut ids = BTreeMap::new();
         if turns {
-            let p = json!({ "channel": self.cfg.channel });
+            let p = json!({ "channel": channel });
             // Not every one of them has positions.
             let p = self
                 .reolink_ask("GetPtzPreset", p)
@@ -470,18 +529,18 @@ impl Cam {
             steps: false,
             presets: ids.keys().cloned().collect(),
         };
-        *kept = Some((about.clone(), ids.clone()));
+        kept.insert(channel, (about.clone(), ids.clone()));
         Ok((about, ids))
     }
 
-    async fn about(&self) -> Result<About, String> {
+    async fn about(&self, channel: u8) -> Result<About, String> {
         // The positions may have been changed in the camera's own app.
-        *self.about.lock().await = None;
-        Ok(self.about_all().await?.0)
+        self.about.lock().await.remove(&channel);
+        Ok(self.about_all(channel).await?.0)
     }
 
-    async fn order(&self, op: &str, preset: Option<i64>) -> Result<(), String> {
-        let mut p = json!({ "channel": self.cfg.channel, "op": op });
+    async fn order(&self, channel: u8, op: &str, preset: Option<i64>) -> Result<(), String> {
+        let mut p = json!({ "channel": channel, "op": op });
         if let Some(id) = preset {
             p["id"] = id.into();
         }
@@ -491,7 +550,7 @@ impl Cam {
         self.reolink_ask("PtzCtrl", p).await.map(|_| ())
     }
 
-    async fn start(&self, op: &str) -> Result<(), String> {
+    async fn start(&self, channel: u8, op: &str) -> Result<(), String> {
         if self.reolink() {
             let op = match op {
                 "left" => "Left",
@@ -501,7 +560,7 @@ impl Cam {
                 "zoom_in" => "ZoomInc",
                 _ => "ZoomDec",
             };
-            return self.order(op, None).await;
+            return self.order(channel, op, None).await;
         }
         match self.cfg.ptz.get(op) {
             Some(url) => self.get(url).await.map(|_| ()),
@@ -509,9 +568,9 @@ impl Cam {
         }
     }
 
-    async fn stop(&self) -> Result<(), String> {
+    async fn stop(&self, channel: u8) -> Result<(), String> {
         if self.reolink() {
-            return self.order("Stop", None).await;
+            return self.order(channel, "Stop", None).await;
         }
         match self.cfg.ptz.get("stop") {
             Some(url) => self.get(url).await.map(|_| ()),
@@ -519,26 +578,77 @@ impl Cam {
         }
     }
 
-    async fn go(&self, to: &str) -> Result<(), String> {
+    async fn go(&self, channel: u8, to: &str) -> Result<(), String> {
         let gone = || format!("The camera has no position “{to}”");
         if self.reolink() {
-            let (_, ids) = self.about_all().await?;
+            let (_, ids) = self.about_all(channel).await?;
             return self
-                .order("ToPos", Some(*ids.get(to).ok_or_else(gone)?))
+                .order(channel, "ToPos", Some(*ids.get(to).ok_or_else(gone)?))
                 .await;
         }
         let url = self.cfg.presets.get(to).ok_or_else(gone)?;
         self.get(url).await.map(|_| ())
     }
 
+    /// The cameras of a recorder; none if it is a single camera.
+    async fn cameras(&self) -> Result<Vec<Channel>, String> {
+        if !self.reolink() {
+            return Ok(Vec::new());
+        }
+        self.log_in().await?;
+        let v = match self.reolink_ask("GetChannelstatus", json!({})).await {
+            Ok(v) => v,
+            // A single camera does not know the question.
+            Err(e) if e == CANT => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let all = v["status"].as_array().into_iter().flatten();
+        let all = all.filter_map(|c| {
+            let channel = c["channel"].as_u64()?.try_into().ok()?;
+            let name = c["name"].as_str().unwrap_or("").trim().to_string();
+            let online = c["online"].as_i64() == Some(1);
+            // Not a place without a camera.
+            (online || !name.is_empty()).then(|| Channel {
+                channel,
+                name: if name.is_empty() {
+                    format!("Camera {channel}")
+                } else {
+                    name
+                },
+                online,
+            })
+        });
+        Ok(all.collect())
+    }
+
+    /// From the first camera that is there, and all cameras of a recorder.
+    async fn first_picture(&self) -> Result<(Picture, u8, Vec<Channel>), String> {
+        let all = self.cameras().await?;
+        let there = all.iter().find(|c| c.online);
+        if there.is_none() && !all.is_empty() {
+            return Err("None of the recorder's cameras is online".into());
+        }
+        let channel = there.map_or(self.cfg.channel, |c| c.channel);
+        Ok((self.picture(channel, false).await?, channel, all))
+    }
+
     /// For "Test connection".
     pub async fn test(&self) -> Result<String, String> {
-        let p = self.picture(false).await?;
-        let a = self.about().await.unwrap_or_default();
-        let mut s = format!(
-            "The camera sends pictures ({} kB)",
-            p.data.len().div_ceil(1024)
-        );
+        let (p, channel, all) = self.first_picture().await?;
+        let size = p.data.len().div_ceil(1024);
+        if all.len() > 1 {
+            let names = all.iter().map(|c| match c.online {
+                true => c.name.clone(),
+                false => format!("{} (offline)", c.name),
+            });
+            let names: Vec<_> = names.collect();
+            return Ok(format!(
+                "The recorder sends pictures ({size} kB). Its cameras: {}",
+                names.join(", ")
+            ));
+        }
+        let a = self.about(channel).await.unwrap_or_default();
+        let mut s = format!("The camera sends pictures ({size} kB)");
         if p.live {
             s += ", as a stream";
         }
@@ -686,6 +796,7 @@ impl Parts {
     }
 }
 
+const CANT: &str = "The camera can't do that";
 const LOGIN_AGAIN: &str = "The camera wants a new login";
 
 /// The value of a Reolink answer, or what is wrong in words.
@@ -701,7 +812,7 @@ fn reolink_value(data: &[u8]) -> Result<Json, String> {
         -6 => LOGIN_AGAIN.into(),
         -7 | -27 => "The camera does not accept the user name and password".into(),
         -5 => "The camera has too many logins; try again in a while".into(),
-        -9 => "The camera can't do that".into(),
+        -9 => CANT.into(),
         code => format!("The camera refused: {detail} ({code})"),
     })
 }
@@ -888,9 +999,16 @@ mod tests {
                 .count();
             let j: Json = serde_json::from_str(&body).unwrap_or_default();
             let p = &j[0]["param"];
-            let mut say = q["cmd"].clone();
+            let Some(mut say) = q.get("cmd").cloned() else {
+                return bad(-1).into_response();
+            };
             if say == "PtzCtrl" {
-                say = format!("{} {}", p["op"].as_str().unwrap(), p["id"]);
+                say = format!(
+                    "{} {} on {}",
+                    p["op"].as_str().unwrap(),
+                    p["id"],
+                    p["channel"]
+                );
             }
             seen.lock().unwrap().push(say);
             if q["cmd"] == "Login" {
@@ -909,6 +1027,7 @@ mod tests {
                 "Snap" if q["channel"] == "1" => JPEG.into_response(),
                 "GetAbility" => good(r#"{"Ability":{"abilityChn":[{"ptzType":{"ver":0}},{"ptzType":{"ver":2}}]}}"#).into_response(),
                 "GetPtzPreset" => good(r#"{"PtzPreset":[{"enable":1,"id":3,"name":"Mast"},{"enable":0,"id":4,"name":"pos4"}]}"#).into_response(),
+                "GetChannelstatus" => good(r#"{"count":3,"status":[{"channel":0,"name":"Gate","online":0},{"channel":1,"name":"Mast","online":1},{"channel":2,"name":"","online":0}]}"#).into_response(),
                 "PtzCtrl" => good(r#"{"rspCode":200}"#).into_response(),
                 _ => bad(-9).into_response(),
             }
@@ -944,52 +1063,83 @@ mod tests {
     async fn pictures_and_streams() {
         let (url, _) = camera().await;
         let c = cam(format!("{url}/still"), "username: me\npassword: x\n");
-        let p = c.picture(false).await.unwrap();
+        let p = c.picture(0, false).await.unwrap();
         assert_eq!((&p.data[..], p.live), (JPEG, false));
         let c = cam(format!("{url}/still"), "");
-        assert!(c.picture(false).await.unwrap_err().contains("password"));
+        assert!(c.picture(0, false).await.unwrap_err().contains("password"));
         let c = cam(format!("{url}/stream"), "");
-        let p = c.picture(true).await.unwrap();
+        let p = c.picture(0, true).await.unwrap();
         assert_eq!((&p.data[..], p.live), (JPEG, true));
         let c = cam(format!("{url}/page"), "");
-        assert!(c.picture(false).await.unwrap_err().contains("web page"));
+        assert!(c.picture(0, false).await.unwrap_err().contains("web page"));
     }
 
     #[tokio::test]
     async fn a_reolink_recorder_with_a_camera_that_turns() {
         let (url, seen) = camera().await;
-        let c = cam(
-            url.clone(),
-            "make: reolink\nchannel: 1\nusername: a\npassword: wrong\n",
-        );
-        assert!(c.picture(false).await.unwrap_err().contains("password"));
+        let c = cam(url.clone(), "make: reolink\nusername: a\npassword: wrong\n");
+        assert!(c.picture(1, false).await.unwrap_err().contains("password"));
         seen.lock().unwrap().clear();
         let c = Arc::new(cam(
-            url,
-            "make: reolink\nchannel: 1\nusername: a\npassword: secret\n",
+            url.clone(),
+            "make: reolink\nusername: a\npassword: secret\n",
         ));
-        assert_eq!(&c.picture(false).await.unwrap().data[..], JPEG);
+        assert_eq!(&c.picture(1, false).await.unwrap().data[..], JPEG);
         assert_eq!(*seen.lock().unwrap(), ["Login", "Snap", "Login", "Snap"]);
-        let a = c.about().await.unwrap();
+        let a = c.about(1).await.unwrap();
         assert_eq!((a.moves.len(), a.steps), (6, false));
         assert_eq!(a.presets, ["Mast"]);
+        let all = c.cameras().await.unwrap();
+        let said: Vec<_> = all
+            .iter()
+            .map(|c| (c.channel, &*c.name, c.online))
+            .collect();
+        assert_eq!(said, [(0, "Gate", false), (1, "Mast", true)]);
+        let said = c.test().await.unwrap();
+        assert!(
+            said.ends_with("Its cameras: Gate (offline), Mast"),
+            "{said}"
+        );
         seen.lock().unwrap().clear();
         let (go, asks) = unbounded_channel();
         tokio::spawn(steer(c, asks));
-        let ask = |s: Steer| {
+        let ask_on = |ch: u8, s: Steer| {
             let (tx, rx) = oneshot::channel();
-            let _ = go.send((s, tx));
+            let _ = go.send((ch, s, tx));
             async { rx.await.unwrap() }
         };
+        let ask = |s: Steer| ask_on(1, s);
         for _ in 0..3 {
             ask(Steer::Move("left".into())).await.unwrap();
         }
         // Nobody holds it any more: it stops by itself.
         tokio::time::sleep(MOVE + Duration::from_millis(300)).await;
-        assert_eq!(*seen.lock().unwrap(), ["Left null", "Stop null"]);
+        assert_eq!(*seen.lock().unwrap(), ["Left null on 1", "Stop null on 1"]);
+        // Two cameras of one recorder don't stop each other.
+        seen.lock().unwrap().clear();
+        ask(Steer::Move("left".into())).await.unwrap();
+        ask_on(0, Steer::Move("up".into())).await.unwrap();
+        ask(Steer::Move("stop".into())).await.unwrap();
+        tokio::time::sleep(MOVE + Duration::from_millis(300)).await;
+        let want = [
+            "Left null on 1",
+            "Up null on 0",
+            "Stop null on 1",
+            "Stop null on 0",
+        ];
+        assert_eq!(*seen.lock().unwrap(), want);
         ask(Steer::Go("Mast".into())).await.unwrap();
         assert!(ask(Steer::Go("pos4".into())).await.is_err());
         assert!(ask(Steer::Move("explode".into())).await.is_err());
-        assert_eq!(seen.lock().unwrap().last().unwrap(), "ToPos 3");
+        assert_eq!(seen.lock().unwrap().last().unwrap(), "ToPos 3 on 1");
+        // Recorders send http on to https; the login must not get lost.
+        seen.lock().unwrap().clear();
+        let to = axum::response::Redirect::to(&url);
+        let door = axum::Router::new().fallback(move || async { to });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, door).await });
+        let c = cam(at, "make: reolink\nusername: a\npassword: secret\n");
+        assert_eq!(&c.picture(1, false).await.unwrap().data[..], JPEG);
     }
 }

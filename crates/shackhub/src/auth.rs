@@ -183,6 +183,10 @@ pub fn needed_role(method: &Method, path: &str) -> Role {
     };
     let read = *method == Method::GET || *method == Method::HEAD;
     let first = rest.split('/').next().unwrap_or("");
+    // All cameras of a recorder, also those that no panel shows.
+    if first == "camera" && rest.ends_with("/cameras") {
+        return Role::Admin;
+    }
     match (read, first) {
         (
             true,

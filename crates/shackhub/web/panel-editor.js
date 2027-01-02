@@ -47,6 +47,8 @@ const panelEditor = (() => {
     return Object.keys(p.endpoints || {}).filter((n) => kinds.includes(p.endpoints[n].kind) && !off.has(n));
   }
   const radios = () => endpointsOf(...RADIO_KINDS);
+  /** What recorders said about their cameras, for a minute. */
+  const camerasOf = {};
   // The selector that switches radios: of the profile, or one the panel brings.
   function radioSelector() {
     const all = { ...(app.profile?.selectors || {}), ...(doc.selectors || {}) };
@@ -175,7 +177,7 @@ const panelEditor = (() => {
     if (endpointsOf("dx_cluster").some((d) => app.profile.endpoints[d].send_spots)) ready.push(["Send spot", { type: "send_spot", size: [4, 4], label: "Send spot" }, null, { key: `${R}.rx1.vfo.a.freq` }]);
     ready.push(["World map", { type: "world_map", size: [12, 6], label: "World" }, null, null]);
     const cams = endpointsOf("camera");
-    for (const n of cams) ready.push([cams.length > 1 ? `Camera ${n}` : "Camera", { type: "camera", size: [6, 4], label: n, camera: n }, null, null]);
+    if (cams.length) ready.push(["Camera", { type: "camera", size: [6, 4], label: cams[0], camera: cams[0] }, null, null]);
     const rotators = endpointsOf("rotctld");
     for (const r of rotators) {
       const more = rotators.length > 1 ? ` ${r}` : "", K = `radio.${r}.rot`;
@@ -887,11 +889,46 @@ const panelEditor = (() => {
     }
 
     if (c.type === "camera") {
-      const pick = el("select");
-      for (const n of new Set([c.camera, ...endpointsOf("camera")].filter(Boolean))) pick.append(new Option(n, n));
-      pick.value = c.camera || "";
-      pick.addEventListener("change", () => edit("camera", () => { c.camera = pick.value; }));
-      s.append(field("Camera", pick, "Cameras are added under Devices"));
+      // One list with every camera, also those behind a recorder.
+      const pick = el("select"), usual = "Cameras and recorders are added under Devices", hint = el("small", "muted", usual), mine = app.profile.endpoints;
+      const devices = [...new Set([c.camera, ...endpointsOf("camera")].filter(Boolean))], found = {}, names = {};
+      const at = (n, ch) => JSON.stringify([n, ch ?? mine[n]?.channel ?? 0]), nameOf = (n, x) => (x ? x.name : n);
+      const fill = () => {
+        pick.replaceChildren();
+        for (const n of devices) {
+          const all = found[n] ?? [], several = all.length > 1;
+          const add = (v, name, more = "") => { names[v] = name; pick.append(new Option(name + more, v)); };
+          const into = (n2) => (several && devices.length > 1 ? ` (${n2})` : "");
+          if (!several) add(at(n), n);
+          else for (const x of all) add(at(n, x.channel), nameOf(n, x), into(n) + (x.online ? "" : ", offline"));
+          const now = at(n, c.channel);
+          if (n === c.camera && !(now in names)) add(now, several || c.channel != null ? `${n}, channel ${JSON.parse(now)[1]}` : n);
+        }
+        pick.value = at(c.camera, c.channel);
+      };
+      fill();
+      pick.addEventListener("change", () => {
+        const [n, ch] = JSON.parse(pick.value), old = names[at(c.camera, c.channel)];
+        edit("camera", () => {
+          // The name of the camera, unless there is a label of one's own.
+          if (!c.label || c.label === old || devices.includes(c.label)) c.label = names[pick.value];
+          c.camera = n;
+          setOr(c, "channel", (found[n] ?? []).length > 1 ? ch : undefined);
+        });
+        sheet();
+      });
+      const ask = devices.filter((n) => mine[n]?.make === "reolink"), why = [];
+      if (ask.length) hint.textContent = "Reading the list of cameras…";
+      Promise.all(ask.map(async (n) => {
+        const k = (camerasOf[n] ??= { at: 0 });
+        if (Date.now() - k.at > 60000) Object.assign(k, { at: Date.now(), list: api("GET", `/api/camera/${encodeURIComponent(n)}/cameras`).catch(() => null) });
+        const a = await k.list;
+        if (Array.isArray(a?.data)) found[n] = a.data;
+        else { k.at = 0; why.push(`${n}: ${a?.data?.message || "no answer"}`); }
+      })).then(() => { if (!pick.isConnected) return; fill(); hint.textContent = why.length ? `No list of cameras from ${why.join("; ")}` : usual; });
+      const l = field("Camera", pick);
+      l.append(hint);
+      s.append(l);
     }
     if (["audio", "microphone", "recorder"].includes(c.type)) {
       const pick = el("select");
