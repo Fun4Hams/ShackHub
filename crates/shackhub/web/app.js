@@ -1370,7 +1370,7 @@ function endpointSummary(c, name) {
     case "kenwood": return [label, c.address || (c.serial ? `${c.serial.port} @ ${c.serial.baud} baud` : "")];
     case "icom": return [label, (c.address || (c.serial ? `${c.serial.port} @ ${c.serial.baud} baud` : "")) + `, CI-V ${c.civ_address || "94"}`];
     case "mqtt": return [label, c.url];
-    case "camera": return [c.make === "reolink" ? "Reolink camera" : "Webcam", String(c.url ?? "").replace(/\?.*$/, "").replace(/\/\/[^/@]*@/, "//") + (c.make === "reolink" ? `, channel ${c.channel || 0}` : "")];
+    case "camera": return [c.make === "reolink" ? "Reolink camera or recorder" : "Webcam", String(c.url ?? "").replace(/\?.*$/, "").replace(/\/\/[^/@]*@/, "//")];
     case "http": return [label, c.base_url];
     case "rigctld_server": {
       const who = name ? app.state.get(`radio.${name}.client_list`) : "";
@@ -1617,8 +1617,6 @@ function openRadioForm(name, cfg) {
         <select name="cam_make">${opts([["reolink", "Reolink, camera or recorder (NVR)"], ["other", "Other"]], c.kind === "camera" && c.make !== "reolink" ? "other" : "reolink")}</select></label>
       <label data-t="camera">Address
         <input name="cam_url" value="${esc(c.kind === "camera" ? c.url : "http://")}" placeholder="http://192.168.1.60" spellcheck="false"></label>
-      <label data-t="camera" class="cam-reolink">Channel (camera: 0; recorder: “Test connection” lists them)
-        <input name="cam_channel" type="number" min="0" max="63" value="${esc(c.channel || 0)}"></label>
       <label data-t="camera">User name <input name="cam_user" autocomplete="off" value="${esc(c.kind === "camera" ? c.username || "" : "")}"></label>
       <label data-t="camera">Password <input name="cam_password" type="password" autocomplete="new-password" value="${esc(c.kind === "camera" ? c.password || "" : "")}"></label>
       <label data-t="camera" class="cam-other">Addresses that turn it (optional), one per line: <code>left = http://…</code>
@@ -1626,7 +1624,7 @@ function openRadioForm(name, cfg) {
       <label data-t="camera" class="cam-other">Stored positions (optional), one per line: <code>name = http://…</code>
         <textarea name="cam_presets" rows="2" spellcheck="false" placeholder="Mast = http://…">${esc(c.kind === "camera" ? Object.entries(c.presets || {}).map(([k, v]) => `${k} = ${v}`).join("\n") : "")}</textarea></label>
       <label data-t="camera" class="check cam-other"><input type="checkbox" name="cam_insecure" ${c.kind === "camera" && c.insecure ? "checked" : ""}> Accept a self-signed certificate</label>
-      <p class="note cam-reolink" data-t="camera">Only the address, such as <code>http://192.168.1.60</code>. HTTP or HTTPS must be switched on in the camera's or recorder's port settings (Reolink app or client). Turning it may need an account with administrator rights there. Battery cameras and some small models, such as the E1, have no such address.</p>
+      <p class="note cam-reolink" data-t="camera">Only the address, such as <code>http://192.168.1.60</code>. Add a recorder (NVR) once: you choose among its cameras on the panel, in the settings of the <b>Camera</b> control. HTTP or HTTPS must be switched on in the camera's or recorder's port settings (Reolink app or client). Turning it may need an account with administrator rights there. Battery cameras and some small models, such as the E1, have no such address.</p>
       <p class="note cam-other" data-t="camera">The address of a JPEG picture or an MJPEG stream, from the camera's manual. Try it in the browser first: it must show the picture alone. RTSP (<code>rtsp://…</code>) doesn't work in browsers. For the moves there are left, right, up, down, zoom_in, zoom_out and stop; without stop each press is one step.</p>
       <label data-t="mqtt">Broker URL
         <input name="murl" value="${esc(c.kind === "mqtt" ? c.url : "mqtt://127.0.0.1:1883")}"></label>
@@ -1940,7 +1938,7 @@ function endpointFromForm(f) {
         const all = Object.fromEntries(val(n).split("\n").map((l) => l.match(/^\s*([^=]+?)\s*=\s*(\S+)\s*$/)).filter(Boolean).map(([, k, v]) => [k, v]));
         return own && Object.keys(all).length ? all : undefined;
       };
-      Object.assign(c, { url: val("cam_url"), make: own ? undefined : "reolink", channel: own ? undefined : Number(val("cam_channel")) || undefined,
+      Object.assign(c, { url: val("cam_url"), make: own ? undefined : "reolink", channel: own ? undefined : c.channel,
         username: val("cam_user") || undefined, password: f.cam_password.value || undefined, insecure: (own && f.cam_insecure.checked) || undefined, ptz: list("cam_ptz"), presets: list("cam_presets") });
       break;
     }

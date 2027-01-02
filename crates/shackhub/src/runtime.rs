@@ -137,7 +137,8 @@ pub enum EndpointCmd {
     /// For a Wavelog endpoint, from a page's QSO form.
     Wavelog(crate::wavelog_client::Ask),
     /// For a webcam, from a page.
-    Camera(crate::camera_client::Ask),
+    /// With the channel on a recorder.
+    Camera(Option<u8>, crate::camera_client::Ask),
     /// For a DX cluster, from a page.
     Spot(crate::dxcluster_client::Ask),
 }
@@ -1271,10 +1272,31 @@ fn handle_api(ctx: &mut Ctx, req: crate::api::ApiRequest, now: f64) -> Vec<Effec
             }
             Vec::new()
         }
-        ApiRequest::Camera { endpoint, ask } => {
-            // As above.
+        ApiRequest::Camera {
+            endpoint,
+            channel,
+            any,
+            ask,
+        } => {
+            // As above, and a recorder can have cameras that are not for
+            // everybody.
+            let p = ctx.engine.profile();
+            let usual = match p.endpoints.get(&endpoint) {
+                Some(Endpoint::Camera(c)) => c.channel,
+                _ => 0,
+            };
+            let shown = p.surfaces.values().any(|s| match s {
+                Surface::Web { controls, .. } => controls.values().any(|c| {
+                    c.camera.as_ref() == Some(&endpoint)
+                        && c.channel.unwrap_or(usual) == channel.unwrap_or(usual)
+                }),
+                _ => false,
+            });
+            if !any && !shown {
+                return Vec::new();
+            }
             if let Some(tx) = ctx.gen.as_ref().and_then(|g| g.endpoints.get(&endpoint)) {
-                let _ = tx.send(EndpointCmd::Camera(ask));
+                let _ = tx.send(EndpointCmd::Camera(channel, ask));
             }
             Vec::new()
         }

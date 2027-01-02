@@ -687,6 +687,9 @@ pub struct PanelControl {
     /// Camera: the endpoint it shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<String>,
+    /// Camera: which one of a recorder, from 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
 }
 
 /// `{ name: CQ, text: "CQ CQ DE {mycall} {mycall} K" }`. `{call}` and `{rst}`
@@ -1213,7 +1216,7 @@ pub struct Camera {
     pub url: String,
     #[serde(default, skip_serializing_if = "CameraMake::is_other")]
     pub make: CameraMake,
-    /// Reolink recorders: which camera, from 0.
+    /// Reolink recorders: the camera for controls that name no `channel`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub channel: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2102,6 +2105,9 @@ impl Profile {
                     errors.push(format!(
                         "{label}: a camera, and only that, needs `camera`, the endpoint to show"
                     ));
+                }
+                if p.channel.is_some() && p.camera.is_none() {
+                    errors.push(format!("{label}: only a camera has a `channel`"));
                 }
                 if !p.names.is_empty() && p.names.len() != p.choices.len() {
                     errors.push(format!("{label}: `names` needs one name for each choice"));

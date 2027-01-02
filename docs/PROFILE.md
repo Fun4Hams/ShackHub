@@ -200,11 +200,11 @@ More in the [README](../README.md#wavelog).
 
 ```yaml
 endpoints:
-  mast:
+  nvr:
     kind: camera
     make: reolink                            # a Reolink camera or recorder (NVR)
     url: "http://192.168.1.60"               # its address only
-    channel: 0                               # NVR: which camera, from 0
+    channel: 0                               # NVR: the camera for controls without a channel
     username: shack
     password: "secret"
   roof:
@@ -223,7 +223,8 @@ endpoints:
 
 `ptz` knows `left`, `right`, `up`, `down`, `zoom_in`, `zoom_out` and `stop`. A Reolink
 camera needs neither `ptz` nor `presets`: ShackHub asks it. A `camera` control on a
-panel shows it: `{ type: camera, camera: mast }`.
+panel shows it: `{ type: camera, camera: roof }`, or one camera of a recorder, counted
+from 0: `{ type: camera, camera: nvr, channel: 3 }`.
 
 More in the [README](../README.md#webcams).
 

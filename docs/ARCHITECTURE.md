@@ -463,7 +463,8 @@ A `camera` control shows a `camera` endpoint and needs no mapping. `camera_clien
 Reolink's `cmd=Snap`) only while a page asks for them, so that the browser never gets the address or login of the camera:
 `GET /api/camera/{endpoint}/picture?large=true` is the picture, `GET /api/camera/{endpoint}` says whether it turns and its
 positions, `POST` there `{ "move": "left" }`, `{ "move": "stop" }` or `{ "go": "Beam" }` (operators and admins).
-A page repeats `move` while the button is held; 1.5 s without it stops the camera.
+All of them take `?channel=` for a recorder, whose cameras share one login, and give anyone but admins only the cameras that are on a panel;
+`…/cameras` lists them for the editor. A page repeats `move` while the button is held; 1.5 s without it stops the camera.
 
 A `cw_keyer` control sends CW text through the state: `radio.x.cw.send` takes the text,
 `radio.x.tx.cw` is on while it is sent and stops it when set to off. `cw_keyer.rs` cleans the

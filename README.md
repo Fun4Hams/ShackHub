@@ -1368,7 +1368,8 @@ See on a panel where the antenna on the mast or roof points. Add the camera unde
 Camera**, and then **Camera** to a panel, for example beside the rotator.
 
 - **Reolink**: enter the address of the camera, such as `http://192.168.1.60`, with user name and password. For a
-  recorder (NVR) enter its address and the channel: **Test connection** lists its cameras, the first is 0. HTTP or HTTPS must be switched on in the port
+  recorder (NVR) enter its address, once for all its cameras. Then click the **Camera** control in the panel editor and choose
+  in the list **Camera**, which shows all cameras of the recorder by name. HTTP or HTTPS must be switched on in the port
   settings of the camera or recorder. Battery cameras and some small models have no such address. If the camera can turn,
   the control gets buttons for direction and zoom and its stored positions: store one for each antenna in the Reolink app.
 - **Other cameras**: enter the address of a JPEG picture or an MJPEG stream. It is in the manual of the camera, often called
@@ -1381,7 +1382,7 @@ the connection breaks. If no new picture arrives, the old one turns dark and sho
 
 ShackHub fetches the pictures itself and only while somebody looks. So the browser doesn't get the camera's
 address or password, and it also works from outside through your [reverse proxy](#remote-access-and-https). Use an account of its own in the
-camera. [Viewers](#accounts) see the picture but can't turn the camera; listeners see no cameras.
+camera. [Viewers](#accounts) see the cameras that are on a panel but can't turn them, other cameras of a recorder are for admins only; listeners see no cameras.
 
 ### Transmit audio
 
