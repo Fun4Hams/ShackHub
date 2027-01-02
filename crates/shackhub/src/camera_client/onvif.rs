@@ -28,9 +28,11 @@ pub struct View {
 #[derive(Debug, Clone, PartialEq)]
 struct One {
     name: String,
+    /// The token of its video source configuration.
+    source: String,
     small: String,
     large: String,
-    /// The profile that turns it.
+    /// The profile that turns it, if the device says so.
     ptz: Option<String>,
     turns: bool,
     zooms: bool,
@@ -106,7 +108,8 @@ impl Cam {
         let media = self.here(&media.ok_or_else(none)?)?;
         let ptz = ptz.and_then(|p| self.here(&p).ok());
         let all = self.onvif_ask(&media, Some(clock), MEDIA, "GetProfiles", "");
-        let cameras = cameras(&all.await?);
+        let mut cameras = cameras(&all.await?);
+        self.onvif_names(&media, clock, &mut cameras).await;
         if cameras.is_empty() {
             return Err("The ONVIF device has no camera".into());
         }
@@ -118,6 +121,26 @@ impl Cam {
         };
         *kept = Some(v.clone());
         Ok(v)
+    }
+
+    /// Recorders often have only technical names, but the name of a camera is
+    /// written into its picture.
+    async fn onvif_names(&self, media: &Url, clock: i64, all: &mut [One]) {
+        let ask = all.iter().map(|c| {
+            let token = escape(&c.source);
+            let args = format!("<ConfigurationToken>{token}</ConfigurationToken>");
+            async move {
+                let r = self.onvif_ask(media, Some(clock), MEDIA, "GetOSDs", &args);
+                r.await.ok().and_then(|t| osd_name(&t))
+            }
+        });
+        let found = futures_util::future::join_all(ask).await;
+        for (i, name) in found.iter().enumerate() {
+            let only = found.iter().filter(|n| *n == name).count() == 1;
+            if let (Some(name), true) = (name, only) {
+                all[i].name.clone_from(name);
+            }
+        }
     }
 
     async fn one(&self, channel: u8) -> Result<(View, One), String> {
@@ -158,16 +181,24 @@ impl Cam {
                 Ok::<_, String>(self.here(&uri)?.to_string())
             }
         };
-        if let Ok(u) = ask("GetSnapshotUri", "").await {
-            let way = Way::Snapshot(u);
-            if let Ok(p) = self.by(&way, which).await {
-                self.ways.lock().await.insert(which, way);
-                return Ok(p);
+        let why = match ask("GetSnapshotUri", "").await {
+            Err(e) => e,
+            Ok(u) => {
+                let way = Way::Snapshot(u);
+                match self.by(&way, which).await {
+                    Err(e) => e,
+                    Ok(p) => {
+                        self.ways.lock().await.insert(which, way);
+                        return Ok(p);
+                    }
+                }
             }
-        }
+        };
         let tcp = "<StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></StreamSetup>";
         let way = Way::Rtsp(ask("GetStreamUri", tcp).await?);
-        let p = self.by(&way, which).await?;
+        let p = self.by(&way, which).await;
+        let p = p.map_err(|e| format!("{e}. It gives no still picture either: {why}"))?;
+        let _ = self.no_still.set(why);
         self.ways.lock().await.insert(which, way);
         Ok(p)
     }
@@ -189,16 +220,19 @@ impl Cam {
 
     pub(super) async fn onvif_able(&self, channel: u8) -> Result<Able, String> {
         let (v, one) = self.one(channel).await?;
-        let (Some(at), Some(profile)) = (&v.ptz, &one.ptz) else {
+        let Some(at) = &v.ptz else {
             return Ok(Able::default());
         };
+        let profile = one.ptz.as_ref().unwrap_or(&one.small);
         let args = format!("<ProfileToken>{}</ProfileToken>", escape(profile));
         let all = self.onvif_ask(at, Some(v.clock), PTZ, "GetPresets", &args);
         // Not every one of them has positions.
         let ids = all.await.map(|t| presets(&t)).unwrap_or_default();
+        // Some leave out that it turns, but have its positions.
+        let silent = one.ptz.is_none() && !ids.is_empty();
         let can = |m: &&&str| match m.starts_with("zoom") {
-            true => one.zooms,
-            false => one.turns,
+            true => one.zooms || silent,
+            false => one.turns || silent,
         };
         let about = About {
             moves: MOVES.iter().filter(can).map(|m| m.to_string()).collect(),
@@ -210,9 +244,8 @@ impl Cam {
 
     async fn onvif_order(&self, channel: u8, name: &str, args: &str) -> Result<(), String> {
         let (v, one) = self.one(channel).await?;
-        let (Some(at), Some(profile)) = (&v.ptz, &one.ptz) else {
-            return Err(CANT.into());
-        };
+        let at = v.ptz.as_ref().ok_or(CANT)?;
+        let profile = one.ptz.as_ref().unwrap_or(&one.small);
         let args = format!("<ProfileToken>{}</ProfileToken>{args}", escape(profile));
         let r = self.onvif_ask(at, Some(v.clock), PTZ, name, &args).await;
         r.map(|_| ())
@@ -384,6 +417,10 @@ fn cameras(xml: &str) -> Vec<One> {
             name: inside(p, &["VideoSourceConfiguration", "Name"])
                 .unwrap_or("")
                 .into(),
+            source: child(p, "VideoSourceConfiguration")
+                .and_then(|n| n.attribute("token"))
+                .unwrap_or("")
+                .into(),
             small: token.into(),
             large: token.into(),
             ptz: ptz.map(|_| token.into()),
@@ -414,6 +451,18 @@ fn cameras(xml: &str) -> Vec<One> {
         }
     }
     all
+}
+
+/// The text in the picture that is not the date or the time.
+fn osd_name(xml: &str) -> Option<String> {
+    let d = Document::parse(xml).ok()?;
+    let plain = |n: Node| {
+        let kind = inside(n, &["Type"])?.to_string();
+        let text = inside(n, &["PlainText"])?.to_string();
+        (kind == "Plain").then_some(text)
+    };
+    let name = named(&d, "TextString").find_map(plain);
+    name.filter(|t| t.chars().count() <= 40)
 }
 
 /// Name → token.
@@ -469,6 +518,14 @@ mod tests {
             (Some("b"), true, false)
         );
         assert_eq!((&*all[1].small, &all[1].ptz), ("c", &None));
+        let osd = |kind: &str, text: &str| {
+            format!("<OSDs><TextString><Type>{kind}</Type>{text}</TextString></OSDs>")
+        };
+        let all = osd("DateAndTime", "") + &osd("Plain", "<PlainText>CAM-Tower</PlainText>");
+        assert_eq!(
+            osd_name(&format!("<r>{all}</r>")).as_deref(),
+            Some("CAM-Tower")
+        );
         let f = "<e><Fault><Code><Subcode><Value>ter:NotAuthorized</Value></Subcode></Code></Fault></e>";
         assert_eq!(refused(f, StatusCode::BAD_REQUEST), Err(WRONG_LOGIN.into()));
     }

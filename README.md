@@ -1376,10 +1376,11 @@ Camera**, and then **Camera** to a panel, for example beside the rotator.
   `http://192.168.1.60:8000`; the port is in the network settings of the camera, where ONVIF often must be switched on first. Some makes
   want a user of its own for ONVIF. As with Reolink, a recorder needs one entry for all its cameras, and turning and
   stored positions come from the camera. If it has no still pictures, ShackHub takes its video and needs FFmpeg for that (see below).
+  For a Reolink choose **Reolink** instead: over ONVIF, Reolink recorders can hide the names of the cameras and that they turn.
 - **Cameras by address**: if a camera has no ONVIF, enter the address of a JPEG picture or an MJPEG stream. It is in the manual of the camera, often called
   "snapshot" or "CGI". Basic and digest login both work. For turning, enter the addresses from the manual.
 - **Cameras with RTSP only**: enter the address, such as `rtsp://192.168.1.70:554/stream2`, as another camera. ShackHub needs the
-  program [FFmpeg](https://ffmpeg.org/download.html) for this, version 5 or newer, on the computer it runs on: `winget install ffmpeg` on Windows,
+  program [FFmpeg](https://ffmpeg.org/download.html) for this, version 5 or newer, on the computer it runs on: `winget install Gyan.FFmpeg` on Windows,
   `brew install ffmpeg` on a Mac, `sudo apt install ffmpeg` on a Raspberry Pi. Start ShackHub again afterwards. Converting the video takes
   processor time while somebody looks, so choose the camera's small stream, often called "sub" or "second stream".
   The first picture can take some seconds.

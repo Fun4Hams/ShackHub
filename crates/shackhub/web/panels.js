@@ -4827,8 +4827,8 @@ const panels = (() => {
         try {
           const r = await fetch(new URL(`.${path}/picture?large=${!!big}&${which}`, document.baseURI), { cache: "no-store" }), type = r.headers.get("content-type") ?? "";
           if (type.startsWith("image/")) {
-            const old = url;
-            url = URL.createObjectURL(await r.blob());
+            const old = url, blob = await r.blob();
+            url = URL.createObjectURL(blob);
             img.src = url;
             await img.decode().catch(() => {});
             if (old) URL.revokeObjectURL(old);
@@ -4836,6 +4836,8 @@ const panels = (() => {
             says.classList.add("hidden");
             seen = Date.now();
             if (r.headers.get("x-live") === "1") next = 120;
+            // Some cameras have only huge pictures: about 500 kB a second are enough beside others.
+            else if (!big) next = Math.max(next, Math.min(blob.size / 500, 5000));
           } else {
             const j = await r.json().catch(() => null);
             bad(app.me?.role === "listener" ? "Not for listeners" : j?.message || `No picture (${r.status})`);
