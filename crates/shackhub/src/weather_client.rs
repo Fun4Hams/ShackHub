@@ -17,6 +17,8 @@ use serde::Serialize;
 use serde_json::Value as Json;
 use shackhub_core::logger::locator_to_latlon;
 use shackhub_core::state::Value;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -24,6 +26,9 @@ pub const SERVER: &str = "https://api.brightsky.dev";
 const LOOK: Duration = Duration::from_secs(300);
 /// After a failure.
 const AGAIN: Duration = Duration::from_secs(60);
+/// Where the DWD has no warnings, that does not change soon.
+const ELSEWHERE: Duration = Duration::from_secs(3600);
+const NOT_THERE: &str = "the DWD has no warnings for this place. It covers Germany only";
 /// Warnings older than this are not fresh.
 const FRESH_S: i64 = 20 * 60;
 /// Wind measured longer ago is not shown as the present one.
@@ -32,6 +37,22 @@ const MEASURED_S: i64 = 2 * 3600;
 /// From this level on a warning of wind counts as a storm: level 1 is often
 /// only a fresh breeze.
 const STORM: u8 = 2;
+
+/// The last warnings of each place. A change of the profile starts the device
+/// anew, and if the internet fails just then, they must not vanish.
+#[derive(Debug, Clone, Default)]
+struct Kept {
+    place: String,
+    all: Vec<Warning>,
+    /// 0: never.
+    read: i64,
+}
+
+fn kept() -> std::sync::MutexGuard<'static, HashMap<String, Kept>> {
+    static KEPT: OnceLock<Mutex<HashMap<String, Kept>>> = OnceLock::new();
+    let k = KEPT.get_or_init(Default::default);
+    k.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Warning {
@@ -155,7 +176,9 @@ pub fn next_gust(j: &Json, now: i64) -> Option<(f64, i64)> {
 
 pub struct Place {
     server: String,
-    at: String,
+    /// The middle of the square, then points near its corners: at the coast
+    /// and the border the middle can be outside of Germany.
+    points: Vec<String>,
 }
 
 impl Place {
@@ -173,18 +196,40 @@ impl Place {
         let (lat, lon) = locator_to_latlon(&six).ok_or("The locator is not right")?;
         Ok(Place {
             server: server.unwrap_or(SERVER).trim_end_matches('/').into(),
-            at: format!("lat={lat:.2}&lon={lon:.2}"),
+            points: [(0, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)]
+                .map(|(n, e)| {
+                    let (lat, lon) = (lat + 0.016 * n as f64, lon + 0.033 * e as f64);
+                    format!("lat={lat:.2}&lon={lon:.2}")
+                })
+                .into(),
         })
     }
 
     async fn ask(&self, what: &str, more: &str, age: Duration) -> Result<Json, String> {
-        let t = get(&format!("{}/{what}?{}{more}", self.server, self.at), age).await?;
+        self.ask_at(&self.points[0], what, more, age).await
+    }
+
+    async fn ask_at(
+        &self,
+        at: &str,
+        what: &str,
+        more: &str,
+        age: Duration,
+    ) -> Result<Json, String> {
+        let t = get(&format!("{}/{what}?{at}{more}", self.server), age).await?;
         serde_json::from_str(&t).map_err(|_| "Bright Sky sends something else than data".into())
     }
 
     pub async fn warnings(&self) -> Result<(String, Vec<Warning>), String> {
-        let j = self.ask("alerts", "", AGAIN).await?;
-        warnings(&j).ok_or_else(|| "Bright Sky sends no warnings".into())
+        for at in &self.points {
+            match self.ask_at(at, "alerts", "", AGAIN).await {
+                // Not a municipality of Germany.
+                Err(e) if e.ends_with("404 Not Found") => continue,
+                Err(e) => return Err(e),
+                Ok(j) => return warnings(&j).ok_or("Bright Sky sends no warnings".into()),
+            }
+        }
+        Err(NOT_THERE.into())
     }
 }
 
@@ -201,12 +246,22 @@ fn report(rep: &Reporter, all: &[Warning], read: i64) {
         .collect();
     let worst = all.first();
     let text = |t: Option<i64>| Value::Text(t.map(iso).unwrap_or_default());
-    rep.state("known", Value::Bool(now - read < FRESH_S));
+    let known = now - read < FRESH_S;
+    // Without fresh data nothing may look like an all-clear: then empty.
+    let unless_unknown = |v: Value, warns: bool| match known || warns {
+        true => v,
+        false => Value::Text(String::new()),
+    };
+    rep.state("known", Value::Bool(known));
+    let level = worst.map_or(0, |w| w.level);
     rep.state(
         "warning.level",
-        Value::Number(worst.map_or(0.0, |w| w.level.into())),
+        unless_unknown(Value::Number(level.into()), level > 0),
     );
-    let any = |f: fn(&Warning) -> bool| Value::Bool(all.iter().any(|w| f(w)));
+    let any = |f: fn(&Warning) -> bool| {
+        let warns = all.iter().any(|w| f(w));
+        unless_unknown(Value::Bool(warns), warns)
+    };
     rep.state("warning.thunderstorm", any(|w| w.thunderstorm));
     rep.state("warning.storm", any(|w| w.storm));
     rep.state(
@@ -235,8 +290,21 @@ pub async fn run(
             return;
         }
     };
-    let (mut all, mut read, mut last) = (Vec::new(), 0, None);
-    rep.state("known", Value::Bool(false));
+    let here = place.server.clone() + &place.points[0];
+    let about = |k: &Kept| {
+        rep.state("place", Value::Text(k.place.clone()));
+        rep.state(
+            "read",
+            match k.read {
+                0 => Value::Text(String::new()),
+                t => Value::Number(t as f64),
+            },
+        );
+    };
+    let mut now_known = kept().get(&here).cloned().unwrap_or_default();
+    about(&now_known);
+    report(&rep, &now_known.all, now_known.read);
+    let mut last = None;
     let mut due = tokio::time::Instant::now();
     let mut tick = tokio::time::interval(Duration::from_secs(20));
     loop {
@@ -250,12 +318,20 @@ pub async fn run(
         if tokio::time::Instant::now() >= due {
             let r = place.warnings().await;
             let problem = r.as_ref().err().cloned();
-            due = tokio::time::Instant::now() + if r.is_ok() { LOOK } else { AGAIN };
-            if let Ok((here, w)) = r {
-                all = w;
-                read = now();
-                rep.state("place", Value::Text(here));
-                rep.state("read", Value::Number(read as f64));
+            due = tokio::time::Instant::now()
+                + match &r {
+                    Ok(_) => LOOK,
+                    Err(e) if e == NOT_THERE => ELSEWHERE,
+                    Err(_) => AGAIN,
+                };
+            if let Ok((place, all)) = r {
+                now_known = Kept {
+                    place,
+                    all,
+                    read: now(),
+                };
+                about(&now_known);
+                kept().insert(here.clone(), now_known.clone());
             }
             if last.as_ref() != Some(&problem) {
                 match &problem {
@@ -286,7 +362,7 @@ pub async fn run(
                 Value::Text(next.map(|n| iso(n.1)).unwrap_or_default()),
             );
         }
-        report(&rep, &all, read);
+        report(&rep, &now_known.all, now_known.read);
     }
 }
 
@@ -370,8 +446,10 @@ mod tests {
 
     #[test]
     fn a_place_needs_six_characters() {
-        let at = |g| Place::new(None, g).map(|p| p.at);
+        let at = |g| Place::new(None, g).map(|p| p.points[0].clone());
         assert_eq!(at(Some("JO62qm33")).unwrap(), "lat=52.52&lon=13.38");
+        let sea = Place::new(None, Some("JO34wd")).unwrap().points;
+        assert_eq!(sea[..2], ["lat=54.15&lon=7.88", "lat=54.16&lon=7.91"]);
         for bad in [None, Some(""), Some("JO62"), Some("ZZ99zz")] {
             assert!(at(bad).is_err(), "{bad:?}");
         }

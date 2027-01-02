@@ -4893,7 +4893,7 @@ const panels = (() => {
       tiles.replaceChildren(
         tile("Gusts", km("gust"), from, num("gust") >= 65 ? "bad" : num("gust") >= 50 ? "warn" : ""),
         tile("Wind", dir === null ? km("wind") : `${km("wind")} ${["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(dir / 45) % 8]}`, from),
-        tile("Next 24 h", num("gust_next") === null ? "–" : `${km("gust_next")}${when ? `, ${clockOf(when)}` : ""}`, "The strongest gust that is expected", num("gust_next") >= 65 ? "bad" : num("gust_next") >= 50 ? "warn" : ""),
+        tile(when ? `Gusts at ${clockOf(when)}` : "Next 24 h", km("gust_next"), "The strongest gust that is expected within 24 hours", num("gust_next") >= 65 ? "bad" : num("gust_next") >= 50 ? "warn" : ""),
         tile("Temperature", num("temperature") === null ? "–" : `${num("temperature").toFixed(1)} °C`, from));
       const read = num("read"), known = get("known") === true, all = known || read ? warningsOf(n) : [];
       // Without fresh data nobody may feel safe.

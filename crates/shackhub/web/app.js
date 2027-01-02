@@ -2228,7 +2228,7 @@ function warningsOf(name) {
   return all.filter((w) => !w.until || w.until * 1000 > Date.now());
 }
 function spanOf(w) {
-  const day = (t) => { const d = new Date(t * 1000); return (d.toDateString() === new Date().toDateString() ? "" : d.toLocaleDateString([], { weekday: "short" }) + " ") + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }); };
+  const day = (t) => { const d = new Date(t * 1000); return (d.toDateString() === new Date().toDateString() ? "" : d.toLocaleDateString("en", { weekday: "short" }) + " ") + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }); };
   const from = w.from * 1000 > Date.now() ? `from ${day(w.from)}` : "now";
   return w.until ? `${from} until ${day(w.until)}` : from;
 }

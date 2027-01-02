@@ -1370,7 +1370,7 @@ outline is from Natural Earth. [Listeners](#accounts) see no logged stations, no
 
 ShackHub can warn you of thunderstorms and storms, so that you can bring mast and rotator into a safe position in time. Add
 **Weather warnings and wind** under **Devices → Add radio or service**. Your locator under **Settings → Your station** needs six
-characters for this. It works in Germany.
+characters for this. It works in Germany; at the coast and the border a part of your locator's square has to be in Germany.
 
 - **On every page** a bar appears as soon as the Deutscher Wetterdienst (DWD) warns of a thunderstorm or of a storm (from level 2
   of 4), also hours ahead. **Park rotator** sends the park command to your rotator: watch it until it is there. **Hide** takes the

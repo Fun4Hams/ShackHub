@@ -395,7 +395,7 @@ The keys begin with `weather.<name>.` and are read only.
 
 | Key | Meaning |
 |---|---|
-| `known` | `true` while the warnings are fresh. `false` is no all-clear |
+| `known` | `true` while the warnings are fresh. `false` is no all-clear: the next three are then empty, unless a warning read before is still in force |
 | `warning.level` | the highest level of the DWD's warnings that are in force or announced: 0 none, 1 minor, 2 moderate, 3 severe, 4 extreme |
 | `warning.thunderstorm`, `warning.storm` | `true` if one of them is for a thunderstorm, or for wind from level 2 on |
 | `warning.event`, `warning.from`, `warning.until` | the worst one, times in UTC |

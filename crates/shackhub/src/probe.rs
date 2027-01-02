@@ -101,7 +101,7 @@ async fn run(ep: &Endpoint) -> Result<ProbeResult, String> {
             let place = crate::weather_client::Place::new(server.as_deref(), grid.as_deref())?;
             let (here, all) = place.warnings().await?;
             let place = match here.as_str() {
-                "" => "The DWD has no warning area there. It covers Germany only".to_string(),
+                "" => "The DWD answers, but names no place. Is the locator in Germany?".to_string(),
                 h => format!("The DWD's warnings for {h}: {} now", all.len()),
             };
             Ok(ok(place, None))
