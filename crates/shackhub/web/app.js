@@ -1617,7 +1617,7 @@ function openRadioForm(name, cfg) {
         <select name="cam_make">${opts([["reolink", "Reolink, camera or recorder (NVR)"], ["other", "Other"]], c.kind === "camera" && c.make !== "reolink" ? "other" : "reolink")}</select></label>
       <label data-t="camera">Address
         <input name="cam_url" value="${esc(c.kind === "camera" ? c.url : "http://")}" placeholder="http://192.168.1.60" spellcheck="false"></label>
-      <label data-t="camera" class="cam-reolink">Channel (0 for a camera; on a recorder the first is 0)
+      <label data-t="camera" class="cam-reolink">Channel (camera: 0; recorder: “Test connection” lists them)
         <input name="cam_channel" type="number" min="0" max="63" value="${esc(c.channel || 0)}"></label>
       <label data-t="camera">User name <input name="cam_user" autocomplete="off" value="${esc(c.kind === "camera" ? c.username || "" : "")}"></label>
       <label data-t="camera">Password <input name="cam_password" type="password" autocomplete="new-password" value="${esc(c.kind === "camera" ? c.password || "" : "")}"></label>

@@ -1368,7 +1368,7 @@ See on a panel where the antenna on the mast or roof points. Add the camera unde
 Camera**, and then **Camera** to a panel, for example beside the rotator.
 
 - **Reolink**: enter the address of the camera, such as `http://192.168.1.60`, with user name and password. For a
-  recorder (NVR) enter its address and the channel; the first camera is 0. HTTP or HTTPS must be switched on in the port
+  recorder (NVR) enter its address and the channel: **Test connection** lists its cameras, the first is 0. HTTP or HTTPS must be switched on in the port
   settings of the camera or recorder. Battery cameras and some small models have no such address. If the camera can turn,
   the control gets buttons for direction and zoom and its stored positions: store one for each antenna in the Reolink app.
 - **Other cameras**: enter the address of a JPEG picture or an MJPEG stream. It is in the manual of the camera, often called

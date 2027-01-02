@@ -531,9 +531,35 @@ impl Cam {
         self.get(url).await.map(|_| ())
     }
 
+    /// The cameras of a recorder, such as "0 = Gate, 1 = Mast (offline)".
+    /// A single camera has no such list.
+    async fn channels(&self) -> Option<String> {
+        if !self.reolink() {
+            return None;
+        }
+        let v = self.reolink_ask("GetChannelstatus", json!({})).await.ok()?;
+        let all = v["status"].as_array()?.iter().filter_map(|c| {
+            let (n, name) = (c["channel"].as_i64()?, c["name"].as_str().unwrap_or(""));
+            let on = c["online"].as_i64() == Some(1);
+            // A place without a camera.
+            (on || !name.is_empty())
+                .then(|| format!("{n} = {name}{}", if on { "" } else { " (offline)" }))
+        });
+        let all: Vec<_> = all.collect();
+        (!all.is_empty()).then(|| all.join(", "))
+    }
+
     /// For "Test connection".
     pub async fn test(&self) -> Result<String, String> {
-        let p = self.picture(false).await?;
+        let p = self.picture(false).await;
+        let logged_in = self.token.lock().await.is_some();
+        let list = if logged_in {
+            self.channels().await
+        } else {
+            None
+        };
+        let list = list.map_or(String::new(), |l| format!(". Channels: {l}"));
+        let p = p.map_err(|e| e + &list)?;
         let a = self.about().await.unwrap_or_default();
         let mut s = format!(
             "The camera sends pictures ({} kB)",
@@ -545,7 +571,7 @@ impl Cam {
         if a.moves.iter().any(|m| m == "left") {
             s += &format!(". It turns, with {} stored positions", a.presets.len());
         }
-        Ok(s)
+        Ok(s + &list)
     }
 }
 
@@ -909,6 +935,7 @@ mod tests {
                 "Snap" if q["channel"] == "1" => JPEG.into_response(),
                 "GetAbility" => good(r#"{"Ability":{"abilityChn":[{"ptzType":{"ver":0}},{"ptzType":{"ver":2}}]}}"#).into_response(),
                 "GetPtzPreset" => good(r#"{"PtzPreset":[{"enable":1,"id":3,"name":"Mast"},{"enable":0,"id":4,"name":"pos4"}]}"#).into_response(),
+                "GetChannelstatus" => good(r#"{"count":3,"status":[{"channel":0,"name":"Gate","online":0},{"channel":1,"name":"Mast","online":1},{"channel":2,"name":"","online":0}]}"#).into_response(),
                 "PtzCtrl" => good(r#"{"rspCode":200}"#).into_response(),
                 _ => bad(-9).into_response(),
             }
@@ -965,7 +992,7 @@ mod tests {
         assert!(c.picture(false).await.unwrap_err().contains("password"));
         seen.lock().unwrap().clear();
         let c = Arc::new(cam(
-            url,
+            url.clone(),
             "make: reolink\nchannel: 1\nusername: a\npassword: secret\n",
         ));
         assert_eq!(&c.picture(false).await.unwrap().data[..], JPEG);
@@ -973,6 +1000,17 @@ mod tests {
         let a = c.about().await.unwrap();
         assert_eq!((a.moves.len(), a.steps), (6, false));
         assert_eq!(a.presets, ["Mast"]);
+        let list = ". Channels: 0 = Gate (offline), 1 = Mast";
+        let said = c.test().await.unwrap();
+        assert!(
+            said.ends_with(&format!("1 stored positions{list}")),
+            "{said}"
+        );
+        // A wrong channel still shows the right ones.
+        seen.lock().unwrap().clear();
+        let wrong = "make: reolink\nusername: a\npassword: secret\n";
+        let wrong = cam(url, wrong).test().await.unwrap_err();
+        assert!(wrong.ends_with(list), "{wrong}");
         seen.lock().unwrap().clear();
         let (go, asks) = unbounded_channel();
         tokio::spawn(steer(c, asks));
