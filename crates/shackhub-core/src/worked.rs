@@ -22,6 +22,8 @@ pub struct Worked {
     /// UTC, such as `202612261750`.
     pub time: String,
     pub qsos: u32,
+    /// Every band and mode it was worked in.
+    pub on: Vec<(String, String)>,
 }
 
 /// What is known of the log of some station locations.
@@ -85,11 +87,17 @@ impl Log {
             _ => std::mem::take(&mut w.grid),
         };
         let qsos = w.qsos + 1;
+        let mut on = std::mem::take(&mut w.on);
+        let this = (q.band.clone(), q.mode.clone());
+        if !on.contains(&this) {
+            on.push(this);
+        }
         if q.time >= w.time {
             *w = q;
         }
         w.grid = grid;
         w.qsos = qsos;
+        w.on = on;
     }
 }
 
@@ -168,6 +176,8 @@ mod tests {
             (w.grid.as_str(), w.time.as_str()),
             ("JN58TD", "202601051200")
         );
+        let on: Vec<_> = w.on.iter().map(|(b, m)| (&**b, &**m)).collect();
+        assert_eq!(on, [("20m", "FT4"), ("15m", "SSB"), ("10m", "SSB")]);
         let k = &log.stations["K1NO1"];
         assert_eq!((k.band.as_str(), k.mode.as_str()), ("40m", "CW"));
         // Nothing new: Wavelog starts again at 0.
