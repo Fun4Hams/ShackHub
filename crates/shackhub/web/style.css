@@ -806,4 +806,4 @@ dialog.ft8-ask { position: fixed; inset: auto 16px 16px auto; margin: 0; z-index
 .pc-map.narrow .pc-map-foot button, .pc-map.narrow .pc-map-foot select { padding-top: 5px; padding-bottom: 5px; }
 .pc-map-none { position: absolute; inset: auto 0 12px; display: flex; justify-content: center; align-items: center; gap: 10px; }
 .pc-map-none button { padding: 4px 10px; font-size: 12px; }
-.pc-map-foot .hears::before { border-radius: 0; background: none; border: 2px solid var(--muted); transform: rotate(45deg) scale(.8); }
+.pc-map-foot .hears::before { border-radius: 0; background: none; width: 7px; height: 7px; border: 1.5px solid var(--muted); transform: rotate(45deg); }
