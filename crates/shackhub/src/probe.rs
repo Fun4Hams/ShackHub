@@ -93,6 +93,10 @@ async fn run(ep: &Endpoint) -> Result<ProbeResult, String> {
             ..
         } => http(base_url, username, password).await,
         Endpoint::AntennaSwitch(c) => antenna_switch(c).await,
+        Endpoint::Camera(c) => {
+            let cam = crate::camera_client::Cam::new(c.clone())?;
+            Ok(ok(cam.test().await?, None))
+        }
     }
 }
 

@@ -1958,6 +1958,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3216,6 +3226,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "shackhub"
 version = "1.4.0"
 dependencies = [
@@ -3230,6 +3251,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "image",
+ "md-5",
  "mfsk-core",
  "midir",
  "nusb",
@@ -3240,6 +3262,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "shackhub-core",
  "socket2",
  "tao",

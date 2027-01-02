@@ -174,6 +174,8 @@ const panelEditor = (() => {
     }
     if (endpointsOf("dx_cluster").some((d) => app.profile.endpoints[d].send_spots)) ready.push(["Send spot", { type: "send_spot", size: [4, 4], label: "Send spot" }, null, { key: `${R}.rx1.vfo.a.freq` }]);
     ready.push(["World map", { type: "world_map", size: [12, 6], label: "World" }, null, null]);
+    const cams = endpointsOf("camera");
+    for (const n of cams) ready.push([cams.length > 1 ? `Camera ${n}` : "Camera", { type: "camera", size: [6, 4], label: n, camera: n }, null, null]);
     const rotators = endpointsOf("rotctld");
     for (const r of rotators) {
       const more = rotators.length > 1 ? ` ${r}` : "", K = `radio.${r}.rot`;
@@ -884,6 +886,13 @@ const panelEditor = (() => {
       s.append(l);
     }
 
+    if (c.type === "camera") {
+      const pick = el("select");
+      for (const n of new Set([c.camera, ...endpointsOf("camera")].filter(Boolean))) pick.append(new Option(n, n));
+      pick.value = c.camera || "";
+      pick.addEventListener("change", () => edit("camera", () => { c.camera = pick.value; }));
+      s.append(field("Camera", pick, "Cameras are added under Devices"));
+    }
     if (["audio", "microphone", "recorder"].includes(c.type)) {
       const pick = el("select");
       for (const [v, t] of [["", "Automatic"], ["opus", "Opus, little data"], ["full", "Uncompressed"]]) {
@@ -1075,7 +1084,7 @@ const panelEditor = (() => {
     spectrum: "waterfall panorama dx cluster spots", band_map: "band plan", audio: "sound listen speaker receive", microphone: "mic transmit audio sound talk", recorder: "record play audio sound voice keyer announcement cq import export",
     memories: "memory channels stored", rotator: "rotor antenna compass azimuth beam direction favorites", antenna_switch: "matrix", analog_meter: "needle s-meter swr power",
     meter: "bar s-meter swr power", frequency: "vfo tune dial mhz", selector: "choice list", knob: "dial encoder", fader: "slider", led: "light lamp", display: "text",
-    cw_keyer: "morse telegraphy keyer macros transmit text", rtty_keyer: "fsk afsk teletype baudot macros transmit text contest", log_qso: "wavelog logbook n1mm contact", send_spot: "dx cluster", world_map: "globe stations heard logged wavelog dx grey line azimuthal great circle", ft8: "ft4 digital decoder wsjt-x jtdx skimmer", cw_skimmer: "morse telegraphy decoder cq", rtty_skimmer: "fsk teletype baudot decoder digital cq",
+    cw_keyer: "morse telegraphy keyer macros transmit text", rtty_keyer: "fsk afsk teletype baudot macros transmit text contest", log_qso: "wavelog logbook n1mm contact", send_spot: "dx cluster", camera: "webcam picture video ptz mast antenna reolink", world_map: "globe stations heard logged wavelog dx grey line azimuthal great circle", ft8: "ft4 digital decoder wsjt-x jtdx skimmer", cw_skimmer: "morse telegraphy decoder cq", rtty_skimmer: "fsk teletype baudot decoder digital cq",
   };
   const wordsOf = ([title, c, map, show]) => {
     const keys = [...Object.values(map?.[1] || {}).map((v) => (typeof v === "string" ? v : v?.key)), show?.key];

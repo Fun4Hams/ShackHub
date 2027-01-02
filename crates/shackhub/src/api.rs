@@ -38,6 +38,8 @@
 //! - `POST`, `DELETE /api/qsos/waiting/{id}` send one again now, or give it up
 //! - `POST /api/spots/{cluster}`    send a spot to a DX cluster (see `shackhub_core::dxcluster::NewSpot`)
 //! - `PUT  /api/psk_reporter`      set `{enabled, antenna, heard_by}`: tell PSK Reporter what FT8 and FT4 hear, and ask it who hears us
+//! - `GET  /api/camera/{endpoint}` what a webcam can do; `…/picture?large=` its picture (`x-live: 1` from a stream)
+//! - `POST /api/camera/{endpoint}` `{move}` (`left`, … `stop`; again at least each second while it shall go on) or `{go}` to a position
 //! - `GET  /api/heard_by`          the stations that hear us, if that is switched on
 //! - `PUT  /api/station`           set `{call, grid}` for FT8 and FT4, or remove it (empty)
 //! - `PUT  /api/qrz`               set `{username, password}` for QRZ.com, or remove it (empty)
@@ -121,6 +123,11 @@ pub enum ApiRequest {
     Wavelog {
         endpoint: String,
         ask: crate::wavelog_client::Ask,
+    },
+    /// For a webcam. As with `Wavelog`, no answer without the endpoint.
+    Camera {
+        endpoint: String,
+        ask: crate::camera_client::Ask,
     },
     /// For a DX cluster. As with `Wavelog`, no answer without the endpoint.
     Spot {
@@ -272,6 +279,8 @@ pub async fn serve(
         .route("/api/operators", axum::routing::put(put_operators))
         .route("/api/operator", axum::routing::put(put_operator))
         .route("/api/heard_by", get(heard_by))
+        .route("/api/camera/{endpoint}", get(camera).post(move_camera))
+        .route("/api/camera/{endpoint}/picture", get(camera_picture))
         .route("/api/psk_reporter", axum::routing::put(put_psk_reporter))
         .route("/api/qrz", axum::routing::put(put_qrz))
         .route("/api/callbook", get(callbook))
@@ -1253,6 +1262,22 @@ impl Api {
     }
 }
 
+impl Api {
+    async fn camera<T>(
+        &self,
+        endpoint: &str,
+        make: impl FnOnce(crate::camera_client::Answer<T>) -> crate::camera_client::Ask,
+    ) -> Result<T, String> {
+        let (tx, rx) = oneshot::channel();
+        let (endpoint, ask) = (endpoint.to_string(), make(tx));
+        let missing = format!("The camera “{endpoint}” is not set up, or it is switched off");
+        self.events
+            .send(Event::Api(ApiRequest::Camera { endpoint, ask }))
+            .map_err(|_| "ShackHub is not running".to_string())?;
+        rx.await.unwrap_or(Err(missing))
+    }
+}
+
 fn json_or_why<T: serde::Serialize>(r: Result<T, String>) -> Response {
     match r {
         Ok(v) => Json(v).into_response(),
@@ -1589,6 +1614,7 @@ async fn starters() -> Json<serde_json::Value> {
                         Endpoint::Icom { .. } => "icom",
                         Endpoint::Rotctld { .. } => "rotctld",
                         Endpoint::AntennaSwitch(_) => "antenna_switch",
+                        Endpoint::Camera(_) => "camera",
                         Endpoint::AntennaGenius { .. } => "antenna_genius",
                         Endpoint::Logger { .. } => "logger",
                         Endpoint::DxCluster { .. } => "dx_cluster",
@@ -2719,6 +2745,62 @@ async fn psk_setup(
     }))
 }
 
+#[derive(serde::Deserialize)]
+struct PictureQuery {
+    #[serde(default)]
+    large: bool,
+}
+
+async fn camera_picture(
+    State(api): State<Api>,
+    Path(endpoint): Path<String>,
+    Query(q): Query<PictureQuery>,
+) -> Response {
+    let ask = |reply| crate::camera_client::Ask::Picture {
+        large: q.large,
+        reply,
+    };
+    match api.camera(&endpoint, ask).await {
+        Ok(p) => {
+            let live = if p.live { "1" } else { "0" };
+            let head = [
+                (header::CONTENT_TYPE, p.kind.as_str()),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::HeaderName::from_static("x-live"), live),
+            ];
+            (head, p.data).into_response()
+        }
+        Err(e) => outcome(Err(e)).into_response(),
+    }
+}
+
+async fn camera(State(api): State<Api>, Path(endpoint): Path<String>) -> Response {
+    json_or_why(
+        api.camera(&endpoint, crate::camera_client::Ask::About)
+            .await,
+    )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+enum MoveCamera {
+    Move(String),
+    Go(String),
+}
+
+async fn move_camera(
+    State(api): State<Api>,
+    Path(endpoint): Path<String>,
+    Json(m): Json<MoveCamera>,
+) -> impl IntoResponse {
+    use crate::camera_client::Ask;
+    let ask = |reply| match m {
+        MoveCamera::Move(op) => Ask::Move(op, reply),
+        MoveCamera::Go(to) => Ask::Go(to, reply),
+    };
+    outcome(api.camera(&endpoint, ask).await.map(|_| "Done".into()))
+}
+
 /// Whether to ask who hears us, and with which callsign.
 fn ears_setup(profile: &std::path::Path) -> Option<crate::heard_by::Setup> {
     let p = Profile::from_yaml(&std::fs::read_to_string(profile).ok()?).ok()?;
@@ -3434,6 +3516,10 @@ async fn profile(
 fn hide_secrets(v: &mut serde_json::Value) {
     match v {
         serde_json::Value::Object(o) => {
+            // Many cameras have the password in the address.
+            if o.get("kind").is_some_and(|k| k == "camera") {
+                o.retain(|k, _| matches!(k.as_str(), "kind" | "make" | "channel"));
+            }
             for (k, x) in o.iter_mut() {
                 if matches!(k.as_str(), "token" | "password" | "qsy_secret") && x.is_string() {
                     *x = serde_json::Value::String("***".into());

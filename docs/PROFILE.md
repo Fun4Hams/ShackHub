@@ -196,6 +196,37 @@ endpoints:
 
 More in the [README](../README.md#wavelog).
 
+### Cameras
+
+```yaml
+endpoints:
+  mast:
+    kind: camera
+    make: reolink                            # a Reolink camera or recorder (NVR)
+    url: "http://192.168.1.60"               # its address only
+    channel: 0                               # NVR: which camera, from 0
+    username: shack
+    password: "secret"
+  roof:
+    kind: camera                             # any other camera
+    url: "http://192.168.1.61/snapshot.jpg"  # a JPEG picture or an MJPEG stream
+    username: shack
+    password: "secret"
+    insecure: false                          # true: accept a self-signed certificate
+    ptz:                                     # only if it can turn: addresses from its manual
+      left: "http://192.168.1.61/ptz?move=left"
+      right: "http://192.168.1.61/ptz?move=right"
+      stop: "http://192.168.1.61/ptz?move=stop"
+    presets:
+      Beam: "http://192.168.1.61/ptz?preset=1"
+```
+
+`ptz` knows `left`, `right`, `up`, `down`, `zoom_in`, `zoom_out` and `stop`. A Reolink
+camera needs neither `ptz` nor `presets`: ShackHub asks it. A `camera` control on a
+panel shows it: `{ type: camera, camera: mast }`.
+
+More in the [README](../README.md#webcams).
+
 ## Surfaces: controllers and panels
 
 ```yaml
@@ -258,7 +289,8 @@ surfaces:
 - `type` is one of `button`, `switch`, `knob`, `fader`, `selector`, `frequency`,
   `display`, `led`, `meter`, `analog_meter`, `band_map`, `memories`, `rotator`,
   `antenna_switch`, `spectrum`, `audio`, `microphone`, `recorder`, `log_qso`, `send_spot`,
-  `ft8`, `cw_skimmer`, `cw_keyer`, `rtty_skimmer`, `rtty_keyer` and `world_map`.
+  `ft8`, `cw_skimmer`, `cw_keyer`, `rtty_skimmer`, `rtty_keyer`,
+  `world_map` and `camera`.
 - `range` is the value at both ends of a knob, fader or meter, `warn` where a
   meter turns red. A meter with `unit: dBm` shows S units.
 - `hotkey`, `key_up` and `key_down` are keys on the keyboard, such as `space`,

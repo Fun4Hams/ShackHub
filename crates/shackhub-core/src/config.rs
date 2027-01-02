@@ -551,6 +551,8 @@ pub enum PanelControlType {
     AntennaSwitch,
     /// Where the stations are that are heard now and that were logged.
     WorldMap,
+    /// The picture of a webcam, and buttons to turn it.
+    Camera,
 }
 
 impl PanelControlType {
@@ -574,6 +576,7 @@ impl PanelControlType {
                 | Self::CwKeyer
                 | Self::RttyKeyer
                 | Self::WorldMap
+                | Self::Camera
         )
     }
 
@@ -602,7 +605,8 @@ impl PanelControlType {
             | Self::RttySkimmer
             | Self::CwKeyer
             | Self::RttyKeyer
-            | Self::WorldMap => false,
+            | Self::WorldMap
+            | Self::Camera => false,
         }
     }
 }
@@ -680,6 +684,9 @@ pub struct PanelControl {
     /// CW and RTTY sending: the stored messages; without any there are the usual ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<CwMessage>,
+    /// Camera: the endpoint it shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
 }
 
 /// `{ name: CQ, text: "CQ CQ DE {mycall} {mycall} K" }`. `{call}` and `{rst}`
@@ -806,6 +813,8 @@ pub enum Endpoint {
     },
     /// Any antenna switch that takes its commands over MQTT or HTTP.
     AntennaSwitch(AntennaSwitch),
+    /// A webcam, to look at the antennas.
+    Camera(Camera),
     /// N1MM Logger+ / DXLog.net UDP broadcasts (read only). Keys are listed
     /// in `shackhub_core::logger`. `listen` is one address or a list; the
     /// default takes N1MM's broadcasts (12060) and rotor commands (12040).
@@ -1193,6 +1202,52 @@ fn default_switch_poll_ms() -> u64 {
 
 fn is_default_switch_poll(ms: &u64) -> bool {
     *ms == default_switch_poll_ms()
+}
+
+/// `mast: { kind: camera, url: "http://192.168.1.60/snapshot.jpg" }`, or a
+/// Reolink camera or recorder with `make: reolink` and its plain address.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Camera {
+    /// A JPEG picture or an MJPEG stream; for Reolink `http://<address>`.
+    pub url: String,
+    #[serde(default, skip_serializing_if = "CameraMake::is_other")]
+    pub make: CameraMake,
+    /// Reolink recorders: which camera, from 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub channel: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// Accept a self-signed certificate (always for Reolink).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub insecure: bool,
+    /// Not for Reolink: the addresses that turn it, for `left`, `right`,
+    /// `up`, `down`, `zoom_in`, `zoom_out`, and `stop` if it goes on by itself.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ptz: BTreeMap<String, String>,
+    /// Not for Reolink: stored positions, name → address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub presets: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraMake {
+    #[default]
+    Other,
+    Reolink,
+}
+
+impl CameraMake {
+    fn is_other(&self) -> bool {
+        *self == Self::Other
+    }
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// `port.<n>.ant` switches radio port n (from 1) to an antenna (from 1,
@@ -2043,6 +2098,11 @@ impl Profile {
                 } else if !p.choices.is_empty() {
                     errors.push(format!("{label}: only a selector has `choices`"));
                 }
+                if (p.kind == PanelControlType::Camera) != p.camera.is_some() {
+                    errors.push(format!(
+                        "{label}: a camera, and only that, needs `camera`, the endpoint to show"
+                    ));
+                }
                 if !p.names.is_empty() && p.names.len() != p.choices.len() {
                     errors.push(format!("{label}: `names` needs one name for each choice"));
                 }
@@ -2438,6 +2498,27 @@ impl Profile {
             }
         }
         for (name, e) in &self.endpoints {
+            if let Endpoint::Camera(c) = e {
+                let all = [&c.url]
+                    .into_iter()
+                    .chain(c.ptz.values())
+                    .chain(c.presets.values());
+                for u in all {
+                    if !u.starts_with("http://") && !u.starts_with("https://") {
+                        errors.push(format!(
+                            "endpoint {name}: a camera needs addresses with http:// or https:// (RTSP does not work in a browser)"
+                        ));
+                    }
+                }
+                const KNOWN: [&str; 7] =
+                    ["left", "right", "up", "down", "zoom_in", "zoom_out", "stop"];
+                for k in c.ptz.keys().filter(|k| !KNOWN.contains(&k.as_str())) {
+                    errors.push(format!(
+                        "endpoint {name}: `ptz` does not know “{k}”, only {}",
+                        KNOWN.join(", ")
+                    ));
+                }
+            }
             if let Endpoint::AntennaSwitch(s) = e {
                 let label = format!("endpoint {name}");
                 errors.extend(s.check().iter().map(|e| format!("{label}: {e}")));

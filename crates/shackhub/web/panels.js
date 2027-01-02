@@ -4803,6 +4803,107 @@ const panels = (() => {
     };
   }
 
+  // ---------------------------------------------------------- a webcam
+  // ShackHub fetches the pictures, so the page knows no password. The next
+  // one is asked for when the last is here: a slow line gets fewer.
+  function camera(id, c, _ctx, big) {
+    const e = el("div", "pc pc-camera" + (big ? " big" : "")), img = el("img"), says = el("p", "pc-empty", "Waiting for the picture"), box = el("div", "pc-view");
+    const path = "/api/camera/" + encodeURIComponent(c.camera ?? ""), may = ["operator", "admin"].includes(app.me?.role);
+    img.alt = c.label ?? c.camera ?? "Camera";
+    img.draggable = false;
+    img.classList.add("hidden");
+    box.append(img, says);
+    if (c.label && !big) e.append(el("span", "pc-label", c.label));
+    e.append(box);
+    let url = null, was = false, seen = 0;
+    // An old picture must not look like the present.
+    const bad = (why) => { says.textContent = why + (seen ? `. The picture is from ${new Date(seen).toLocaleTimeString([], { hour12: false })}` : ""); says.classList.remove("hidden"); img.classList.add("old"); };
+    async function look() {
+      if (e.isConnected) was = true;
+      else if (was) { if (url) URL.revokeObjectURL(url); return; }
+      let next = 1000;
+      if (e.isConnected && !document.hidden && e.offsetParent && online && !(whole && !big)) {
+        try {
+          const r = await fetch(new URL(`.${path}/picture?large=${!!big}`, document.baseURI), { cache: "no-store" }), type = r.headers.get("content-type") ?? "";
+          if (type.startsWith("image/")) {
+            const old = url;
+            url = URL.createObjectURL(await r.blob());
+            img.src = url;
+            await img.decode().catch(() => {});
+            if (old) URL.revokeObjectURL(old);
+            img.classList.remove("hidden", "old");
+            says.classList.add("hidden");
+            seen = Date.now();
+            if (r.headers.get("x-live") === "1") next = 120;
+          } else {
+            const j = await r.json().catch(() => null);
+            bad(app.me?.role === "listener" ? "Not for listeners" : j?.message || `No picture (${r.status})`);
+            next = 5000;
+          }
+        } catch { bad("No answer from ShackHub"); next = 3000; }
+      }
+      setTimeout(look, next);
+    }
+    const order = (body) => api("POST", path, body).then((a) => { if (!a.ok || a.data?.ok === false) problem(a.data?.message || "The camera did not move"); }, () => problem("No answer from ShackHub"));
+    async function buttons() {
+      const a = await api("GET", path).catch(() => null);
+      if (!a?.ok || !(a.data.moves?.length || a.data.presets?.length)) return;
+      const about = a.data, pad = el("div", "pc-ptz"), has = (m) => about.moves.includes(m);
+      for (const [m, sign, title] of [["left", "◀", "Turn left"], ["right", "▶", "Turn right"], ["up", "▲", "Turn up"], ["down", "▼", "Turn down"], ["zoom_out", "−", "Zoom out"], ["zoom_in", "+", "Zoom in"]]) {
+        if (!has(m)) continue;
+        const b = el("button", m, sign);
+        Object.assign(b, { type: "button", title: about.steps ? title : `${title} while you hold it` });
+        b.setAttribute("aria-label", title);
+        let held = 0;
+        const stop = () => { if (!held) return; clearInterval(held); held = 0; if (!about.steps) order({ move: "stop" }); };
+        const start = () => {
+          if (held || editor) return;
+          order({ move: m });
+          // ShackHub stops the camera if this is no longer heard.
+          held = setInterval(() => { if (!b.isConnected || document.hidden) stop(); else if (!about.steps) order({ move: m }); }, 600);
+        };
+        b.addEventListener("pointerdown", (ev) => { if (ev.button) return; b.setPointerCapture(ev.pointerId); start(); });
+        for (const t of ["pointerup", "pointercancel", "lostpointercapture", "blur"]) b.addEventListener(t, stop);
+        b.addEventListener("keydown", (ev) => { if ((ev.key === " " || ev.key === "Enter") && !ev.repeat) { ev.preventDefault(); start(); } });
+        b.addEventListener("keyup", stop);
+        b.addEventListener("contextmenu", (ev) => ev.preventDefault());
+        pad.append(b);
+      }
+      if (pad.childElementCount) box.append(pad);
+      if (about.presets.length) {
+        const row = el("div", "pc-presets");
+        for (const p of about.presets) {
+          const b = el("button", "", p);
+          Object.assign(b, { type: "button", title: `Turn the camera to “${p}”` });
+          b.addEventListener("click", () => { if (!editor) order({ go: p }); });
+          row.append(b);
+        }
+        e.append(row);
+      }
+    }
+    if (editor) says.textContent = c.camera ? `Camera “${c.camera}”` : "Choose the camera";
+    else {
+      setTimeout(look, 0);
+      if (may) buttons();
+      if (!big) {
+        img.title = "Show it large";
+        img.addEventListener("click", () => {
+          const d = el("dialog", "pc-whole"), close = el("button", "", "×"), v = camera(id, c, _ctx, true);
+          Object.assign(close, { type: "button", title: "Close" });
+          close.setAttribute("aria-label", "Close");
+          d.append(v.el, close);
+          document.body.append(d);
+          close.addEventListener("click", () => d.close());
+          d.addEventListener("close", () => { whole = null; d.remove(); });
+          whole = d;
+          d.showModal();
+        });
+      }
+    }
+    return { el: e, show() {} };
+  }
+  let whole = null; // the large picture: the small one rests meanwhile
+
   // Radios against antennas: a click connects. The bridge refuses an antenna
   // that is in use and never switches under a transmitter; this shows it.
   function antennaSwitch(id, c, ctx) {
@@ -4888,7 +4989,7 @@ const panels = (() => {
     };
   }
 
-  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, recorder, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: skimmer, rtty_skimmer: skimmer, cw_keyer: cwKeyer, rtty_keyer: cwKeyer, memories, rotator, antenna_switch: antennaSwitch, world_map: worldMap, display, led };
+  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, recorder, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: skimmer, rtty_skimmer: skimmer, cw_keyer: cwKeyer, rtty_keyer: cwKeyer, memories, rotator, antenna_switch: antennaSwitch, world_map: worldMap, camera, display, led };
 
   // ---------------------------------------------------------- the keyboard
   // Controls can have keys of their own (`hotkey`, `key_up`, `key_down`).
