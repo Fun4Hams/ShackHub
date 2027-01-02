@@ -1346,7 +1346,11 @@ Add **World map** to a panel to see where the stations are:
   transmits with your callsign. Data from PSK Reporter by Philip Gladstone. Live spots from
   [mqtt.pskreporter.info](http://mqtt.pskreporter.info) by Tom Fanning M0LTE.
 
-The color is the band. The dark part is where it is night, and the dashed line is where your rotator points.
+- **Antenna** (orange): where your antenna points, if you have a rotator and your locator is set, with the
+  direction in degrees. Choose beside it how wide the beam of your antenna is. While it turns, a dotted line shows where to.
+  A gray beam is the last known direction of a rotator that is not connected.
+
+The color of a station is the band. The dark part is where it is night.
 Click a station for its card with name, distance and direction, and **Turn to** if a rotator is on the same panel.
 **Around me** puts you in the middle: each station is then in its true direction and distance. Zoom with the
 mouse wheel, two fingers or **+**, and drag to move.
