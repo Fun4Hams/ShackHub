@@ -1068,7 +1068,10 @@ const panels = (() => {
       });
       box.addEventListener("click", (ev) => {
         // Also where nothing was dragged, as during a transmission.
-        if (view && !swallow && Math.abs(ev.clientX - pressed) < 6) tune(under(ev));
+        if (view && !swallow && Math.abs(ev.clientX - pressed) < 6) {
+          if (ev.target.spot) callChosen(ev.target.spot.call, rx()?.[1] ?? "");
+          tune(under(ev));
+        }
         swallow = false;
       });
       box.tabIndex = 0;
@@ -2047,13 +2050,17 @@ const panels = (() => {
     };
   }
 
-  // A station was clicked: its callsign goes into the other controls.
   // How RTTY is sent and read with a radio, and what is unusual about it.
   const noText = "Sounds like RTTY, but it is no readable text: encrypted, or sent in another way";
   const rttyUsual = { baud: 45.45, shift: 170, tone: 2125, reverse: false };
   const rttySetup = (radio) => Object.fromEntries(Object.entries(rttyUsual).map(([k, v]) => [k, app.state.get(`radio.${radio}.rtty.${k}`) ?? v]));
   const rttyName = (s) => (s ? [s.baud !== rttyUsual.baud && `${s.baud} baud`, s.shift !== rttyUsual.shift && `${s.shift} Hz`, s.reverse && "reversed"].filter(Boolean).join(", ") : "");
-  const callChosen = (call, radio) => { for (const v of views.values()) v.take?.(call, radio); };
+  // A station was clicked: its callsign goes into the other controls.
+  // Heard with a stick that follows a radio, it is for that radio.
+  const callChosen = (call, radio) => {
+    const to = app.profile?.endpoints?.[radio]?.follow ?? radio;
+    for (const v of views.values()) v.take?.(call, to);
+  };
 
   // ---------------------------------------------------------- CW and RTTY
   // CW: the radio makes the code. RTTY: ShackHub makes the sound, and shows
