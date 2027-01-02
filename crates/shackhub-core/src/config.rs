@@ -1241,6 +1241,8 @@ pub enum CameraMake {
     #[default]
     Other,
     Reolink,
+    /// Most other cameras and recorders.
+    Onvif,
 }
 
 impl CameraMake {

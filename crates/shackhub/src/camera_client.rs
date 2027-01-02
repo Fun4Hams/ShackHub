@@ -3,9 +3,11 @@
 //! and the pages ask ShackHub, so no page needs the camera's password.
 //! Pictures: a JPEG address, an MJPEG stream (its latest picture), RTSP
 //! (an installed FFmpeg makes an MJPEG stream of it), or a
-//! Reolink camera or recorder. A recorder has a channel for each camera, all
+//! Reolink camera or recorder, or any other with ONVIF. A recorder has a channel for each camera, all
 //! with one login. A camera that turns is moved only while a page keeps
 //! asking for it.
+
+mod onvif;
 
 use crate::endpoint_util::Reporter;
 use crate::runtime::{EndpointCmd, Event};
@@ -34,6 +36,9 @@ const IDLE: Duration = Duration::from_secs(10);
 const MOVE: Duration = Duration::from_millis(1500);
 /// So long a good picture of one camera speaks for the whole recorder.
 const ALONE: Duration = Duration::from_secs(30);
+/// So long no picture is asked for after a wrong password: many cameras lock
+/// an account after some tries.
+const LOCKED: Duration = Duration::from_secs(60);
 const LARGEST: usize = 16 << 20;
 /// What a camera can be told to do while a button is held.
 pub const MOVES: [&str; 6] = ["left", "right", "up", "down", "zoom_in", "zoom_out"];
@@ -216,19 +221,23 @@ struct Stream {
 
 type Kept = Arc<Mutex<Option<(Instant, Picture)>>>;
 /// What a camera can do, and the numbers of its positions.
-type Able = (About, BTreeMap<String, i64>);
+type Able = (About, BTreeMap<String, String>);
 
 pub struct Cam {
     cfg: Camera,
     client: reqwest::Client,
     /// By channel, small and large.
     kept: StdMutex<BTreeMap<(u8, bool), Kept>>,
-    stream: Mutex<Option<Stream>>,
+    streams: Mutex<BTreeMap<(u8, bool), Stream>>,
     /// Reolink: where it is, if it sends http on to https.
     moved: OnceLock<String>,
     /// Reolink: the token, and until when it is good.
     token: Mutex<Option<(String, Instant)>>,
     about: Mutex<BTreeMap<u8, Able>>,
+    refused: StdMutex<Option<Instant>>,
+    /// ONVIF: what the device has, and where its pictures are.
+    view: Mutex<Option<onvif::View>>,
+    ways: Mutex<BTreeMap<(u8, bool), onvif::Way>>,
 }
 
 impl Drop for Cam {
@@ -265,15 +274,18 @@ impl Cam {
                 }
             }))
             .user_agent(concat!("ShackHub/", env!("CARGO_PKG_VERSION")))
-            // Reolink has only certificates of its own making.
-            .danger_accept_invalid_certs(cfg.insecure || cfg.make == CameraMake::Reolink)
+            // They have only certificates of their own making.
+            .danger_accept_invalid_certs(cfg.insecure || cfg.make != CameraMake::Other)
             .build()
             .map_err(|e| format!("HTTP client: {e}"))?;
         Ok(Cam {
             cfg,
             client,
             kept: Default::default(),
-            stream: Default::default(),
+            streams: Default::default(),
+            refused: Default::default(),
+            view: Default::default(),
+            ways: Default::default(),
             moved: Default::default(),
             token: Default::default(),
             about: Default::default(),
@@ -284,9 +296,24 @@ impl Cam {
         self.cfg.make == CameraMake::Reolink
     }
 
+    fn onvif(&self) -> bool {
+        self.cfg.make == CameraMake::Onvif
+    }
+
     pub async fn picture(&self, channel: u8, large: bool) -> Result<Picture, String> {
+        let refused = || self.refused.lock().unwrap_or_else(|e| e.into_inner());
+        if refused().is_some_and(|at| at.elapsed() < LOCKED) {
+            return Err(WRONG_LOGIN.into());
+        }
+        let r = self.new_picture(channel, large).await;
+        let wrong = r.as_ref().is_err_and(|e| e == WRONG_LOGIN);
+        *refused() = wrong.then(Instant::now);
+        r
+    }
+
+    async fn new_picture(&self, channel: u8, large: bool) -> Result<Picture, String> {
         // Only Reolink has two sizes at one address.
-        let which = if self.reolink() {
+        let which = if self.cfg.make != CameraMake::Other {
             (channel, large)
         } else {
             (0, false)
@@ -301,38 +328,55 @@ impl Cam {
         }
         let p = if self.reolink() {
             self.reolink_picture(channel, large).await?
+        } else if let Some(r) = self.stream_picture(which).await {
+            return r;
+        } else if self.onvif() {
+            self.onvif_picture(which).await?
         } else {
-            match self.stream_picture().await {
-                // Nothing newer to keep.
-                Some(r) => return r,
-                None if rtsp(&self.cfg.url) => {
-                    let program = Source::ffmpeg(&self.cfg).await?;
-                    return self.open_stream(program, "ffmpeg").await;
-                }
-                None => {
-                    let r = self.get(&self.cfg.url).await?;
-                    let kind = content_type(&r);
-                    if kind.starts_with("multipart/") {
-                        let b = kind
-                            .split(';')
-                            .find_map(|p| p.trim().strip_prefix("boundary="));
-                        let b = b.unwrap_or("").trim_matches('"').trim_start_matches("--");
-                        return self.open_stream(Source::Http(r), b).await;
-                    }
-                    image(kind, whole(r).await?)?
-                }
-            }
+            self.other_picture(which).await?
         };
-        *kept = Some((Instant::now(), p.clone()));
+        // A stream has newer ones.
+        if !p.live {
+            *kept = Some((Instant::now(), p.clone()));
+        }
         Ok(p)
     }
 
-    /// GET with the login, as the camera wants it: basic or digest.
-    async fn get(&self, url: &str) -> Result<reqwest::Response, String> {
+    async fn other_picture(&self, which: (u8, bool)) -> Result<Picture, String> {
+        if rtsp(&self.cfg.url) {
+            let program = Source::ffmpeg(&self.cfg, &self.cfg.url).await?;
+            return self.open_stream(which, program, "ffmpeg").await;
+        }
+        let r = self.get(&self.cfg.url).await?;
+        let kind = content_type(&r);
+        if kind.starts_with("multipart/") {
+            let b = kind
+                .split(';')
+                .find_map(|p| p.trim().strip_prefix("boundary="));
+            let b = b.unwrap_or("").trim_matches('"').trim_start_matches("--");
+            return self.open_stream(which, Source::Http(r), b).await;
+        }
+        image(kind, whole(r).await?)
+    }
+
+    /// GET, or POST with a type and a body, with the login as the camera wants
+    /// it: basic or digest.
+    async fn send(
+        &self,
+        url: &str,
+        post: Option<(&str, &(dyn Fn() -> String + Sync))>,
+    ) -> Result<reqwest::Response, String> {
         let login = self.cfg.username.as_ref().filter(|u| !u.is_empty());
         let password = self.cfg.password.clone().unwrap_or_default();
+        let method = if post.is_some() { "POST" } else { "GET" };
         let ask = |auth: Option<String>| {
-            let mut q = self.client.get(url);
+            let mut q = match post {
+                None => self.client.get(url),
+                Some((kind, body)) => {
+                    let q = self.client.post(url).header(header::CONTENT_TYPE, kind);
+                    q.body(body())
+                }
+            };
             if let Some(a) = auth {
                 q = q.header(header::AUTHORIZATION, a);
             }
@@ -352,19 +396,25 @@ impl Cam {
                     Some(q) => format!("{}?{q}", u.path()),
                     None => u.path().to_string(),
                 };
-                digest(w, user, &password, "GET", &path, &random())
+                digest(w, user, &password, method, &path, &random())
             });
             let basic = || {
                 let t = base64(format!("{user}:{password}").as_bytes());
                 format!("Basic {t}")
             };
-            r = ask(Some(digest.unwrap_or_else(basic))).await?;
+            // A camera that names no way has the login in the body.
+            if !wants.is_empty() || post.is_none() {
+                r = ask(Some(digest.unwrap_or_else(basic))).await?;
+            }
         }
+        Ok(r)
+    }
+
+    async fn get(&self, url: &str) -> Result<reqwest::Response, String> {
+        let r = self.send(url, None).await?;
         match r.status() {
             s if s.is_success() => Ok(r),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                Err("The camera does not accept the user name and password".into())
-            }
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(WRONG_LOGIN.into()),
             StatusCode::NOT_FOUND => Err("The camera has nothing at this address".into()),
             s => Err(format!("The camera answered with {s}")),
         }
@@ -372,10 +422,10 @@ impl Cam {
 
     // ------------------------------------------------------------- streams
 
-    async fn stream_picture(&self) -> Option<Result<Picture, String>> {
+    async fn stream_picture(&self, which: (u8, bool)) -> Option<Result<Picture, String>> {
         let mut latest = {
-            let s = self.stream.lock().await;
-            let s = s.as_ref().filter(|s| s.latest.has_changed().is_ok())?;
+            let s = self.streams.lock().await;
+            let s = s.get(&which).filter(|s| s.latest.has_changed().is_ok())?;
             *s.wanted.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
             s.latest.clone()
         };
@@ -384,14 +434,20 @@ impl Cam {
         r.filter(Result::is_ok)
     }
 
-    async fn open_stream(&self, from: Source, boundary: &str) -> Result<Picture, String> {
+    async fn open_stream(
+        &self,
+        which: (u8, bool),
+        from: Source,
+        boundary: &str,
+    ) -> Result<Picture, String> {
         let (tx, latest) = watch::channel(None);
         let wanted = Arc::new(StdMutex::new(Instant::now()));
         let mut mine = latest.clone();
-        *self.stream.lock().await = Some(Stream {
+        let stream = Stream {
             latest,
             wanted: wanted.clone(),
-        });
+        };
+        self.streams.lock().await.insert(which, stream);
         tokio::spawn(read_stream(from, Parts::new(boundary), tx, wanted));
         let first = tokio::time::timeout(START, mine.wait_for(Option::is_some)).await;
         match first {
@@ -490,11 +546,11 @@ impl Cam {
     // ------------------------------------------------------------- turning
 
     fn steps(&self) -> bool {
-        !self.reolink() && !self.cfg.ptz.contains_key("stop")
+        self.cfg.make == CameraMake::Other && !self.cfg.ptz.contains_key("stop")
     }
 
     async fn about_all(&self, channel: u8) -> Result<Able, String> {
-        if !self.reolink() {
+        if self.cfg.make == CameraMake::Other {
             let moves = MOVES.iter().filter(|m| self.cfg.ptz.contains_key(**m));
             let about = About {
                 moves: moves.map(|m| m.to_string()).collect(),
@@ -506,6 +562,11 @@ impl Cam {
         let mut kept = self.about.lock().await;
         if let Some(k) = kept.get(&channel) {
             return Ok(k.clone());
+        }
+        if self.onvif() {
+            let a = self.onvif_able(channel).await?;
+            kept.insert(channel, a.clone());
+            return Ok(a);
         }
         let user = self.cfg.username.as_deref().unwrap_or("admin");
         let a = self.reolink_ask("GetAbility", json!({ "User": { "userName": user } }));
@@ -530,7 +591,7 @@ impl Cam {
                 if let (Some(1), Some(id), Some(n)) =
                     (p["enable"].as_i64(), p["id"].as_i64(), p["name"].as_str())
                 {
-                    ids.insert(n.to_string(), id);
+                    ids.insert(n.to_string(), id.to_string());
                 }
             }
         }
@@ -552,9 +613,9 @@ impl Cam {
         Ok(self.about_all(channel).await?.0)
     }
 
-    async fn order(&self, channel: u8, op: &str, preset: Option<i64>) -> Result<(), String> {
+    async fn order(&self, channel: u8, op: &str, preset: Option<&str>) -> Result<(), String> {
         let mut p = json!({ "channel": channel, "op": op });
-        if let Some(id) = preset {
+        if let Some(id) = preset.and_then(|id| id.parse::<i64>().ok()) {
             p["id"] = id.into();
         }
         if op != "Stop" {
@@ -564,6 +625,9 @@ impl Cam {
     }
 
     async fn start(&self, channel: u8, op: &str) -> Result<(), String> {
+        if self.onvif() {
+            return self.onvif_start(channel, op).await;
+        }
         if self.reolink() {
             let op = match op {
                 "left" => "Left",
@@ -582,6 +646,9 @@ impl Cam {
     }
 
     async fn stop(&self, channel: u8) -> Result<(), String> {
+        if self.onvif() {
+            return self.onvif_stop(channel).await;
+        }
         if self.reolink() {
             return self.order(channel, "Stop", None).await;
         }
@@ -593,11 +660,13 @@ impl Cam {
 
     async fn go(&self, channel: u8, to: &str) -> Result<(), String> {
         let gone = || format!("The camera has no position “{to}”");
-        if self.reolink() {
+        if self.cfg.make != CameraMake::Other {
             let (_, ids) = self.about_all(channel).await?;
-            return self
-                .order(channel, "ToPos", Some(*ids.get(to).ok_or_else(gone)?))
-                .await;
+            let id = ids.get(to).ok_or_else(gone)?;
+            return match self.onvif() {
+                true => self.onvif_go(channel, id).await,
+                false => self.order(channel, "ToPos", Some(id)).await,
+            };
         }
         let url = self.cfg.presets.get(to).ok_or_else(gone)?;
         self.get(url).await.map(|_| ())
@@ -605,6 +674,9 @@ impl Cam {
 
     /// The cameras of a recorder; none if it is a single camera.
     async fn cameras(&self) -> Result<Vec<Channel>, String> {
+        if self.onvif() {
+            return self.onvif_cameras().await;
+        }
         if !self.reolink() {
             return Ok(Vec::new());
         }
@@ -731,9 +803,9 @@ fn rtsp(url: &str) -> bool {
 
 /// What FFmpeg is to play. It reads this from its input, because everybody
 /// on the computer can see the arguments of a program.
-fn playlist(cfg: &Camera) -> Result<String, String> {
+fn playlist(cfg: &Camera, url: &str) -> Result<String, String> {
     let wrong = || "The address is not right".to_string();
-    let mut u = reqwest::Url::parse(cfg.url.trim()).map_err(|_| wrong())?;
+    let mut u = reqwest::Url::parse(url.trim()).map_err(|_| wrong())?;
     if let (Some(user), "") = (
         cfg.username.as_ref().filter(|u| !u.is_empty()),
         u.username(),
@@ -779,8 +851,8 @@ enum Source {
 }
 
 impl Source {
-    async fn ffmpeg(cfg: &Camera) -> Result<Self, String> {
-        let list = playlist(cfg)?;
+    async fn ffmpeg(cfg: &Camera, url: &str) -> Result<Self, String> {
+        let list = playlist(cfg, url)?;
         let name = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
         // Beside ShackHub, or where the system finds it.
         let beside = std::env::current_exe()
@@ -946,6 +1018,7 @@ impl Parts {
     }
 }
 
+const WRONG_LOGIN: &str = "The camera does not accept the user name and password";
 const CANT: &str = "The camera can't do that";
 const LOGIN_AGAIN: &str = "The camera wants a new login";
 
@@ -1059,7 +1132,7 @@ mod tests {
     #[test]
     fn what_ffmpeg_gets_and_says() {
         let list = |y: &str| match endpoint(&format!("kind: camera\n{y}")) {
-            shackhub_core::config::Endpoint::Camera(c) => playlist(&c).unwrap(),
+            shackhub_core::config::Endpoint::Camera(c) => playlist(&c, &c.url).unwrap(),
             _ => unreachable!(),
         };
         let got = list("url: \"rtsp://10.0.0.5:554/h264Preview_01_sub\"\nusername: me\npassword: \"a'b@c/d\"\n");
@@ -1249,6 +1322,9 @@ mod tests {
         let (url, seen) = camera().await;
         let c = cam(url.clone(), "make: reolink\nusername: a\npassword: wrong\n");
         assert!(c.picture(1, false).await.unwrap_err().contains("password"));
+        assert!(c.picture(1, false).await.unwrap_err().contains("password"));
+        // It could lock the account.
+        assert_eq!(*seen.lock().unwrap(), ["Login"], "asked again at once");
         seen.lock().unwrap().clear();
         let c = Arc::new(cam(
             url.clone(),

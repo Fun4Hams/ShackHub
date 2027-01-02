@@ -18,6 +18,8 @@ tokio-tungstenite = "0.30"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio-serial = { version = "5.4", default-features = false }
 md-5 = "0.11"
+sha1 = "0.11"
+roxmltree = "0.21"
 sha2 = "0.11"
 rumqttc = { version = "0.25", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
