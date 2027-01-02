@@ -4870,6 +4870,81 @@ const panels = (() => {
     };
   }
 
+  // ------------------------------------------- weather and propagation
+  // Each shows the first device of its kind: one is enough for a station.
+  const deviceOf = (kind) => Object.entries(app.profile?.endpoints || {}).find(([n, x]) => x.kind === kind && !(app.profile.disabled || []).includes(n))?.[0];
+  const link = (text, url) => { const a = el("a", "", text); Object.assign(a, { href: url, target: "_blank", rel: "noopener" }); return a; };
+  const clockOf = (s) => new Date(s * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const tile = (name, value, title = "", cls = "") => { const t = el("div", "pc-tile " + cls); t.append(el("span", "", name), el("b", "", value)); t.title = title; return t; };
+
+  function weatherPanel(id, c) {
+    const e = el("div", "pc pc-weather"), head = el("div", "pc-head"), place = el("span", "pc-says"), list = el("div", "pc-warnings"), tiles = el("div", "pc-tiles"), foot = el("p", "pc-source");
+    head.append(el("span", "pc-label", c.label ?? id), place);
+    foot.append("Source: ", link("Deutscher Wetterdienst", "https://www.dwd.de/"), ", through ", link("Bright Sky", "https://brightsky.dev/"));
+    e.append(head, tiles, list, foot);
+    const open = new Set();
+    function paint() {
+      const n = deviceOf("weather"), get = (k) => app.state.get(`weather.${n}.${k}`), num = (k) => { const v = get(k); return v === undefined || v === "" ? null : Number(v); };
+      const says = (text, cls = "") => list.replaceChildren(el("p", "pc-warn-none " + cls, text));
+      if (!n) { place.textContent = ""; tiles.replaceChildren(); return says("Add “Weather warnings and wind” under Devices"); }
+      place.textContent = get("place") || "";
+      const km = (k) => (num(k) === null ? "–" : `${Math.round(num(k))} km/h`), dir = num("direction"), from = get("station") ? `Measured at ${get("station")}${num("station_km") ? `, ${num("station_km")} km away` : ""}` : "No measurement near you now";
+      const when = Date.parse(get("gust_next_at") || "") / 1000;
+      tiles.replaceChildren(
+        tile("Gusts", km("gust"), from, num("gust") >= 65 ? "bad" : num("gust") >= 50 ? "warn" : ""),
+        tile("Wind", dir === null ? km("wind") : `${km("wind")} ${["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(dir / 45) % 8]}`, from),
+        tile("Next 24 h", num("gust_next") === null ? "–" : `${km("gust_next")}${when ? `, ${clockOf(when)}` : ""}`, "The strongest gust that is expected", num("gust_next") >= 65 ? "bad" : num("gust_next") >= 50 ? "warn" : ""),
+        tile("Temperature", num("temperature") === null ? "–" : `${num("temperature").toFixed(1)} °C`, from));
+      const read = num("read"), known = get("known") === true, all = known || read ? warningsOf(n) : [];
+      // Without fresh data nobody may feel safe.
+      if (!known && !all.length) return says(read ? `No weather data since ${clockOf(read)}. This is no all-clear` : get("known") === undefined ? "Waiting for the weather" : `No weather data. This is no all-clear. ${app.status?.[n]?.detail?.replace(/^.*?: /, "") ?? ""}`, "bad");
+      if (!all.length) return says(get("place") ? `No warnings of the DWD, ${clockOf(read)}` : "The DWD has no warnings for this place. It covers Germany only", get("place") ? "good" : "bad");
+      list.replaceChildren(...all.map((w) => {
+        const d = el("details", "pc-warn l" + w.level), s = el("summary"), t = el("p", "", w.text);
+        s.append(el("b", "", w.event), el("span", "", spanOf(w)));
+        d.append(s, t);
+        if (w.advice) d.append(el("p", "", w.advice));
+        d.open = open.has(w.id);
+        d.addEventListener("toggle", () => { if (d.open) open.add(w.id); else open.delete(w.id); });
+        return d;
+      }), ...(known ? [] : [el("p", "pc-warn-none bad", `No weather data since ${clockOf(read)}`)]));
+    }
+    paint();
+    let soon = 0;
+    return { el: e, show() {}, watches: (k) => k.startsWith("weather."), again() { soon ||= requestAnimationFrame(() => { soon = 0; paint(); }); } };
+  }
+
+  function propagationPanel(id, c) {
+    const e = el("div", "pc pc-propagation"), head = el("div", "pc-head"), says = el("span", "pc-says"), tiles = el("div", "pc-tiles"), bands = el("table", "pc-bands"), foot = el("p", "pc-source");
+    head.append(el("span", "pc-label", c.label ?? id), says);
+    foot.append("Sources: ", link("NOAA SWPC", "https://www.swpc.noaa.gov/"), ", ", link("N0NBH, HAMQSL.com", "https://www.hamqsl.com/solar.html"));
+    e.append(head, tiles, bands, foot);
+    function paint() {
+      const n = deviceOf("propagation"), get = (k) => app.state.get(`propagation.${n}.${k}`), num = (k) => { const v = get(k); return v === undefined || v === "" ? null : Number(v); };
+      const text = (k, d = 0) => (num(k) === null ? "–" : String(+num(k).toFixed(d)));
+      const read = num("read");
+      says.textContent = !n ? "Add “Propagation” under Devices" : read ? (Date.now() / 1000 - read > 1800 ? `No data since ${clockOf(read)}` : clockOf(read)) : "Waiting for data";
+      if (!n) { tiles.replaceChildren(); bands.replaceChildren(); return; }
+      const k = num("k"), scale = (key, name, title) => { const v = num(key); return v ? [tile(name, `${{ blackout: "R", radiation: "S", storm: "G" }[key]}${v}`, title, v >= 3 ? "bad" : "warn")] : []; };
+      tiles.replaceChildren(
+        ...scale("blackout", "Radio blackout", "Shortwave fades on the day side of the earth, R1 minor to R5 extreme"),
+        ...scale("storm", "Magnetic storm", "Paths over the poles and the high bands suffer, G1 minor to G5 extreme"),
+        ...scale("radiation", "Radiation storm", "Paths over the poles fade, S1 minor to S5 extreme"),
+        tile("Solar flux", text("flux"), "More is better for the high bands: from about 100 on 15 m is often open, from about 150 on 10 m"),
+        tile("K index", text("k", 1), "Unrest of the earth's magnetic field in the last 3 hours: 0 to 2 calm, from 5 on a storm", k >= 5 ? "bad" : k >= 4 ? "warn" : ""),
+        tile("A index", text("a"), "The same for a day: below 10 is calm"),
+        tile("Sunspots", text("sunspots")),
+        tile("X-ray", get("xray") || "–", "From M1 on flares disturb shortwave on the day side"));
+      const names = [...new Set([...app.state.keys()].map((key) => key.startsWith(`propagation.${n}.band.`) && key.slice(`propagation.${n}.band.`.length).replace(/\.(day|night)$/, "")).filter(Boolean))].sort((a, b) => parseInt(b) - parseInt(a));
+      const row = (cells, tag = "td") => { const r = el("tr"); r.append(...cells.map((x) => (x instanceof Node ? x : el(tag, "", x)))); return r; };
+      const cell = (v) => el("td", (v || "").toLowerCase(), v || "–");
+      bands.replaceChildren(...(names.length ? [row(["Band", "Day", "Night"], "th"), ...names.map((b) => row([b.replace("-", " to ").replace(/m/g, " m"), cell(get(`band.${b}.day`)), cell(get(`band.${b}.night`))]))] : []));
+    }
+    paint();
+    let soon = 0;
+    return { el: e, show() {}, watches: (k) => k.startsWith("propagation."), again() { soon ||= requestAnimationFrame(() => { soon = 0; paint(); }); } };
+  }
+
   // ---------------------------------------------------------- a webcam
   // ShackHub fetches the pictures, so the page knows no password. The next
   // one is asked for when the last is here: a slow line gets fewer.
@@ -5059,7 +5134,7 @@ const panels = (() => {
     };
   }
 
-  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, recorder, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: skimmer, rtty_skimmer: skimmer, cw_keyer: cwKeyer, rtty_keyer: cwKeyer, memories, rotator, antenna_switch: antennaSwitch, world_map: worldMap, camera, display, led };
+  const KINDS = { button, switch: button, knob: slider, fader: slider, meter, analog_meter: analog, frequency, selector, band_map: bandMap, spectrum, audio, microphone, recorder, log_qso: logQso, send_spot: sendSpot, ft8, cw_skimmer: skimmer, rtty_skimmer: skimmer, cw_keyer: cwKeyer, rtty_keyer: cwKeyer, memories, rotator, antenna_switch: antennaSwitch, world_map: worldMap, camera, weather: weatherPanel, propagation: propagationPanel, display, led };
 
   // ---------------------------------------------------------- the keyboard
   // Controls can have keys of their own (`hotkey`, `key_up`, `key_down`).

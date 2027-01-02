@@ -451,6 +451,14 @@ impl Generation {
                     tokio::spawn(crate::rtl_tcp_client::run(name, cfg, signals, rx, ev))
                 }
                 Endpoint::Camera(cfg) => tokio::spawn(crate::camera_client::run(name, cfg, rx, ev)),
+                Endpoint::Weather { grid, server } => {
+                    let home = profile.station.as_ref().map(|s| s.grid.clone());
+                    let grid = grid.or(home);
+                    tokio::spawn(crate::weather_client::run(name, server, grid, rx, ev))
+                }
+                Endpoint::Propagation { server } => {
+                    tokio::spawn(crate::propagation_client::run(name, server, rx, ev))
+                }
                 Endpoint::AntennaSwitch(cfg) => {
                     tokio::spawn(crate::antenna_switch_client::run(name, cfg, rx, ev))
                 }

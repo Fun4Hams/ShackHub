@@ -389,6 +389,30 @@ on, the radio transmits on `rx1.vfo.b.freq`: that is `frequency` and VFO A
 is `frequency_rx`. `power` is the radio's `power` formula, in W. A QSY
 `<Hz>/<mode>` sets `rx1.vfo.a.freq` and `rx1.mode` (`pktusb` → DIGU, …).
 
+## Weather (`kind: weather`)
+
+The keys begin with `weather.<name>.` and are read only.
+
+| Key | Meaning |
+|---|---|
+| `known` | `true` while the warnings are fresh. `false` is no all-clear |
+| `warning.level` | the highest level of the DWD's warnings that are in force or announced: 0 none, 1 minor, 2 moderate, 3 severe, 4 extreme |
+| `warning.thunderstorm`, `warning.storm` | `true` if one of them is for a thunderstorm, or for wind from level 2 on |
+| `warning.event`, `warning.from`, `warning.until` | the worst one, times in UTC |
+| `wind`, `gust`, `direction`, `temperature` | measured at the nearest station: km/h, degrees, °C |
+| `gust_next`, `gust_next_at` | the strongest gust expected within 24 hours, and when |
+| `warnings` | all of them as JSON |
+
+## Propagation (`kind: propagation`)
+
+The keys begin with `propagation.<name>.` and are read only.
+
+| Key | Meaning |
+|---|---|
+| `flux`, `sunspots`, `a`, `k`, `xray` | solar flux, sunspot number, A index, K index, X-ray class |
+| `blackout`, `storm`, `radiation` | NOAA's scales R, G and S of now, 0 to 5 |
+| `band.80m-40m.day`, `band.80m-40m.night`, … | `Good`, `Fair` or `Poor`; also `30m-20m`, `17m-15m`, `12m-10m` |
+
 ## The band and automations
 
 `rx1.band` (and `rx2.band`) of every radio is worked out from its VFO A

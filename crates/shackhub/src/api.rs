@@ -1234,8 +1234,20 @@ async fn delete_selector(State(api): State<Api>, Path(name): Path<String>) -> im
     outcome(delete_entry(&api, "selectors", &name).await)
 }
 
-async fn test_endpoint(Json(body): Json<serde_json::Value>) -> Json<crate::probe::ProbeResult> {
+fn station_grid(profile: &std::path::Path) -> Option<String> {
+    let p = Profile::from_yaml(&std::fs::read_to_string(profile).ok()?).ok()?;
+    Some(p.station?.grid)
+}
+
+async fn test_endpoint(
+    State(api): State<Api>,
+    Json(body): Json<serde_json::Value>,
+) -> Json<crate::probe::ProbeResult> {
     let r = match serde_json::from_value::<Endpoint>(body) {
+        Ok(Endpoint::Weather { grid: None, server }) => {
+            let grid = station_grid(&api.path);
+            crate::probe::probe(&Endpoint::Weather { grid, server }).await
+        }
         Ok(ep) => crate::probe::probe(&ep).await,
         Err(e) => crate::probe::ProbeResult {
             ok: false,
@@ -1630,6 +1642,8 @@ async fn starters() -> Json<serde_json::Value> {
                         Endpoint::Rotctld { .. } => "rotctld",
                         Endpoint::AntennaSwitch(_) => "antenna_switch",
                         Endpoint::Camera(_) => "camera",
+                        Endpoint::Weather { .. } => "weather",
+                        Endpoint::Propagation { .. } => "propagation",
                         Endpoint::AntennaGenius { .. } => "antenna_genius",
                         Endpoint::Logger { .. } => "logger",
                         Endpoint::DxCluster { .. } => "dx_cluster",

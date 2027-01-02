@@ -140,6 +140,7 @@ function onEvent(ev) {
       panels.contest(ev.contest || {});
       panels.spots(ev.spots || [], true);
       panels.hello(ev.panels || {});
+      stormSoon();
       break;
     case "closed": // the connection ends after this
       panels.closed(ev.message);
@@ -410,6 +411,7 @@ function stateChanged(key, value) {
   }
   if (key.startsWith("radio.")) renderRadio();
   panels.state(key);
+  if (key.startsWith("weather.")) stormSoon();
   if (key.startsWith("var.") && app.profile?.selectors?.[key.slice(4)]) { renderRadio(); renderSelector(); }
   if (!keyListSet.has(key)) { keyListSet.add(key); clearTimeout(keyTimer); keyTimer = setTimeout(updateKeyList, 500); }
 }
@@ -1246,6 +1248,8 @@ const RADIO_TYPES = {
   antenna_switch: { label: "Antenna switch over MQTT or HTTP (4x4 and others)", kind: "antenna_switch", name: "antennas" },
   antenna_genius: { label: "4O3A Antenna Genius (antenna switch)", kind: "antenna_genius", name: "antennas" },
   camera: { label: "Webcam (Reolink, ONVIF, picture address)", kind: "camera", name: "camera" },
+  weather: { label: "Weather warnings and wind (Germany)", kind: "weather", name: "weather" },
+  propagation: { label: "Propagation (solar data, band conditions)", kind: "propagation", name: "propagation" },
   logger: { label: "N1MM Logger+, DXLog.net, Log4OM and others (UDP)", kind: "logger", name: "logger" },
   dx_cluster: { label: "DX cluster (spots in the spectrum)", kind: "dx_cluster", name: "dxcluster" },
   wavelog: { label: "Wavelog (radio status, QSY and logging)", kind: "wavelog", name: "wavelog" },
@@ -1370,6 +1374,8 @@ function endpointSummary(c, name) {
     case "kenwood": return [label, c.address || (c.serial ? `${c.serial.port} @ ${c.serial.baud} baud` : "")];
     case "icom": return [label, (c.address || (c.serial ? `${c.serial.port} @ ${c.serial.baud} baud` : "")) + `, CI-V ${c.civ_address || "94"}`];
     case "mqtt": return [label, c.url];
+    case "weather": return ["Weather warnings of the DWD", c.grid ? `for ${c.grid}` : "for your station"];
+    case "propagation": return ["Propagation", "NOAA and hamqsl.com"];
     case "camera": return [{ reolink: "Reolink camera or recorder", onvif: "ONVIF camera or recorder" }[c.make] ?? "Webcam", String(c.url ?? "").replace(/\?.*$/, "").replace(/\/\/[^/@]*@/, "//")];
     case "http": return [label, c.base_url];
     case "rigctld_server": {
@@ -1613,6 +1619,10 @@ function openRadioForm(name, cfg) {
       <label data-t="rigctld_server" class="check"><input type="checkbox" name="pptt" ${c.allow_ptt ? "checked" : ""}> Clients may transmit (PTT), within the safety rules</label>
       <p class="note" data-t="rigctld_server">In WSJT-X, Log4OM, fldigi and others pick <b>Hamlib NET rigctl</b> and enter this address (127.0.0.1:4532 is their default). They then share the radio with your controllers: ShackHub answers from what it already knows and sends their changes through the same safety rules. With <code>$selector</code> they follow the radio that selector picks. PTT stays off unless you tick it; a client that keyed the radio releases it when it disconnects. With <code>safety: { interlock: true }</code> in the profile, only one radio transmits at a time. To reach it from other computers, listen on <code>0.0.0.0:port</code> and list the allowed clients.</p>
       ${antennaSwitchFields(name, c.kind === "antenna_switch" ? c : null)}
+      <label data-t="weather">Locator of another place (empty: your station)
+        <input name="weather_grid" value="${esc(c.kind === "weather" ? c.grid || "" : "")}" placeholder="JN58td" spellcheck="false" autocapitalize="characters" maxlength="8"></label>
+      <p class="note" data-t="weather">Official warnings of the Deutscher Wetterdienst with wind and gusts, so that you can bring mast and rotator into a safe position in time. They come from <a href="https://brightsky.dev/" target="_blank" rel="noopener">brightsky.dev</a>, which learns the square of your locator (about 5 km) and your internet address. Your locator needs six characters. <b>Never rely on it alone:</b> a storm can come without a warning, and the internet can fail just then.</p>
+      <p class="note" data-t="propagation">Solar flux, K index, radio blackouts and band conditions, from <a href="https://www.swpc.noaa.gov/" target="_blank" rel="noopener">NOAA</a> and <a href="https://www.hamqsl.com/solar.html" target="_blank" rel="noopener">HAMQSL.com by N0NBH</a>. Both learn your internet address. There is nothing to enter.</p>
       <label data-t="camera">Make
         <select name="cam_make">${opts([["reolink", "Reolink, camera or recorder (NVR)"], ["onvif", "Other make with ONVIF, camera or recorder"], ["other", "Address of a picture or video"]], c.kind === "camera" ? c.make || "other" : "reolink")}</select></label>
       <label data-t="camera">Address
@@ -1934,6 +1944,11 @@ function endpointFromForm(f) {
         gain_db: val("hackrf_gain") === "" ? undefined : Number(val("hackrf_gain")), ppm: Number(val("stick_ppm")) || undefined, ...receiverAntennasFromForm(f) });
       break;
     case "antenna_genius": c.address = val("address"); break;
+    case "weather":
+      c.grid = val("weather_grid") || undefined;
+      break;
+    case "propagation":
+      break;
     case "camera": {
       const own = f.cam_make.value === "other", list = (n) => {
         const all = Object.fromEntries(val(n).split("\n").map((l) => l.match(/^\s*([^=]+?)\s*=\s*(\S+)\s*$/)).filter(Boolean).map(([, k, v]) => [k, v]));
@@ -2205,6 +2220,63 @@ function qsoToast(cls, title, detail, ms) {
   setTimeout(() => d.remove(), ms);
   return () => d.remove();
 }
+// ---- a thunderstorm or storm is coming: on every page, until it is over or
+// somebody hides it. A new or worse warning shows again.
+function warningsOf(name) {
+  let all = [];
+  try { all = JSON.parse(app.state.get(`weather.${name}.warnings`) || "[]"); } catch { /* none */ }
+  return all.filter((w) => !w.until || w.until * 1000 > Date.now());
+}
+function spanOf(w) {
+  const day = (t) => { const d = new Date(t * 1000); return (d.toDateString() === new Date().toDateString() ? "" : d.toLocaleDateString([], { weekday: "short" }) + " ") + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }); };
+  const from = w.from * 1000 > Date.now() ? `from ${day(w.from)}` : "now";
+  return w.until ? `${from} until ${day(w.until)}` : from;
+}
+let stormTimer = null;
+const stormSoon = () => { stormTimer ||= setTimeout(() => { stormTimer = null; drawStorm(); }, 100); };
+function drawStorm() {
+  const box = $("#storm"), off = app.profile?.disabled || [];
+  const named = (kind) => Object.entries(app.profile?.endpoints || {}).filter(([n, x]) => x.kind === kind && !off.includes(n)).map(([n]) => n);
+  const all = named("weather").flatMap(warningsOf).filter((w) => w.thunderstorm || w.storm), id = (w) => `${w.event} ${w.level} ${w.until}`;
+  let hidden = [];
+  try { hidden = JSON.parse(localStorage.getItem("shackhub.storm") || "[]"); } catch { /* a private window */ }
+  const show = all.filter((w) => !hidden.includes(id(w)));
+  box.classList.toggle("hidden", !show.length);
+  const is = JSON.stringify([show, show.map(spanOf), named("rotctld"), app.me?.role]);
+  if (box.dataset.is === is) return;
+  box.dataset.is = is;
+  box.className = `storm l${Math.max(0, ...show.map((w) => w.level))}${show.length ? "" : " hidden"}`;
+  if (!show.length) return box.replaceChildren();
+  const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls, textContent: text ?? "" });
+  const text = el("div", "storm-text"), buttons = el("div", "storm-buttons");
+  for (const w of show) { const p = el("p", ""); p.append(el("b", "", w.event[0].toUpperCase() + w.event.slice(1)), ` ${spanOf(w)}`); p.title = w.text; text.append(p); }
+  text.append(el("p", "small", "Source: Deutscher Wetterdienst"));
+  text.append(el("p", "advice", show.some((w) => w.thunderstorm) ? "ShackHub's advice: disconnect and ground your antennas before it arrives, and think of mast and rotator." : "ShackHub's advice: think of mast and rotator."));
+  if (["operator", "admin"].includes(app.me?.role)) {
+    const turn = named("rotctld");
+    for (const r of turn) {
+      const b = el("button", "", turn.length > 1 ? `Park ${r}` : "Park rotator");
+      b.title = `Turns ${r} to its park position`;
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        const a = await api("PUT", `/api/state/radio.${encodeURIComponent(r)}.rot.park`, true).catch(() => null);
+        if (a?.ok) toast("up", `${r} was told to park`, "Watch it until it is there"); else toast("down", `${r} does not park`, a?.data?.message || "ShackHub does not answer");
+        setTimeout(() => { b.disabled = false; }, 3000);
+      });
+      buttons.append(b);
+    }
+  }
+  const hide = el("button", "quiet", "Hide");
+  hide.title = "Hide these warnings in this browser. New ones show again";
+  hide.addEventListener("click", () => {
+    try { localStorage.setItem("shackhub.storm", JSON.stringify([...all.map(id), ...hidden].slice(0, 50))); } catch { box.classList.add("hidden"); return; }
+    drawStorm();
+  });
+  buttons.append(hide);
+  box.replaceChildren(text, buttons);
+}
+setInterval(() => { if (!$("#storm").classList.contains("hidden")) drawStorm(); }, 30000);
+
 function statusChanged(name, before, after) {
   if (!before || before.up === after.up) return;
   if (after.up) toast("up", `${name} connected`);

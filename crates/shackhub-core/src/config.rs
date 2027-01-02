@@ -553,6 +553,10 @@ pub enum PanelControlType {
     WorldMap,
     /// The picture of a webcam, and buttons to turn it.
     Camera,
+    /// Weather warnings and wind.
+    Weather,
+    /// Solar data and band conditions.
+    Propagation,
 }
 
 impl PanelControlType {
@@ -577,6 +581,8 @@ impl PanelControlType {
                 | Self::RttyKeyer
                 | Self::WorldMap
                 | Self::Camera
+                | Self::Weather
+                | Self::Propagation
         )
     }
 
@@ -606,7 +612,9 @@ impl PanelControlType {
             | Self::CwKeyer
             | Self::RttyKeyer
             | Self::WorldMap
-            | Self::Camera => false,
+            | Self::Camera
+            | Self::Weather
+            | Self::Propagation => false,
         }
     }
 }
@@ -818,6 +826,23 @@ pub enum Endpoint {
     AntennaSwitch(AntennaSwitch),
     /// A webcam, to look at the antennas.
     Camera(Camera),
+    /// Weather warnings and wind for the station, from the DWD through
+    /// Bright Sky. Keys are listed in `weather_client.rs`.
+    Weather {
+        /// Another place than `station.grid`; six characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<String>,
+        /// Another server of Bright Sky.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+    },
+    /// Solar data and band conditions from NOAA and hamqsl.com. Keys are
+    /// listed in `propagation_client.rs`.
+    Propagation {
+        /// For tests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+    },
     /// N1MM Logger+ / DXLog.net UDP broadcasts (read only). Keys are listed
     /// in `shackhub_core::logger`. `listen` is one address or a list; the
     /// default takes N1MM's broadcasts (12060) and rotor commands (12040).

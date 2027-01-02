@@ -97,6 +97,22 @@ async fn run(ep: &Endpoint) -> Result<ProbeResult, String> {
             let cam = crate::camera_client::Cam::new(c.clone())?;
             Ok(ok(cam.test().await?, None))
         }
+        Endpoint::Weather { grid, server } => {
+            let place = crate::weather_client::Place::new(server.as_deref(), grid.as_deref())?;
+            let (here, all) = place.warnings().await?;
+            let place = match here.as_str() {
+                "" => "The DWD has no warning area there. It covers Germany only".to_string(),
+                h => format!("The DWD's warnings for {h}: {} now", all.len()),
+            };
+            Ok(ok(place, None))
+        }
+        Endpoint::Propagation { server } => {
+            let from = crate::propagation_client::Sources::new(server.as_deref());
+            let (now, bands) = tokio::join!(from.now(), from.bands());
+            now?;
+            bands?;
+            Ok(ok("NOAA and hamqsl.com answer".into(), None))
+        }
     }
 }
 

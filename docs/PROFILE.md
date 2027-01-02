@@ -234,6 +234,20 @@ from 0: `{ type: camera, camera: nvr, channel: 3 }`.
 
 More in the [README](../README.md#webcams).
 
+### Weather and propagation
+
+```yaml
+endpoints:
+  weather:
+    kind: weather                            # warnings of the DWD and wind, for `station.grid`
+    grid: JO34wd                             # optional: another place, six characters
+  sun:
+    kind: propagation                        # solar data and band conditions, nothing to set
+```
+
+Both know `server`, for tests or a Bright Sky server of your own. The controls `weather` and `propagation` show the first
+device of their kind. More in the [README](../README.md#weather-warnings).
+
 ## Surfaces: controllers and panels
 
 ```yaml
@@ -297,7 +311,7 @@ surfaces:
   `display`, `led`, `meter`, `analog_meter`, `band_map`, `memories`, `rotator`,
   `antenna_switch`, `spectrum`, `audio`, `microphone`, `recorder`, `log_qso`, `send_spot`,
   `ft8`, `cw_skimmer`, `cw_keyer`, `rtty_skimmer`, `rtty_keyer`,
-  `world_map` and `camera`.
+  `world_map`, `camera`, `weather` and `propagation`.
 - `range` is the value at both ends of a knob, fader or meter, `warn` where a
   meter turns red. A meter with `unit: dBm` shows S units.
 - `hotkey`, `key_up` and `key_down` are keys on the keyboard, such as `space`,
