@@ -27,6 +27,7 @@ mod endpoint_util;
 mod ft8_qso;
 mod ft8_stream;
 mod hackrf;
+mod heard_by;
 mod http_client;
 mod hub;
 mod icom_client;

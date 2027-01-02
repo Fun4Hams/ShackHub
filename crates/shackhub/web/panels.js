@@ -4231,28 +4231,61 @@ const panels = (() => {
     return { land: j.land.map(open), borders: j.borders.map(open) };
   }).catch((e) => { coast = null; throw e; });
 
-  // The log of each station location in use, from Wavelog.
+  // The log of each account, from Wavelog: of the operator's station
+  // locations, or of all.
   const worked = new Map(); // place -> { at, busy, stations: Map, problem }
   let workedNews = 0;
   const logNews = new Map(); // call -> when its QSO appeared: it gets a line
-  function workedPlaces() {
+  function workedPlaces(whose = "me") {
     const radios = Object.values(app.profile?.endpoints || {}).flatMap((x) => (x.kind === "wavelog" ? Object.keys(x.radios || {}) : []));
     const all = new Map();
-    for (const r of new Set(radios)) { const p = logPlace(r); if (p) all.set(JSON.stringify([p.endpoint, p.account, p.station]), p); }
-    return { radios: [...new Set(radios)], all };
+    const off = app.profile?.disabled || [], known = Object.entries(app.profile?.endpoints || {}).filter(([n, x]) => x.kind === "wavelog" && !off.includes(n))
+      .flatMap(([endpoint]) => (keep.get("places." + endpoint) || []).flatMap((p) => p.stations.map((s) => ({ endpoint, account: p.account, station: s.id, mine: isMine(s) }))));
+    let use = whose === "all" ? known : known.filter((s) => s.mine);
+    // Nobody's callsign fits: where the QSOs of the radios go.
+    if (!use.length) use = [...new Set(radios)].map(logPlace).filter(Boolean);
+    for (const s of use) {
+      const k = JSON.stringify([s.endpoint, s.account, whose]), p = all.get(k) ?? { endpoint: s.endpoint, account: s.account, stations: [] };
+      if (!p.stations.includes(s.station)) p.stations.push(s.station);
+      all.set(k, p);
+    }
+    for (const p of [...all.values()]) p.stations.sort((a, b) => a - b);
+    const byStations = new Map([...all.values()].map((p) => [JSON.stringify(p), p]));
+    return { radios: [...new Set(radios)], all: byStations };
+  }
+  // The station locations of every Wavelog account, once for each page.
+  const placesRead = new Set();
+  async function readPlaces() {
+    for (const [n, x] of Object.entries(app.profile?.endpoints || {})) {
+      if (x.kind !== "wavelog" || placesRead.has(n) || (app.profile.disabled || []).includes(n)) continue;
+      placesRead.add(n);
+      const a = await api("GET", `/api/qsos/${encodeURIComponent(n)}/stations`).catch(() => null);
+      if (a?.ok) keepPlaces(n, a.data); else setTimeout(() => placesRead.delete(n), 30000);
+    }
   }
   async function readWorked(k, p, now) {
     const w = worked.get(k) ?? { at: 0, stations: null, problem: "" };
     worked.set(k, w);
     if (w.busy || (!now && Date.now() - w.at < 120000)) return;
     w.busy = true;
-    const a = await api("GET", `/api/qsos/${encodeURIComponent(p.endpoint)}/worked?${new URLSearchParams({ account: p.account, station: p.station })}`).catch(() => null);
+    const a = await api("GET", `/api/qsos/${encodeURIComponent(p.endpoint)}/worked?${new URLSearchParams({ account: p.account, stations: p.stations.join() })}`).catch(() => null);
     Object.assign(w, { busy: false, at: Date.now(), problem: a?.ok ? a.data.problem : a?.data?.message || "No answer from ShackHub" });
     if (a?.ok && (a.data.stations.length || !w.stations)) {
       const had = w.stations;
       w.stations = new Map(a.data.stations.map((s) => [s.call, { ...s, at: Date.UTC(+s.time.slice(0, 4), +s.time.slice(4, 6) - 1, +s.time.slice(6, 8), +s.time.slice(8, 10) || 0, +s.time.slice(10, 12) || 0) }]));
       if (had?.size) for (const [call, s] of w.stations) if (s.qsos > (had.get(call)?.qsos ?? 0)) logNews.set(call, Date.now());
     }
+    workedNews++;
+  }
+
+  // Who hears us, from PSK Reporter: one list for all maps of the page.
+  const ears = { at: 0, on: null, call: "", why: "", stations: [] };
+  async function askEars() {
+    if (ears.busy || Date.now() - ears.at < 10000) return;
+    Object.assign(ears, { busy: true, at: Date.now() });
+    const a = await api("GET", "/api/heard_by").catch(() => null);
+    ears.busy = false;
+    if (a?.ok) Object.assign(ears, a.data);
     workedNews++;
   }
 
@@ -4292,7 +4325,7 @@ const panels = (() => {
 
   function worldMap(id, c) {
     const e = el("div", "pc pc-map"), head = el("div", "pc-head"), says = el("span", "pc-says"), tools = el("span", "pc-map-tools"), box = el("div", "pc-globe"), cv = el("canvas"), tip = el("div", "pc-map-tip hidden"), foot = el("div", "pc-map-foot");
-    const store = `map.${name}/${id}`, kept = { view: "flat", heard: true, spots: true, logged: true, fresh: false, since: "all", life: "30", mode: "", band: "", ...keep.get(store) };
+    const store = `map.${name}/${id}`, kept = { view: "flat", heard: true, spots: true, logged: true, hears: true, fresh: false, since: "all", whose: "me", life: "30", mode: "", band: "", ...keep.get(store) };
     const listener = app.me?.role === "listener", own = () => (listener ? null : gridPlace(app.profile?.station?.grid));
     const save = () => { keep.set(store, kept); draw(); };
     const small = (text, title, go) => { const b = el("button", "", text); Object.assign(b, { type: "button", title }); b.addEventListener("click", go); return b; };
@@ -4302,8 +4335,13 @@ const panels = (() => {
     more.setAttribute("aria-label", "Zoom in");
     tools.append(round, less, more);
     head.append(el("span", "pc-label", c.label ?? id), says, tools);
-    const layers = [["heard", "Heard", "What the FT8, CW and RTTY controls of this page decoded"], ["spots", "Spots", "What your DX clusters reported"], ...(listener ? [] : [["logged", "Logged", "The stations in your log in Wavelog"]])].map(([k, text, title]) => {
-      const b = small(text, title, () => { kept[k] = !kept[k]; save(); });
+    const layers = [["heard", "Heard", "What the FT8, CW and RTTY controls of this page decoded"], ["spots", "Spots", "What your DX clusters reported"], ...(listener ? [] : [["logged", "Logged", "The stations in your log in Wavelog"],
+      ["hears", "Hears me", "Who received you. Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."]])].map(([k, text, title]) => {
+      const b = small(text, title, () => {
+        if (k === "hears" && !ears.on) return problem("First switch on “Show on the world map who hears me” under Settings → PSK Reporter");
+        kept[k] = !kept[k];
+        save();
+      });
       b.className = "layer " + k;
       return [k, b];
     });
@@ -4317,16 +4355,17 @@ const panels = (() => {
     };
     const life = choice("life", "How long ago a station was heard or spotted", [["10", "last 10 min"], ["30", "last 30 min"], ["60", "last hour"], ["180", "last 3 hours"]]);
     const since = choice("since", "Which logged stations are shown", [["1", "log: 24 h"], ["7", "log: 7 days"], ["365", "log: 12 months"], ["all", "log: all"]]);
+    const whose = choice("whose", "Whose log is shown", [["me", "my callsign"], ["all", "all callsigns"]]);
     const mode = choice("mode", "Only stations in this mode", [["", "All modes"], ["CW", "CW"], ["RTTY", "RTTY"], ["FT", "FT8 and FT4"], ["PHONE", "Phone"]]);
     const fresh = small("Only new", "Only stations that are not in your log", () => { kept.fresh = !kept.fresh; save(); });
     const mine = small("Radio's band", "Only the bands your radios are on", () => { kept.band = kept.band === "radio" ? "" : "radio"; save(); });
     const bands = el("span", "pc-map-bands"), none = el("div", "pc-map-none hidden");
-    const all = () => { Object.assign(kept, { heard: true, spots: true, logged: true, fresh: false, since: "all", mode: "", band: "" }); for (const [x, k] of [[since, "since"], [mode, "mode"]]) x.value = kept[k]; save(); };
+    const all = () => { Object.assign(kept, { heard: true, spots: true, logged: true, hears: true, fresh: false, since: "all", mode: "", band: "" }); for (const [x, k] of [[since, "since"], [mode, "mode"]]) x.value = kept[k]; save(); };
     none.append(el("span", "", "Nothing with these filters"), small("Show all", "Take all filters off", all));
     const fold = small("Filter", "What the map shows", () => { foot.classList.toggle("open"); });
     fold.className = "fold";
     tools.prepend(fold);
-    foot.append(...layers.map(([, b]) => b), ...(listener ? [] : [fresh]), life, ...(listener ? [] : [since]), mode, mine, bands);
+    foot.append(...layers.map(([, b]) => b), ...(listener ? [] : [fresh]), life, ...(listener ? [] : [since, whose]), mode, mine, bands);
     cv.setAttribute("role", "img");
     box.append(cv, none, tip);
     e.append(head, foot, box);
@@ -4476,7 +4515,7 @@ const panels = (() => {
       const from = signs && countryOf(signs, call);
       return from ? { at: besides(call, from.at, [1.1, 1.6]), where: `about, ${from.name}`, rough: true } : null;
     }
-    const logs = () => (listener || editor ? [] : [...workedPlaces().all.keys()].map((k) => worked.get(k)).filter(Boolean));
+    const logs = () => (listener || editor ? [] : [...workedPlaces(kept.whose).all.keys()].map((k) => worked.get(k)).filter(Boolean));
     function stations() {
       const now = Date.now(), found = new Map(), p = app.profile || {}, off = new Set(p.disabled || []), all = logs();
       const gridIn = (call) => all.map((l) => l.stations?.get(call)?.grid).find(Boolean);
@@ -4484,7 +4523,7 @@ const panels = (() => {
       if (kept.logged) for (const l of all) for (const s of l.stations?.values() ?? []) {
         if (now - s.at > days * 86400000) continue;
         const had = found.get(s.call);
-        if (!(had?.at > s.at)) found.set(s.call, { kind: "logged", call: s.call, at: s.at, grid: s.grid, mode: kindOf(s.mode), band: wide(s.band), text: [s.band, s.mode, `logged ${s.time.slice(0, 4)}-${s.time.slice(4, 6)}-${s.time.slice(6, 8)}`, s.qsos > 1 ? `${s.qsos} QSOs` : ""].filter(Boolean).join(" · ") });
+        if (!(had?.at > s.at)) found.set(s.call, { kind: "logged", call: s.call, at: s.at, grid: s.grid, mode: kindOf(s.mode), band: wide(s.band), on: s.on?.map(([b, m]) => [wide(b), kindOf(m)]), text: [s.band, s.mode, `logged ${s.time.slice(0, 4)}-${s.time.slice(4, 6)}-${s.time.slice(6, 8)}`, s.qsos > 1 ? `${s.qsos} QSOs` : ""].filter(Boolean).join(" · ") });
       }
       const ago = (at) => { const m = Math.max(0, Math.round((now - at) / 60000)); return m ? `${m} min ago` : "now"; };
       const done = (call) => all.some((l) => l.stations?.has(call)) ? " · in the log" : "";
@@ -4497,8 +4536,13 @@ const panels = (() => {
         if (now - s.at > HEARD_MS) { heardHere.delete(call); hearNews.delete(call); continue; }
         if (kept.heard && now - s.at < kept.life * 60000) found.set(call, { kind: "heard", call, at: s.at, old: (now - s.at) / (kept.life * 60000), mode: s.mode, grid: s.grid ?? (call.includes("/") ? "" : gridIn(call)), band: bandAt(s.hz), text: `${(s.hz / 1e6).toFixed(3)} MHz · heard ${ago(s.at)}${done(call)}` });
       }
+      if (kept.hears && !listener && !editor) for (const s of ears.stations) {
+        const at = s.at * 1000, k = "hears " + s.call;
+        if (now - at > kept.life * 60000 || found.get(k)?.at > at) continue;
+        found.set(k, { kind: "hears", call: s.call, at, old: (now - at) / (kept.life * 60000), grid: s.grid, mode: kindOf(s.mode), band: wide(s.band), text: `${s.band} · ${s.mode} · hears you${s.snr === null ? "" : ` with ${s.snr} dB`}, ${ago(at)}` });
+      }
       const known = (call) => all.some((l) => l.stations?.has(call));
-      return [...found.values()].filter((s) => (!kept.mode || s.mode === kept.mode) && !(kept.fresh && !listener && known(s.call)));
+      return [...found.values()].filter((s) => (!kept.mode || s.mode === kept.mode || s.on?.some(([, m]) => m === kept.mode)) && !(kept.fresh && !listener && s.kind !== "hears" && known(s.call)));
     }
     let list = [], listFor = "", nowhere = 0;
     const wide = (b) => String(b ?? "").replace(/^(\d+)m$/, "$1 m");
@@ -4509,31 +4553,39 @@ const panels = (() => {
       if (is === listFor) return;
       listFor = is;
       nowhere = 0;
-      list = stations().flatMap((s) => { const p = placed(s.call, s.grid); if (!p) nowhere++; return p ? [{ ...s, ...p }] : []; });
-      const rank = { logged: 0, spots: 1, heard: 2 };
-      list.sort((a, b) => rank[a.kind] - rank[b.kind] || a.at - b.at);
-      const here = HAM.map(([, , m]) => m).filter((m) => m === kept.band || list.some((s) => s.band === m));
+      list = stations().flatMap((s) => { const p = placed(s.call, s.grid); if (!p) nowhere++; return p ? [{ ...s, when: s.at, ...p }] : []; });
+      const rank = { logged: 0, hears: 1, spots: 2, heard: 3 };
+      list.sort((a, b) => rank[a.kind] - rank[b.kind] || a.when - b.when);
+      // A logged station counts for every band it was worked on, in the mode
+      // that is chosen.
+      const bandsOf = (s) => (s.on ? s.on.filter(([, m]) => !kept.mode || m === kept.mode).map(([b]) => b) : [s.band]);
+      const there = new Set(list.flatMap(bandsOf).filter(Boolean)), usual = HAM.map(([, , m]) => m);
+      if (kept.band && kept.band !== "radio") there.add(kept.band);
+      const here = [...usual.filter((m) => there.has(m)), ...[...there].filter((m) => !usual.includes(m)).sort()];
       bands.replaceChildren(...here.map((m) => {
         const b = small(m, kept.band === m ? "Show all bands" : `Show only ${m}`, () => { kept.band = kept.band === m ? "" : m; save(); });
-        b.style.setProperty("--band", BAND_COLORS[m]);
+        b.style.setProperty("--band", BAND_COLORS[m] ?? "#c3cad4");
         b.classList.toggle("on", !kept.band || kept.band === m || !!onAir?.includes(m));
         b.setAttribute("aria-pressed", kept.band === m);
         return b;
       }));
       const before = list.length;
-      if (kept.band) list = list.filter((s) => (onAir ? onAir.includes(s.band) : s.band === kept.band));
+      if (kept.band) list = list.flatMap((s) => { const b = bandsOf(s).find((x) => (onAir ? onAir.includes(x) : x === kept.band)); return b ? [{ ...s, band: b }] : []; });
       const filters = kept.band || kept.mode || (kept.fresh && !listener) || (kept.since !== "all" && !listener) || layers.some(([k]) => !kept[k]);
       none.classList.toggle("hidden", list.length > 0 || !filters || !(before || heardHere.size || dx.size || logs().some((l) => l.stations?.size)));
       fold.classList.toggle("on", !!filters);
       for (const [b, yes] of [[fresh, kept.fresh], [mine, kept.band === "radio"]]) { b.classList.toggle("on", yes); b.setAttribute("aria-pressed", yes); }
-      for (const [k, b] of layers) { b.classList.toggle("on", kept[k]); b.setAttribute("aria-pressed", kept[k]); }
+      for (const [k, b] of layers) { const yes = kept[k] && (k !== "hears" || !!ears.on); b.classList.toggle("on", yes); b.setAttribute("aria-pressed", yes); }
       since.classList.toggle("hidden", !kept.logged || kept.fresh);
-      life.classList.toggle("hidden", !kept.heard && !kept.spots);
+      whose.classList.toggle("hidden", !kept.logged && !kept.fresh);
+      life.classList.toggle("hidden", !kept.heard && !kept.spots && !(kept.hears && ears.on));
+      const by = list.filter((s) => s.kind === "hears"), far = own() ? by.reduce((m, s) => Math.max(m, bearing(s.at).km), 0) : 0;
       const n = (k) => list.filter((s) => s.kind === k).length, num = (x) => x.toLocaleString("en").replaceAll(",", " "), all = logs();
       const bad = kept.logged && all.find((l) => l.problem)?.problem;
       const wait = kept.logged && all.some((l) => l.busy && !l.stations);
       const has = Object.entries(app.profile?.endpoints || {}).some(([x, y]) => y.kind === "wavelog" && !(app.profile.disabled || []).includes(x));
-      says.textContent = [kept.heard && `${num(n("heard"))} heard`, kept.spots && n("spots") && `${num(n("spots"))} spots`, kept.logged && !listener && (wait ? "reading the log…" : bad ? bad : has ? `${num(n("logged"))} logged` : "")].filter(Boolean).join(" · ");
+      const me = kept.hears && ears.on && !listener && (ears.why || (by.length ? `${num(by.length)} hear you${far ? `, up to ${num(far)} km` : ""}` : "no report of you yet"));
+      says.textContent = [me, kept.heard && `${num(n("heard"))} heard`, kept.spots && n("spots") && `${num(n("spots"))} spots`, kept.logged && !listener && (wait ? "reading the log…" : bad ? bad : has ? `${num(n("logged"))} logged` : "")].filter(Boolean).join(" · ");
       says.classList.toggle("bad", !!bad);
       says.title = [says.textContent, kept.logged && !listener && !has ? "Logged stations come from Wavelog" : "", nowhere ? `${nowhere} without a place` : ""].filter(Boolean).join(". ");
       cv.setAttribute("aria-label", `World map: ${says.textContent}`);
@@ -4584,6 +4636,14 @@ const panels = (() => {
           g.setLineDash([]);
         }
       }
+      if (me) for (const s of list) {
+        if (s.kind !== "hears") continue;
+        g.strokeStyle = BAND_COLORS[s.band] ?? "#c3cad4";
+        g.globalAlpha = 0.32 * (1 - 0.7 * s.old);
+        g.lineWidth = 1;
+        way(g, me, s.at);
+      }
+      g.globalAlpha = 1;
       dots = [];
       for (const s of list) {
         const [x, y] = screen(flatten(...s.at));
@@ -4594,6 +4654,7 @@ const panels = (() => {
         g.globalAlpha = s.kind === "logged" ? 0.6 : 1 - 0.65 * s.old;
         g.beginPath();
         if (s.kind === "logged") { g.arc(x, y, 1.9 * big, 0, 7); g.fill(); continue; }
+        if (s.kind === "hears") { const k = 4.6 * big; g.moveTo(x, y - k); g.lineTo(x + k, y); g.lineTo(x, y + k); g.lineTo(x - k, y); g.closePath(); g.lineWidth = 2; g.stroke(); continue; }
         if (s.kind === "spots") { const k = 4 * big; g.moveTo(x, y - k); g.lineTo(x + k, y + k * 0.8); g.lineTo(x - k, y + k * 0.8); g.closePath(); g.fill(); continue; }
         g.arc(x, y, 4.2 * big, 0, 7);
         g.fill();
@@ -4645,7 +4706,7 @@ const panels = (() => {
       g.lineJoin = "round";
       g.strokeStyle = "rgba(8,11,15,.85)";
       g.fillStyle = "#e6e9ee";
-      const named = dots.filter((d) => d.s.kind === "heard").sort((a, b) => b.s.at - a.s.at);
+      const named = dots.filter((d) => d.s.kind === "heard").sort((a, b) => b.s.when - a.s.when);
       for (const d of [...named, ...(z >= 4 ? dots.filter((o) => o.s.kind !== "heard").reverse() : [])]) {
         if (full.length > 90) break;
         const b = [d.x + 7, d.y - 6, d.x + 9 + d.s.call.length * 6.4, d.y + 6];
@@ -4660,7 +4721,7 @@ const panels = (() => {
     // ------------------------------------------------------- mouse and finger
     const spot = (ev) => { const r = cv.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; };
     function under([x, y], reach) {
-      const rank = { logged: 4, spots: 1, heard: 0 };
+      const rank = { logged: 4, hears: 2, spots: 1, heard: 0 };
       let best = null, far = reach;
       for (const d of dots) { const k = Math.hypot(d.x - x, d.y - y) + (Math.hypot(d.x - x, d.y - y) < reach ? rank[d.s.kind] : 0); if (k < far) { far = k; best = d; } }
       return best;
@@ -4727,10 +4788,11 @@ const panels = (() => {
     async function tick() {
       draw();
       if (listener || editor) return;
-      const { radios, all } = workedPlaces(), now = soon;
+      askEars();
+      await readPlaces();
+      const now = soon;
       soon = false;
-      for (const [k, p] of all) readWorked(k, p, now);
-      if (!all.size && !tick.asked) { tick.asked = true; for (const r of radios) await loadPlaces(r); }
+      for (const [k, p] of workedPlaces(kept.whose).all) readWorked(k, p, now);
     }
     maps.add({ el: e, tick });
     return {

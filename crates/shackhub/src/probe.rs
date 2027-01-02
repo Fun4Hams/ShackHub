@@ -353,7 +353,11 @@ async fn wavelog(
                         .into_iter()
                         .filter(|r| !scopes.iter().any(|s| s == r))
                         .collect();
-                    if missing.is_empty() {
+                    if missing.is_empty() && !scopes.iter().any(|s| s == "qso:read") {
+                        Ok(format!(
+                            "{name} (v2; for the world map it also needs qso:read)"
+                        ))
+                    } else if missing.is_empty() {
                         Ok(format!("{name} (v2)"))
                     } else {
                         Ok(format!(

@@ -452,9 +452,12 @@ and takes the best. One thread for each receiver does it all. `examples/cw_band.
 
 A `world_map` control needs no mapping. The page draws it itself: `web/coast.json` (Natural Earth, built by
 `tools/build_coast.py`), stations from the decoders and clusters of the page, and
-`GET /api/qsos/{endpoint}/worked?account=&station=` with each station of the log once. `shackhub-core/src/worked.rs` asks
+`GET /api/qsos/{endpoint}/worked?account=&stations=1,2` with each station of the log once. `shackhub-core/src/worked.rs` asks
 Wavelog for ADIF in pieces, from the last QSO it has; the Wavelog endpoint keeps the result in memory, asks at most once a minute
 unless it has just logged a QSO, and begins anew after 6 hours, because QSOs may have been deleted.
+
+`heard_by.rs` holds one MQTT connection to mqtt.pskreporter.info while `psk_reporter.heard_by` is on, subscribed to the
+callsign of `station` only, and keeps the latest report for each station and band for 3 hours; `GET /api/heard_by` gives them to the maps.
 
 A `cw_keyer` control sends CW text through the state: `radio.x.cw.send` takes the text,
 `radio.x.tx.cw` is on while it is sent and stops it when set to off. `cw_keyer.rs` cleans the

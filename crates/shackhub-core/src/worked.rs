@@ -22,9 +22,11 @@ pub struct Worked {
     /// UTC, such as `202612261750`.
     pub time: String,
     pub qsos: u32,
+    /// Every band and mode it was worked in.
+    pub on: Vec<(String, String)>,
 }
 
-/// What is known of the log of one station location.
+/// What is known of the log of some station locations.
 #[derive(Debug, Default)]
 pub struct Log {
     pub stations: HashMap<String, Worked>,
@@ -33,12 +35,19 @@ pub struct Log {
 }
 
 /// Address and body to ask for the QSOs after `since`.
-pub fn request(url: &str, token: &str, station: u32, since: u64) -> (String, Option<Json>) {
+pub fn request(url: &str, token: &str, stations: &[u32], since: u64) -> (String, Option<Json>) {
     let base = api_base(url);
     if is_v2(token) {
+        let ids: Vec<String> = stations.iter().map(u32::to_string).collect();
+        let station = ids.join(",");
         let q = format!("format=adif&station_id={station}&since_id={since}&per_page={PIECE}");
         (format!("{base}/api/v2/qso?{q}"), None)
     } else {
+        // Older ones take a single number only.
+        let station = match stations {
+            [one] => json!(one),
+            all => json!(all),
+        };
         let body = json!({ "key": token, "station_id": station, "fetchfromid": since });
         (format!("{base}/api/get_contacts_adif"), Some(body))
     }
@@ -78,11 +87,17 @@ impl Log {
             _ => std::mem::take(&mut w.grid),
         };
         let qsos = w.qsos + 1;
+        let mut on = std::mem::take(&mut w.on);
+        let this = (q.band.clone(), q.mode.clone());
+        if !on.contains(&this) {
+            on.push(this);
+        }
         if q.time >= w.time {
             *w = q;
         }
         w.grid = grid;
         w.qsos = qsos;
+        w.on = on;
     }
 }
 
@@ -161,6 +176,8 @@ mod tests {
             (w.grid.as_str(), w.time.as_str()),
             ("JN58TD", "202601051200")
         );
+        let on: Vec<_> = w.on.iter().map(|(b, m)| (&**b, &**m)).collect();
+        assert_eq!(on, [("20m", "FT4"), ("15m", "SSB"), ("10m", "SSB")]);
         let k = &log.stations["K1NO1"];
         assert_eq!((k.band.as_str(), k.mode.as_str()), ("40m", "CW"));
         // Nothing new: Wavelog starts again at 0.
@@ -172,13 +189,20 @@ mod tests {
 
     #[test]
     fn both_apis_are_asked_in_their_own_way() {
-        let (url, body) = request("https://log.example", "wl2_x", 3, 12);
-        assert!(url
-            .ends_with("/index.php/api/v2/qso?format=adif&station_id=3&since_id=12&per_page=5000"));
+        let (url, body) = request("https://log.example", "wl2_x", &[3, 5], 12);
+        assert!(url.ends_with(
+            "/index.php/api/v2/qso?format=adif&station_id=3,5&since_id=12&per_page=5000"
+        ));
         assert!(body.is_none());
-        let (url, body) = request("https://log.example", "key", 3, 12);
+        let (url, body) = request("https://log.example", "key", &[3], 12);
         assert!(url.ends_with("/index.php/api/get_contacts_adif"));
-        assert_eq!(body.unwrap()["fetchfromid"], 12);
+        let body = body.unwrap();
+        assert_eq!(
+            (&body["fetchfromid"], &body["station_id"]),
+            (&json!(12), &json!(3))
+        );
+        let (_, body) = request("https://log.example", "key", &[3, 5], 12);
+        assert_eq!(body.unwrap()["station_id"], json!([3, 5]));
 
         let mut log = Log::default();
         let full = json!({ "data": { "exported": 5000, "lastfetchedid": 9000, "adif": ADIF } });

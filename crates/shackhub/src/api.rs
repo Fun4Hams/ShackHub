@@ -33,11 +33,12 @@
 //! - `GET  /api/qsos/{endpoint}/stations` the station locations of its accounts
 //! - `GET  /api/qsos/{endpoint}/lookup?account=&radio=&mode=&call=&callbook=` what Wavelog knows
 //! - `GET`, `PUT /api/contest`      the contest and its number: `{on, name, sent, count}`
-//! - `GET  /api/qsos/{endpoint}/worked?account=&station=` the stations in the log of a station location
+//! - `GET  /api/qsos/{endpoint}/worked?account=&stations=1,2` the stations in the log of these station locations
 //! - `GET  /api/qsos`               QSOs that are not in Wavelog yet
 //! - `POST`, `DELETE /api/qsos/waiting/{id}` send one again now, or give it up
 //! - `POST /api/spots/{cluster}`    send a spot to a DX cluster (see `shackhub_core::dxcluster::NewSpot`)
-//! - `PUT  /api/psk_reporter`      set `{enabled, antenna}`: tell PSK Reporter what FT8 and FT4 hear
+//! - `PUT  /api/psk_reporter`      set `{enabled, antenna, heard_by}`: tell PSK Reporter what FT8 and FT4 hear, and ask it who hears us
+//! - `GET  /api/heard_by`          the stations that hear us, if that is switched on
 //! - `PUT  /api/station`           set `{call, grid}` for FT8 and FT4, or remove it (empty)
 //! - `PUT  /api/qrz`               set `{username, password}` for QRZ.com, or remove it (empty)
 //! - `PUT  /api/operators`         others who take turns: `[{call, grid}, …]`
@@ -55,6 +56,7 @@ use crate::audio_stream::{For, Source};
 use crate::auth::{self, Auth, Who};
 use crate::endpoint_util::json_to_value;
 use crate::ft8_qso::{Command, Env, Operators, Settings, Start};
+use crate::heard_by::Ears;
 use crate::hub::Hub;
 use crate::listener::{Allowed, Seat, Seats};
 use crate::opus::Compressor;
@@ -149,6 +151,7 @@ struct Api {
     qrz: crate::qrz_client::Client,
     places: crate::place_client::Client,
     psk: Reporter,
+    ears: Ears,
     contest: std::sync::Arc<crate::contest::Counter>,
     seats: Seats,
 }
@@ -268,6 +271,7 @@ pub async fn serve(
         .route("/api/station", axum::routing::put(put_station))
         .route("/api/operators", axum::routing::put(put_operators))
         .route("/api/operator", axum::routing::put(put_operator))
+        .route("/api/heard_by", get(heard_by))
         .route("/api/psk_reporter", axum::routing::put(put_psk_reporter))
         .route("/api/qrz", axum::routing::put(put_qrz))
         .route("/api/callbook", get(callbook))
@@ -345,6 +349,21 @@ pub async fn serve(
         let (events, path) = (events.clone(), path.clone());
         Reporter::start(move |radio| psk_setup(events.clone(), path.clone(), radio))
     };
+    let ears = {
+        let path = path.clone();
+        let mut seen = None;
+        let mut last = None;
+        let look = move || {
+            let m = std::fs::metadata(&path).ok()?;
+            let is = Some((m.modified().ok()?, m.len()));
+            if is != seen {
+                last = ears_setup(&path);
+                seen = is;
+            }
+            last.clone()
+        };
+        Ears::start(look)
+    };
     let api = Api {
         events: events.clone(),
         contest: std::sync::Arc::new(crate::contest::Counter::beside(&path, hub.clone())),
@@ -361,6 +380,7 @@ pub async fn serve(
         qrz: Default::default(),
         places: Default::default(),
         psk,
+        ears,
         path,
         listen: std::sync::Arc::new(listen_tx),
         flag,
@@ -1043,7 +1063,7 @@ async fn put_psk_reporter(
 ) -> impl IntoResponse {
     let r = async {
         not_transmitting(&api).await?;
-        if new.enabled {
+        if new.enabled || new.heard_by {
             station(&api)?;
         }
         let text = api.read_profile()?;
@@ -1051,7 +1071,9 @@ async fn put_psk_reporter(
         let new = PskReporter {
             enabled: new.enabled,
             antenna: new.antenna.trim().chars().take(80).collect(),
-            server: old.and_then(|o| o.server),
+            server: old.as_ref().and_then(|o| o.server.clone()),
+            heard_by: new.heard_by,
+            heard_by_server: old.and_then(|o| o.heard_by_server),
         };
         let keep = (new != PskReporter::default()).then_some(&new);
         let text = profile_edit::set_psk_reporter(&text, keep)?;
@@ -1362,7 +1384,7 @@ async fn qso_lookup(
 #[derive(serde::Deserialize)]
 struct WorkedQuery {
     account: String,
-    station: u32,
+    stations: String,
 }
 
 async fn qsos_worked(
@@ -1370,9 +1392,15 @@ async fn qsos_worked(
     Path(endpoint): Path<String>,
     Query(q): Query<WorkedQuery>,
 ) -> Response {
+    let ids: Result<Vec<u32>, _> = q.stations.split(',').map(str::parse).collect();
+    let Ok(mut stations) = ids else {
+        return outcome(Err("`stations` are numbers such as 1,2".into())).into_response();
+    };
+    stations.sort_unstable();
+    stations.dedup();
     let ask = |reply| Ask::Worked {
         account: q.account,
-        station: q.station,
+        stations,
         reply,
     };
     json_or_why(api.wavelog(&endpoint, ask).await)
@@ -2689,6 +2717,21 @@ async fn psk_setup(
         antenna: psk.antenna,
         server: psk.server,
     }))
+}
+
+/// Whether to ask who hears us, and with which callsign.
+fn ears_setup(profile: &std::path::Path) -> Option<crate::heard_by::Setup> {
+    let p = Profile::from_yaml(&std::fs::read_to_string(profile).ok()?).ok()?;
+    let psk = p.psk_reporter.filter(|x| x.heard_by)?;
+    let server = psk.heard_by_server;
+    Some(crate::heard_by::Setup {
+        call: p.station?.checked().ok()?.call,
+        server: server.unwrap_or_else(|| crate::heard_by::SERVER.into()),
+    })
+}
+
+async fn heard_by(State(api): State<Api>) -> Json<crate::heard_by::HeardBy> {
+    Json(api.ears.now())
 }
 
 /// Who transmits here.

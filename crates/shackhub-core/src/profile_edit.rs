@@ -1252,6 +1252,7 @@ feedback:
             enabled: true,
             antenna: "Dipole: 10 m \"up\", #1".into(),
             server: None,
+            ..Default::default()
         };
         let on = set_psk_reporter(text, Some(&p)).unwrap();
         let read = |t: &str| Profile::from_yaml(t).unwrap().psk_reporter;
