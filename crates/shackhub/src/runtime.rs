@@ -136,6 +136,8 @@ pub enum EndpointCmd {
     },
     /// For a Wavelog endpoint, from a page's QSO form.
     Wavelog(crate::wavelog_client::Ask),
+    /// For a webcam, from a page.
+    Camera(crate::camera_client::Ask),
     /// For a DX cluster, from a page.
     Spot(crate::dxcluster_client::Ask),
 }
@@ -447,6 +449,7 @@ impl Generation {
                     let signals = hub.signals();
                     tokio::spawn(crate::rtl_tcp_client::run(name, cfg, signals, rx, ev))
                 }
+                Endpoint::Camera(cfg) => tokio::spawn(crate::camera_client::run(name, cfg, rx, ev)),
                 Endpoint::AntennaSwitch(cfg) => {
                     tokio::spawn(crate::antenna_switch_client::run(name, cfg, rx, ev))
                 }
@@ -1265,6 +1268,13 @@ fn handle_api(ctx: &mut Ctx, req: crate::api::ApiRequest, now: f64) -> Vec<Effec
             // way back: that tells the page.
             if let Some(tx) = ctx.gen.as_ref().and_then(|g| g.endpoints.get(&endpoint)) {
                 let _ = tx.send(EndpointCmd::Wavelog(ask));
+            }
+            Vec::new()
+        }
+        ApiRequest::Camera { endpoint, ask } => {
+            // As above.
+            if let Some(tx) = ctx.gen.as_ref().and_then(|g| g.endpoints.get(&endpoint)) {
+                let _ = tx.send(EndpointCmd::Camera(ask));
             }
             Vec::new()
         }

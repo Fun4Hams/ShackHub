@@ -18,6 +18,7 @@ mod antenna_switch_client;
 mod api;
 mod audio_stream;
 mod auth;
+mod camera_client;
 mod console;
 mod contest;
 mod default_profile;

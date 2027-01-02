@@ -187,7 +187,7 @@ pub fn needed_role(method: &Method, path: &str) -> Role {
         (
             true,
             "state" | "status" | "profile" | "ws" | "spectrum" | "audio" | "ft8" | "cw" | "rtty"
-            | "host" | "me" | "contest",
+            | "host" | "me" | "contest" | "camera",
         ) if rest != "profile/yaml" => Role::Viewer,
         (false, "state") if *method == Method::PUT => Role::Operator,
         // Storing a frequency or a direction is part of operating a radio.
@@ -195,6 +195,7 @@ pub fn needed_role(method: &Method, path: &str) -> Role {
         // Logging QSOs too, and it uses the callbook accounts.
         (_, "qsos" | "contest" | "operator") | (true, "callbook" | "places") => Role::Operator,
         (_, "spots") => Role::Operator,
+        (false, "camera") => Role::Operator,
         // They have what other people said, and take up disk space.
         (_, "recordings") | (true, "record") => Role::Operator,
         // POST /api/mappings/{name} presses a mapped button.
