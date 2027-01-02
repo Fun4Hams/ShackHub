@@ -772,9 +772,9 @@ enum Source {
     Http(reqwest::Response),
     Ffmpeg {
         /// Ends with it.
-        _program: tokio::process::Child,
-        pictures: tokio::process::ChildStdout,
-        errors: tokio::process::ChildStderr,
+        _program: Box<tokio::process::Child>,
+        pictures: Box<tokio::process::ChildStdout>,
+        errors: Box<tokio::process::ChildStderr>,
     },
 }
 
@@ -812,9 +812,9 @@ impl Source {
         // If it is gone already, its errors say why.
         let _ = say.write_all(list.as_bytes()).await;
         Ok(Source::Ffmpeg {
-            _program: p,
-            pictures,
-            errors,
+            _program: p.into(),
+            pictures: pictures.into(),
+            errors: errors.into(),
         })
     }
 
