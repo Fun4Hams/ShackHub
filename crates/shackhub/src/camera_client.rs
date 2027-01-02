@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{json, Value as Json};
 use shackhub_core::config::{Camera, CameraMake};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch, Mutex};
@@ -182,6 +182,8 @@ pub struct Cam {
     /// Small and large.
     kept: [Kept; 2],
     stream: Mutex<Option<Stream>>,
+    /// Reolink: where it is, if it sends http on to https.
+    moved: OnceLock<String>,
     /// Reolink: the token, and until when it is good.
     token: Mutex<Option<(String, Instant)>>,
     about: Mutex<Option<(About, BTreeMap<String, i64>)>>,
@@ -230,6 +232,7 @@ impl Cam {
             client,
             kept: Default::default(),
             stream: Default::default(),
+            moved: Default::default(),
             token: Default::default(),
             about: Default::default(),
         })
@@ -342,7 +345,8 @@ impl Cam {
     // ------------------------------------------------------------- Reolink
 
     fn api(&self, query: &[(&str, &str)]) -> Result<reqwest::Url, String> {
-        let base = self.cfg.url.trim().trim_end_matches('/');
+        let base = self.moved.get().unwrap_or(&self.cfg.url);
+        let base = base.trim().trim_end_matches('/');
         let base = base.trim_end_matches("/cgi-bin/api.cgi");
         reqwest::Url::parse_with_params(&format!("{base}/cgi-bin/api.cgi"), query)
             .map_err(|e| format!("The address is not right: {e}"))
@@ -353,6 +357,15 @@ impl Cam {
         if let Some((t, until)) = token.as_ref() {
             if Instant::now() < *until {
                 return Ok(t.clone());
+            }
+        }
+        // A login sent there would arrive empty, so look first.
+        if self.moved.get().is_none() {
+            let asked = self.api(&[])?;
+            let r = self.client.get(asked.clone()).send().await;
+            let now = r.map_err(failed)?.url().origin();
+            if now != asked.origin() {
+                let _ = self.moved.set(now.ascii_serialization());
             }
         }
         let c = &self.cfg;
@@ -914,7 +927,9 @@ mod tests {
                 .count();
             let j: Json = serde_json::from_str(&body).unwrap_or_default();
             let p = &j[0]["param"];
-            let mut say = q["cmd"].clone();
+            let Some(mut say) = q.get("cmd").cloned() else {
+                return bad(-1).into_response();
+            };
             if say == "PtzCtrl" {
                 say = format!("{} {}", p["op"].as_str().unwrap(), p["id"]);
             }
@@ -1006,11 +1021,6 @@ mod tests {
             said.ends_with(&format!("1 stored positions{list}")),
             "{said}"
         );
-        // A wrong channel still shows the right ones.
-        seen.lock().unwrap().clear();
-        let wrong = "make: reolink\nusername: a\npassword: secret\n";
-        let wrong = cam(url, wrong).test().await.unwrap_err();
-        assert!(wrong.ends_with(list), "{wrong}");
         seen.lock().unwrap().clear();
         let (go, asks) = unbounded_channel();
         tokio::spawn(steer(c, asks));
@@ -1029,5 +1039,22 @@ mod tests {
         assert!(ask(Steer::Go("pos4".into())).await.is_err());
         assert!(ask(Steer::Move("explode".into())).await.is_err());
         assert_eq!(seen.lock().unwrap().last().unwrap(), "ToPos 3");
+        // A wrong channel still shows the right ones.
+        seen.lock().unwrap().clear();
+        let wrong = "make: reolink\nusername: a\npassword: secret\n";
+        let wrong = cam(url.clone(), wrong).test().await.unwrap_err();
+        assert!(wrong.ends_with(list), "{wrong}");
+        // Recorders send http on to https; the login must not get lost.
+        seen.lock().unwrap().clear();
+        let to = axum::response::Redirect::to(&url);
+        let door = axum::Router::new().fallback(move || async { to });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, door).await });
+        let c = cam(
+            at,
+            "make: reolink\nchannel: 1\nusername: a\npassword: secret\n",
+        );
+        assert_eq!(&c.picture(false).await.unwrap().data[..], JPEG);
     }
 }
