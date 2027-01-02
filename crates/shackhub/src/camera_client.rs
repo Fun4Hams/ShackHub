@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Webcams (`kind: camera`), to look at antennas. ShackHub asks the camera
 //! and the pages ask ShackHub, so no page needs the camera's password.
-//! Pictures: a JPEG address, an MJPEG stream (its latest picture), or a
+//! Pictures: a JPEG address, an MJPEG stream (its latest picture), RTSP
+//! (an installed FFmpeg makes an MJPEG stream of it), or a
 //! Reolink camera or recorder. A recorder has a channel for each camera, all
 //! with one login. A camera that turns is moved only while a page keeps
 //! asking for it.
@@ -17,10 +18,14 @@ use shackhub_core::config::{Camera, CameraMake};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch, Mutex};
 
 const PATIENCE: Duration = Duration::from_secs(10);
+/// FFmpeg can start only with a whole picture, and some cameras send one
+/// rarely.
+const START: Duration = Duration::from_secs(20);
 /// Several pages share a picture that is not older.
 const SHARE: Duration = Duration::from_millis(400);
 /// A stream nobody looks at any more is closed.
@@ -300,11 +305,19 @@ impl Cam {
             match self.stream_picture().await {
                 // Nothing newer to keep.
                 Some(r) => return r,
+                None if rtsp(&self.cfg.url) => {
+                    let program = Source::ffmpeg(&self.cfg).await?;
+                    return self.open_stream(program, "ffmpeg").await;
+                }
                 None => {
                     let r = self.get(&self.cfg.url).await?;
                     let kind = content_type(&r);
                     if kind.starts_with("multipart/") {
-                        return self.open_stream(r).await;
+                        let b = kind
+                            .split(';')
+                            .find_map(|p| p.trim().strip_prefix("boundary="));
+                        let b = b.unwrap_or("").trim_matches('"').trim_start_matches("--");
+                        return self.open_stream(Source::Http(r), b).await;
                     }
                     image(kind, whole(r).await?)?
                 }
@@ -366,12 +379,12 @@ impl Cam {
             *s.wanted.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
             s.latest.clone()
         };
-        let r = tokio::time::timeout(PATIENCE, latest.wait_for(Option::is_some)).await;
+        let r = tokio::time::timeout(START, latest.wait_for(Option::is_some)).await;
         let r = r.ok()?.ok()?.clone();
         r.filter(Result::is_ok)
     }
 
-    async fn open_stream(&self, r: reqwest::Response) -> Result<Picture, String> {
+    async fn open_stream(&self, from: Source, boundary: &str) -> Result<Picture, String> {
         let (tx, latest) = watch::channel(None);
         let wanted = Arc::new(StdMutex::new(Instant::now()));
         let mut mine = latest.clone();
@@ -379,8 +392,8 @@ impl Cam {
             latest,
             wanted: wanted.clone(),
         });
-        tokio::spawn(read_stream(r, tx, wanted));
-        let first = tokio::time::timeout(PATIENCE, mine.wait_for(Option::is_some)).await;
+        tokio::spawn(read_stream(from, Parts::new(boundary), tx, wanted));
+        let first = tokio::time::timeout(START, mine.wait_for(Option::is_some)).await;
         match first {
             Ok(Ok(p)) => p.clone().unwrap_or(Err("No picture".into())),
             Ok(Err(_)) => Err("The camera's stream ended without a picture".into()),
@@ -712,28 +725,160 @@ fn image(kind: String, data: Bytes) -> Result<Picture, String> {
     })
 }
 
+fn rtsp(url: &str) -> bool {
+    url.starts_with("rtsp://") || url.starts_with("rtsps://")
+}
+
+/// What FFmpeg is to play. It reads this from its input, because everybody
+/// on the computer can see the arguments of a program.
+fn playlist(cfg: &Camera) -> Result<String, String> {
+    let wrong = || "The address is not right".to_string();
+    let mut u = reqwest::Url::parse(cfg.url.trim()).map_err(|_| wrong())?;
+    if let (Some(user), "") = (
+        cfg.username.as_ref().filter(|u| !u.is_empty()),
+        u.username(),
+    ) {
+        u.set_username(user).map_err(|_| wrong())?;
+        u.set_password(cfg.password.as_deref())
+            .map_err(|_| wrong())?;
+    }
+    let u = u.to_string().replace('\'', "%27");
+    if u.chars().any(char::is_control) {
+        return Err(wrong());
+    }
+    Ok(format!(
+        "ffconcat version 1.0\nfile '{u}'\noption rtsp_transport tcp\n"
+    ))
+}
+
+/// Why FFmpeg gave up, without the address: it can hold a password. Words,
+/// not numbers, which are also in the memory addresses it writes.
+fn ffmpeg_says(text: &str) -> String {
+    let has = |all: &[&str]| all.iter().any(|w| text.contains(w));
+    if has(&["Unauthorized", "authorization failed", "Forbidden"]) {
+        "The camera does not accept the user name and password"
+    } else if has(&["Not Found", "Not found"]) {
+        "The camera has nothing at this address"
+    } else if has(&["refused", "timed out", "No route", "unreachable", "resolve"]) {
+        "The camera can't be reached"
+    } else {
+        "FFmpeg can't read the camera's stream"
+    }
+    .into()
+}
+
+/// Where the pieces of an MJPEG stream come from.
+enum Source {
+    Http(reqwest::Response),
+    Ffmpeg {
+        /// Ends with it.
+        _program: tokio::process::Child,
+        pictures: tokio::process::ChildStdout,
+        errors: tokio::process::ChildStderr,
+    },
+}
+
+impl Source {
+    async fn ffmpeg(cfg: &Camera) -> Result<Self, String> {
+        let list = playlist(cfg)?;
+        let name = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
+        // Beside ShackHub, or where the system finds it.
+        let beside = std::env::current_exe()
+            .ok()
+            .map(|p| p.with_file_name(&name));
+        let program = beside.filter(|p| p.is_file()).unwrap_or(name.into());
+        let mut c = tokio::process::Command::new(program);
+        c.args(["-hide_banner", "-loglevel", "error", "-f", "concat"])
+            .args(["-safe", "0", "-protocol_whitelist"])
+            .arg("pipe,rtsp,rtsps,tcp,tls,rtp,udp,crypto")
+            .args(["-i", "pipe:0", "-an", "-vf"])
+            .arg("fps=5,scale='min(1920,iw)':-2")
+            .args(["-q:v", "5", "-f", "mpjpeg", "pipe:1"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000); // no window
+        let mut p = c.spawn().map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "RTSP needs the program FFmpeg on the computer ShackHub runs on. Install it and start ShackHub again".to_string(),
+            _ => format!("FFmpeg does not start: {e}"),
+        })?;
+        let (Some(mut say), Some(pictures), Some(errors)) =
+            (p.stdin.take(), p.stdout.take(), p.stderr.take())
+        else {
+            return Err("FFmpeg does not start".into());
+        };
+        // If it is gone already, its errors say why.
+        let _ = say.write_all(list.as_bytes()).await;
+        Ok(Source::Ffmpeg {
+            _program: p,
+            pictures,
+            errors,
+        })
+    }
+
+    /// The next piece, or why there is none.
+    async fn chunk(&mut self, wait: Duration) -> Result<Bytes, Option<String>> {
+        match self {
+            // It has a time limit of its own.
+            Source::Http(r) => r.chunk().await.ok().flatten().ok_or(None),
+            Source::Ffmpeg {
+                pictures, errors, ..
+            } => {
+                let mut b = vec![0; 64 << 10];
+                let mut said = Vec::new();
+                let end = tokio::time::Instant::now() + wait;
+                loop {
+                    let mut e = [0; 1024];
+                    tokio::select! {
+                        biased;
+                        n = pictures.read(&mut b) => match n {
+                            Ok(n) if n > 0 => {
+                                b.truncate(n);
+                                return Ok(b.into());
+                            }
+                            _ => {
+                                let mut rest = errors.take(8 << 10);
+                                let rest = rest.read_to_end(&mut said);
+                                let _ = tokio::time::timeout(Duration::from_secs(1), rest).await;
+                                return Err(Some(ffmpeg_says(&String::from_utf8_lossy(&said))));
+                            }
+                        },
+                        // Read on, or it would stop when the pipe is full.
+                        Ok(n) = errors.read(&mut e) => {
+                            said.extend_from_slice(&e[..n]);
+                            said.drain(..said.len().saturating_sub(8 << 10));
+                            if n == 0 {
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                        }
+                        _ = tokio::time::sleep_until(end) => {
+                            return Err(Some("The camera's stream has stopped".into()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn read_stream(
-    mut r: reqwest::Response,
+    mut from: Source,
+    mut parts: Parts,
     tx: watch::Sender<Option<Result<Picture, String>>>,
     wanted: Arc<StdMutex<Instant>>,
 ) {
-    let kind = content_type(&r);
-    let boundary = kind
-        .split(';')
-        .find_map(|p| p.trim().strip_prefix("boundary="));
-    let boundary = boundary
-        .unwrap_or("")
-        .trim_matches('"')
-        .trim_start_matches("--");
-    let mut parts = Parts::new(boundary);
+    let mut wait = START;
     loop {
         let idle = wanted.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
-        if idle > IDLE {
+        if idle > IDLE.max(wait) {
             return;
         }
-        match r.chunk().await {
-            Ok(Some(c)) => {
+        match from.chunk(wait).await {
+            Ok(c) => {
                 if let Some(p) = parts.add(&c) {
+                    wait = PATIENCE;
                     let p = image(String::new(), p).map(|p| Picture { live: true, ..p });
                     let _ = tx.send(Some(p));
                 }
@@ -741,7 +886,12 @@ async fn read_stream(
                     return;
                 }
             }
-            _ => return,
+            Err(why) => {
+                if let Some(why) = why {
+                    let _ = tx.send(Some(Err(why)));
+                }
+                return;
+            }
         }
     }
 }
@@ -905,6 +1055,26 @@ mod tests {
     use std::collections::HashMap;
 
     const JPEG: &[u8] = b"\xff\xd8 a picture \xff\xd9";
+
+    #[test]
+    fn what_ffmpeg_gets_and_says() {
+        let list = |y: &str| match endpoint(&format!("kind: camera\n{y}")) {
+            shackhub_core::config::Endpoint::Camera(c) => playlist(&c).unwrap(),
+            _ => unreachable!(),
+        };
+        let got = list("url: \"rtsp://10.0.0.5:554/h264Preview_01_sub\"\nusername: me\npassword: \"a'b@c/d\"\n");
+        let want = "file 'rtsp://me:a%27b%40c%2Fd@10.0.0.5:554/h264Preview_01_sub'\n";
+        assert!(got.contains(want), "{got}");
+        // A login in the address stays.
+        let got = list("url: \"rtsp://x:y@cam/1\"\nusername: me\n");
+        assert!(got.contains("'rtsp://x:y@cam/1'"), "{got}");
+        let e = ffmpeg_says("[tcp @ 0x55404401] Connection refused");
+        assert!(e.contains("reached"), "{e}");
+        let e = ffmpeg_says(
+            "Impossible to open 'rtsp://me:secret@cam/1'\nServer returned 401 Unauthorized",
+        );
+        assert!(e.contains("password") && !e.contains("secret"));
+    }
 
     #[test]
     fn logins() {
