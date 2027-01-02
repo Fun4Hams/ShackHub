@@ -747,7 +747,7 @@ const panels = (() => {
       api("PUT", "/api/state/" + encodeURIComponent(r[0] + "ctun"), ctun() !== true)
         .then((a) => { if (!a.ok) problem(a.data?.message || "CTUN could not be switched"); }, () => problem("No answer from ShackHub"));
     });
-    tools.append(loud, still, zoomed, el("span", "pc-says", "Zoom"), slide);
+    tools.append(loud, still, zoomed, el("span", "pc-says word", "Zoom"), slide);
     head.append(el("span", "pc-label", c.label ?? id), value, tools);
     box.append(line, fall, hams, band, needle, heard, says);
     e.append(head, box, marks);
@@ -826,6 +826,7 @@ const panels = (() => {
       loud.classList.toggle("hidden", app.state.get(`${rx()?.[0]}overload`) !== true);
       still.setAttribute("aria-pressed", c === true);
       box.setAttribute("aria-valuetext", at === undefined ? "" : mhz(at, 5) + " MHz");
+      if (hover === null) say();
       needle.classList.toggle("hidden", !on || (!goal && (at < view[0] || at > view[1])));
       band.classList.toggle("hidden", !on);
       if (!on) return;
@@ -965,8 +966,10 @@ const panels = (() => {
       const r = box.getBoundingClientRect(), per = (view[1] - view[0]) / r.width, step = tidy(per);
       return Math.round((view[0] + (ev.clientX - r.left) * per) / step) * step;
     };
+    // What is under the mouse, or else where the radio is tuned.
     const say = (s) => {
-      value.textContent = hover === null ? "" : `${s ? s.call + " " : ""}${mhz(hover, 5)} MHz`
+      value.classList.toggle("tuned", hover === null);
+      value.textContent = hover === null ? (at === undefined ? "" : mhz(at, 5) + " MHz") : `${s ? s.call + " " : ""}${mhz(hover, 5)} MHz`
         + (s ? ` · ${[s.text, s.by && "de " + s.by].filter(Boolean).join(" ")} · ${Math.round((Date.now() - s.at) / 60000)} min ago` : "");
     };
     box.addEventListener("wheel", (ev) => {

@@ -925,7 +925,8 @@ changes until you press **Save**.
   you have zoomed in. The slider, the mouse wheel or two fingers
   zoom. Nothing can be dragged while the radio transmits. ShackHub reads the
   signal only while a page shows it, at the sample rate set in the SDR
-  software. With a [DX cluster](#dx-cluster-spots) it shows spots too. A click on a
+  software. At the top is the tuned frequency, or the one under the mouse while it is over
+  the picture. With a [DX cluster](#dx-cluster-spots) it shows spots too. A click on a
   callsign tunes the radio and fills the callsign into **Log QSO**, **CW** and **RTTY**
   for this radio on the same panel. What you typed yourself stays.
 - **Receive audio:** press **Listen** to hear the radio in the browser, see
