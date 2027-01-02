@@ -148,7 +148,12 @@ pub async fn run(
                     continue;
                 }
                 match &now {
-                    None => rep.log("connected: the camera sends pictures"),
+                    None => match cam.no_still.get() {
+                        Some(why) => rep.log(format!(
+                            "connected: the camera sends video through FFmpeg, no still pictures: {why}"
+                        )),
+                        None => rep.log("connected: the camera sends pictures"),
+                    },
                     Some(e) => rep.log(format!("no picture: {e}")),
                 }
                 last = Some(now);
@@ -238,6 +243,8 @@ pub struct Cam {
     /// ONVIF: what the device has, and where its pictures are.
     view: Mutex<Option<onvif::View>>,
     ways: Mutex<BTreeMap<(u8, bool), onvif::Way>>,
+    /// Why the video is needed.
+    no_still: OnceLock<String>,
 }
 
 impl Drop for Cam {
@@ -286,6 +293,7 @@ impl Cam {
             refused: Default::default(),
             view: Default::default(),
             ways: Default::default(),
+            no_still: Default::default(),
             moved: Default::default(),
             token: Default::default(),
             about: Default::default(),
@@ -369,11 +377,11 @@ impl Cam {
         let login = self.cfg.username.as_ref().filter(|u| !u.is_empty());
         let password = self.cfg.password.clone().unwrap_or_default();
         let method = if post.is_some() { "POST" } else { "GET" };
-        let ask = |auth: Option<String>| {
+        let ask = |url: String, auth: Option<String>| {
             let mut q = match post {
-                None => self.client.get(url),
+                None => self.client.get(&url),
                 Some((kind, body)) => {
-                    let q = self.client.post(url).header(header::CONTENT_TYPE, kind);
+                    let q = self.client.post(&url).header(header::CONTENT_TYPE, kind);
                     q.body(body())
                 }
             };
@@ -382,7 +390,17 @@ impl Cam {
             }
             async { q.send().await.map_err(failed) }
         };
-        let mut r = ask(None).await?;
+        let mut r = ask(url.into(), None).await?;
+        let mut url = url.to_string();
+        if post.is_none() {
+            // The login has to go to where the camera sent us.
+            if let Some(there) = elsewhere(&url, r.url()) {
+                url = there;
+                if url != r.url().as_str() {
+                    r = ask(url.clone(), None).await?;
+                }
+            }
+        }
         if let (StatusCode::UNAUTHORIZED, Some(user)) = (r.status(), login) {
             let wants: Vec<String> = r
                 .headers()
@@ -391,7 +409,7 @@ impl Cam {
                 .filter_map(|v| v.to_str().ok().map(String::from))
                 .collect();
             let digest = wants.iter().find_map(|w| {
-                let u = reqwest::Url::parse(url).ok()?;
+                let u = reqwest::Url::parse(&url).ok()?;
                 let path = match u.query() {
                     Some(q) => format!("{}?{q}", u.path()),
                     None => u.path().to_string(),
@@ -404,7 +422,7 @@ impl Cam {
             };
             // A camera that names no way has the login in the body.
             if !wants.is_empty() || post.is_none() {
-                r = ask(Some(digest.unwrap_or_else(basic))).await?;
+                r = ask(url, Some(digest.unwrap_or_else(basic))).await?;
             }
         }
         Ok(r)
@@ -1118,8 +1136,39 @@ fn digest(
     Some(s)
 }
 
+/// Where to ask instead after a redirect. Some recorders send http on to the
+/// start page of https and forget what was asked for.
+fn elsewhere(asked: &str, now: &reqwest::Url) -> Option<String> {
+    let asked = reqwest::Url::parse(asked).ok()?;
+    if asked == *now {
+        return None;
+    }
+    let mut there = now.clone();
+    if now.path() == "/" && now.query().is_none() {
+        there.set_path(asked.path());
+        there.set_query(asked.query());
+    }
+    Some(there.into())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_redirect_that_forgets_the_path() {
+        let go = |to: &str| {
+            let to = reqwest::Url::parse(to).unwrap();
+            super::elsewhere("http://cam/snap.jpg?channel=1", &to)
+        };
+        let lost = Some("https://cam/snap.jpg?channel=1".to_string());
+        assert_eq!(go("https://cam/"), lost);
+        assert_eq!(go("https://cam/snap.jpg?channel=1"), lost);
+        assert_eq!(
+            go("https://cam/new.jpg").as_deref(),
+            Some("https://cam/new.jpg")
+        );
+        assert_eq!(go("http://cam/snap.jpg?channel=1"), None);
+    }
+
     use super::*;
     use axum::extract::{Query, State};
     use axum::http::HeaderMap;
